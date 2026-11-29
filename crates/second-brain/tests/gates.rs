@@ -524,6 +524,50 @@ fn stop_lets_the_turn_end_whenever_it_cannot_check() {
     blocked(&stop(&sb, &repo, "session-a"));
 }
 
+/// A record acknowledges the checkout its writer works in and no other: one that another
+/// session writes from elsewhere, under the same owner, passes neither gate.
+#[test]
+fn a_record_written_elsewhere_passes_no_gate() {
+    let sb = Sandbox::new();
+    let repo = project(&sb);
+    let bare = remote(&sb, &repo);
+    install(&sb, &repo);
+    let work = commit(&sb, &repo, "parser.rs", "Add the parser");
+
+    // From the sandbox root, and from a repository no hub lists.
+    let stray = sb.scratch_repo("stray");
+    for (id, from) in [
+        ("from-the-root", sb.root()),
+        ("from-a-stray-repository", stray),
+    ] {
+        let receipt = record(&sb, &from, id);
+        assert_eq!(receipt["status"], "committed");
+        assert!(receipt.get("acknowledged").is_none(), "{id}: {receipt}");
+    }
+    let status = ok(&sb.run_in(&repo, &["record", "status"]));
+    assert_eq!(status["recorded"], false);
+    let reason = blocked(&stop(&sb, &repo, "session-a"));
+    assert!(reason.contains("written from elsewhere"), "{reason}");
+    let out = push(&sb, &repo, &["-q", "origin", "main"]);
+    assert!(!out.status.success(), "the push is refused");
+    assert_eq!(remote_ref(&sb, &bare, "refs/heads/main"), None);
+
+    // The writer that works in the repository acknowledges it, and both gates pass.
+    let receipt = record(&sb, &repo, "from-the-repository");
+    assert_eq!(
+        receipt["acknowledged"],
+        json!([{"repository": repo.to_str().unwrap(), "commit": work, "digest": "clean"}])
+    );
+    passed(&stop(&sb, &repo, "session-b"));
+    let out = push(&sb, &repo, &["-q", "origin", "main"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(remote_ref(&sb, &bare, "refs/heads/main"), Some(work));
+}
+
 #[test]
 fn a_write_commits_when_a_repository_does_not_answer() {
     let sb = Sandbox::new();
@@ -535,8 +579,10 @@ fn a_write_commits_when_a_repository_does_not_answer() {
         "changes": [{"kind": "put", "path": "Projects/work/slow.md", "revision": null,
                      "text": "# Slow\n\nWritten while the repository did not answer.\n"}],
     });
+    // The writer works in the repository, so the write reads its state.
     let mut cmd = sb.cmd();
-    cmd.env("PATH", path_with(&sb, &slow_git(&sb, "--porcelain")))
+    cmd.current_dir(&repo)
+        .env("PATH", path_with(&sb, &slow_git(&sb, "--porcelain")))
         .args(["write", "-"]);
     let began = Instant::now();
     let receipt = ok(&piped(cmd, &req.to_string()));

@@ -107,15 +107,19 @@ impl Bench {
             &format!("status: {status}\nrepositories:\n{list}"),
             1,
         );
-        self.fx
-            .write(&request(id, vec![put(HUB, Some(self.fx.rev(HUB)), &text)]))
+        // Registering names the repositories it lists, as `project add --repo` does.
+        let mut ctx = self.fx.ctx();
+        ctx.named = repos.iter().map(|r| r.to_path_buf()).collect();
+        let req = request(id, vec![put(HUB, Some(self.fx.rev(HUB)), &text)]);
+        self.fx.core().write(&req, &ctx).unwrap()
     }
 
-    /// A write of a new note under the owner.
-    fn record(&self, id: &str) -> Outcome {
-        self.record_from(id, None)
+    /// A write of a new note under the owner, by a writer that works in `dir`.
+    fn record_in(&self, id: &str, dir: &Path) -> Outcome {
+        self.record_from(id, Some(dir))
     }
 
+    /// The same write from `workdir`, or from no checkout at all.
     fn record_from(&self, id: &str, workdir: Option<&Path>) -> Outcome {
         let path = format!("Projects/acme-api/{id}.md");
         let req = request(id, vec![put(&path, None, &note(id, "A record of work."))]);
@@ -193,14 +197,14 @@ fn ack(repo: &Path, commit: &str, digest: Digest) -> Acknowledgement {
 // R1: what a commit acknowledges
 
 #[test]
-fn a_write_under_an_owner_acknowledges_each_listed_repository() {
+fn a_write_acknowledges_the_checkout_its_writer_works_in() {
     let b = Bench::new();
     // A path with spaces, and a second repository.
     let app = b.repo("my projects/acme api");
     let lib = b.repo("lib");
     let (app_head, lib_head) = (b.head(&app), b.head(&lib));
 
-    // Registering is itself a write under the owner: it acknowledges what the hub lists now.
+    // Registering names the repositories the hub lists: it acknowledges each as it stands.
     let out = b.claim("claim", &[&app, &lib]);
     let receipt = committed(&out);
     let wanted = vec![
@@ -230,38 +234,67 @@ fn a_write_under_an_owner_acknowledges_each_listed_repository() {
     );
     assert_eq!(b.checkpoint(), Some(b.fx.head()));
 
-    // A later record names the commits the repositories stand at then.
+    // A record written from a checkout names the commit that checkout stands at then, and
+    // nothing of the owner's other repository.
     let next = b.work_on(&app, "parser.rs", "Add the parser");
-    let receipt = committed(&b.record("parser-work")).clone();
-    assert_eq!(
-        receipt.acknowledged,
-        [
-            ack(&app, &next, Digest::Clean),
-            ack(&lib, &lib_head, Digest::Clean)
-        ]
-    );
-    assert_eq!(b.cached().len(), 4);
+    let later = b.work_on(&lib, "util.rs", "Add a helper");
+    let sub = app.join("src");
+    fs::create_dir_all(&sub).unwrap();
+    let receipt = committed(&b.record_in("parser-work", &sub)).clone();
+    assert_eq!(receipt.acknowledged, [ack(&app, &next, Digest::Clean)]);
+    assert_eq!(b.cached().len(), 3);
+    assert!(b.standing(&app, &app).recorded);
+    assert!(!b.standing(&lib, &lib).recorded);
 
-    // A replay returns the same acknowledgements and adds no row.
-    let again = b.record("parser-work");
+    // A replay returns the same acknowledgement and adds no row.
+    let again = b.record_in("parser-work", &sub);
     assert!(committed(&again).replayed);
     assert_eq!(committed(&again).acknowledged, receipt.acknowledged);
-    assert_eq!(b.cached().len(), 4);
+    assert_eq!(b.cached().len(), 3);
 
-    // A document under no owner, and one under an owner that lists nothing, acknowledge
-    // nothing.
-    let out = b.fx.write(&request(
+    // A record written from elsewhere acknowledges nothing, whoever writes it and whatever
+    // it says: from no checkout, from a repository no hub lists, and from the Vault.
+    b.work_on(&app, "lexer.rs", "Add the lexer");
+    let stray = b.repo("stray");
+    for (id, from) in [
+        ("from-nowhere", None),
+        ("from-a-stray-repository", Some(stray.as_path())),
+        ("from-the-vault", Some(b.fx.root().as_path())),
+    ] {
+        let out = b.record_from(id, from);
+        assert!(committed(&out).acknowledged.is_empty(), "{id}");
+        assert!(b.acknowledged().is_empty(), "{id}");
+    }
+    assert!(!b.standing(&app, &app).recorded);
+    assert_eq!(b.cached().len(), 3);
+    // The writer that works in the other repository acknowledges that one.
+    let out = b.record_in("helper-work", &lib);
+    assert_eq!(
+        committed(&out).acknowledged,
+        [ack(&lib, &later, Digest::Clean)]
+    );
+    assert!(!b.standing(&app, &app).recorded);
+
+    // A document under no owner, and one under an owner that does not list the writer's
+    // repository, acknowledge nothing even from inside it.
+    let from_app = TurnContext::from_workdir(
+        SessionIdentity::persistent("test-session"),
+        Some(app.clone()),
+    );
+    let req = request(
         "plain-note",
         vec![put("Notes/plain.md", None, &note("Plain", "No owner."))],
-    ));
+    );
+    let out = b.fx.core().write(&req, &from_app).unwrap();
     assert!(committed(&out).acknowledged.is_empty());
     assert!(b.acknowledged().is_empty());
     let system = "System/System.md";
     let text = format!("{}\nMore about the system.\n", b.fx.read(system));
-    let out = b.fx.write(&request(
+    let req = request(
         "system-hub",
         vec![put(system, Some(b.fx.rev(system)), &text)],
-    ));
+    );
+    let out = b.fx.core().write(&req, &from_app).unwrap();
     assert!(committed(&out).acknowledged.is_empty());
     assert_eq!(b.cached().len(), 4);
     assert_eq!(b.checkpoint(), Some(b.fx.head()));
@@ -417,7 +450,7 @@ fn only_a_running_project_claims_and_the_vault_is_never_a_repository() {
     let out = b.claim_as("end", "completed", &[&app]);
     assert!(committed(&out).acknowledged.is_empty());
     assert!(
-        committed(&b.record("after-the-end"))
+        committed(&b.record_in("after-the-end", &app))
             .acknowledged
             .is_empty()
     );
@@ -427,7 +460,7 @@ fn only_a_running_project_claims_and_the_vault_is_never_a_repository() {
 }
 
 #[test]
-fn a_writer_in_a_linked_work_tree_acknowledges_that_work_tree_too() {
+fn a_writer_in_a_linked_work_tree_acknowledges_that_work_tree() {
     let b = Bench::new();
     let app = b.repo("app");
     committed(&b.claim("claim", &[&app]));
@@ -447,31 +480,37 @@ fn a_writer_in_a_linked_work_tree_acknowledges_that_work_tree_too() {
     let side_head = b.work_on(&side, "feature.rs", "Start the feature");
     assert_ne!(main_head, side_head);
 
-    // From elsewhere: the listed path only.
-    let out = b.record("from-elsewhere");
+    // From the main checkout: its own HEAD, and nothing of the work tree.
+    let out = b.record_in("from-the-main-checkout", &app);
     assert_eq!(
         committed(&out).acknowledged,
         [ack(&app, &main_head, Digest::Clean)]
     );
     assert!(!b.standing(&app, &side).recorded);
 
-    // From inside the work tree: the listed path and the work tree, under one repository.
+    // From inside the work tree: the work tree's HEAD, under the repository the hub lists.
     let sub = side.join("src");
     fs::create_dir_all(&sub).unwrap();
-    let out = b.record_from("from-the-work-tree", Some(&sub));
+    let out = b.record_in("from-the-work-tree", &sub);
     assert_eq!(
         committed(&out).acknowledged,
-        [
-            ack(&app, &main_head, Digest::Clean),
-            ack(&app, &side_head, Digest::Clean)
-        ]
+        [ack(&app, &side_head, Digest::Clean)]
     );
     assert!(b.standing(&app, &side).recorded);
     assert!(b.standing(&app, &app).recorded);
+
+    // Work in the main checkout is not the work tree writer's to acknowledge.
+    b.work_on(&app, "main.rs", "Work on main");
+    let out = b.record_in("again-from-the-work-tree", &sub);
+    assert_eq!(
+        committed(&out).acknowledged,
+        [ack(&app, &side_head, Digest::Clean)]
+    );
+    assert!(!b.standing(&app, &app).recorded);
 }
 
 #[test]
-fn an_approved_proposal_acknowledges_like_a_write() {
+fn an_approved_proposal_acknowledges_nothing() {
     let b = Bench::new();
     let app = b.repo("app");
     committed(&b.claim("claim", &[&app]));
@@ -496,14 +535,25 @@ fn an_approved_proposal_acknowledges_like_a_write() {
     assert!(propose(&core, &req, &who).unwrap().proposed().is_some());
     assert!(!b.standing(&app, &app).recorded, "a proposal is no record");
 
+    // The approval is the principal's act at a terminal: it does not stand in the checkout
+    // the proposer worked in, so it acknowledges nothing. The proposer records or gives a
+    // reason from its checkout.
     let out = approve_proposal(&core, "rules-change", ApprovedVia::Tty).unwrap();
-    assert_eq!(
-        committed(&out).acknowledged,
-        [ack(&app, &head, Digest::Clean)]
-    );
+    assert!(committed(&out).acknowledged.is_empty());
     let t = b.trailers();
     assert!(t.iter().any(|(k, v)| k == "Approved" && v == "tty"));
-    assert_eq!(b.acknowledged().len(), 1);
+    assert!(b.acknowledged().is_empty());
+    assert!(!b.standing(&app, &app).recorded);
+    assert!(matches!(
+        b.skip(
+            "after-approval",
+            &app,
+            &app,
+            "Recorded by the approved rule change"
+        ),
+        SkipOutcome::Committed(_)
+    ));
+    assert_eq!(b.acknowledged(), [ack(&app, &head, Digest::Clean)]);
     assert!(b.standing(&app, &app).recorded);
 }
 
@@ -554,7 +604,7 @@ fn a_checkout_is_recorded_up_to_its_acknowledged_commits() {
     );
 
     // A record acknowledges HEAD; an ancestor of an acknowledged commit is recorded too.
-    committed(&b.record("work"));
+    committed(&b.record_in("work", &app));
     assert!(b.standing(&app, &app).recorded);
     b.git(&app, &["checkout", "-q", &second]);
     let back = b.standing(&app, &app);
@@ -571,7 +621,7 @@ fn a_checkout_is_recorded_up_to_its_acknowledged_commits() {
     let s = b.standing(&app, &app);
     assert_eq!((s.recorded, s.unrecorded_commits), (false, 1));
     assert_eq!(s.first_commits[0].commit, side);
-    committed(&b.record("side-work"));
+    committed(&b.record_in("side-work", &app));
     assert!(b.standing(&app, &app).recorded);
     // Both branches stay recorded: every acknowledgement counts, not only the newest.
     b.git(&app, &["checkout", "-q", "main"]);
@@ -613,7 +663,7 @@ fn edits_are_recorded_only_as_the_state_that_was_acknowledged() {
     );
 
     // A record acknowledges this very state: commit and digest.
-    committed(&b.record("with-edits"));
+    committed(&b.record_in("with-edits", &app));
     let s = b.standing(&app, &app);
     assert!(s.recorded && !s.edits_unrecorded);
     assert_eq!(
@@ -673,7 +723,7 @@ fn an_acknowledged_commit_the_repository_no_longer_holds_is_ignored() {
     let app = b.repo("app");
     committed(&b.claim("claim", &[&app]));
     b.work_on(&app, "a.rs", "Add a");
-    committed(&b.record("work"));
+    committed(&b.record_in("work", &app));
     // The acknowledged commit is rewritten away: the new one is unrecorded, and the check
     // still answers.
     b.git(
@@ -724,7 +774,7 @@ fn recover_rebuilds_the_cache_from_the_trailers() {
     let app = b.repo("app");
     committed(&b.claim("claim", &[&app]));
     b.work_on(&app, "a.rs", "Add a");
-    committed(&b.record("work"));
+    committed(&b.record_in("work", &app));
     b.work_on(&app, "b.rs", "Reformat");
     assert!(matches!(
         b.skip("skip-1", &app, &app, "Formatting only, nothing to record"),
@@ -780,6 +830,7 @@ fn a_crashed_turn_is_acknowledged_once_recovery_settles_it() {
         )],
     );
     let mut ctx = b.fx.ctx();
+    ctx.workdir = Some(app.clone());
     ctx.faults.crash_after = Some(8);
     assert!(matches!(
         b.fx.core().write(&req, &ctx),
@@ -821,7 +872,7 @@ fn a_state_another_build_wrote_is_caught_up_and_a_rewritten_history_rebuilds() {
     let app = b.repo("app");
     committed(&b.claim("claim", &[&app]));
     b.work_on(&app, "a.rs", "Add a");
-    committed(&b.record("work"));
+    committed(&b.record_in("work", &app));
     let full = rows(&b);
     assert_eq!(full.len(), 2);
 
@@ -842,7 +893,7 @@ fn a_state_another_build_wrote_is_caught_up_and_a_rewritten_history_rebuilds() {
     drop(reader);
     // The next write of this build creates the table and fills it before it commits.
     let third = b.work_on(&app, "b.rs", "Add b");
-    committed(&b.record("more-work"));
+    committed(&b.record_in("more-work", &app));
     let now = rows(&b);
     assert_eq!(now.len(), 3);
     assert_eq!(now[..2], full[..]);

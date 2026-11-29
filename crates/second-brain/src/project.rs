@@ -345,6 +345,8 @@ pub fn add(
     };
     let mut turn = ctx.turn_context();
     turn.scaffold = BTreeSet::from([rules]);
+    // A registration names the repositories it lists: it acknowledges each as it stands.
+    turn.named = roots.iter().map(std::path::PathBuf::from).collect();
     write_outcome(&core, &request, turn)
 }
 

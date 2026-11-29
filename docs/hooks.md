@@ -118,12 +118,20 @@ A project's hub lists the repositories whose work the project records. The recor
 notices work in such a repository that nothing acknowledges. Two things acknowledge, and
 nothing else does:
 
-- a committed change of a document under the owner whose hub lists the repository (a `write`,
-  or an approved proposal);
+- a committed `write` that changes a document under the owner whose hub lists the repository,
+  made by a writer that works in the repository: the working directory of the writing process
+  lies in one of its checkouts. That process is the `second-brain mcp` server a client starts
+  in its session's directory, or the command;
 - `second-brain record skip --reason "<one line>"`: the statement that the work needs no
-  record. It is a commit of the Vault that changes no file and carries the reason.
+  record, or that its record was written from elsewhere. It is a commit of the Vault that
+  changes no file and carries the reason.
 
-Either one acknowledges the commit that is the repository's `HEAD` at that moment and its
+A write acknowledges the checkout its writer works in and no other. A record that another
+session writes from another directory says nothing of work its writer does not stand in, and
+neither does an approval, which the owner gives at a terminal: both acknowledge nothing,
+whatever they say.
+
+Either one acknowledges the commit that is the checkout's `HEAD` at that moment and its
 uncommitted changes of tracked files. A repository is **recorded** when its `HEAD` is an
 acknowledged commit or an ancestor of one, and its tracked files are as they were acknowledged
 or unchanged. Commits and edits past that are unrecorded work; a repository without a commit

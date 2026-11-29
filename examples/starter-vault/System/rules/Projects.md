@@ -12,7 +12,7 @@ The hub carries `status` and, optionally, `repositories` with the absolute Git r
 
 ## Recording
 
-After changing code in a listed repository, commit, then write what the project needs to remember under its owner: a dated log, a note, a slice or the hub. Such a write acknowledges the repository's `HEAD`. When a change needs no record, `second-brain record skip --reason` puts one line of reason in the Vault's history instead.
+After changing code in a listed repository, commit, then write what the project needs to remember under its owner: a dated log, a note, a slice or the hub. Written from the repository, such a write acknowledges its `HEAD`. When a change needs no record, or its record was written from elsewhere, `second-brain record skip --reason` puts one line of reason in the Vault's history instead.
 
 ## Logs
 

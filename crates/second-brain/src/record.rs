@@ -270,10 +270,13 @@ fn list_commits(out: &mut String, count: usize, first: &[CommitLine]) {
 /// The two ways out of a refusal.
 fn ways_out(owner: &str) -> String {
     format!(
-        "\nEither record the work: with the second-brain MCP tool `write`, change a document \
-         under {owner} (a log, a note, a plan, a slice or the hub), after `rules` for its \
-         path. Commit first: a record acknowledges the commit `HEAD` names when it is written.\n\
-         Or, when nothing needs recording, say why in one line, run in this repository:\n\
+        "\nEither record the work from this repository: with the second-brain MCP tool `write` \
+         of a session that works here, change a document under {owner} (a log, a note, a \
+         plan, a slice or the hub), after `rules` for its path. Commit first: a record \
+         acknowledges the commit `HEAD` names when it is written, in the checkout its writer \
+         works in and nowhere else.\n\
+         Or, when nothing needs recording or the record was written from elsewhere, say so in \
+         one line, run in this repository:\n\
          second-brain record skip --reason \"<10 to 200 characters>\"\n\
          `second-brain record status` shows this again.\n"
     )

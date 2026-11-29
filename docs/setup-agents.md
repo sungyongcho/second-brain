@@ -162,7 +162,8 @@ rules), for example:
 - When `write` answers `approval_required`, send the same change set with `propose` and ask the
   owner to approve it.
 - After changing code in a project's repository, commit, then record what the project needs
-  to remember with `write` under its owner. When nothing needs recording, run
+  to remember with `write` under its owner, from a session that works in that repository.
+  When nothing needs recording, or the record was written from elsewhere, run
   `second-brain record skip --reason "<one line>"` in the repository.
 ```
 

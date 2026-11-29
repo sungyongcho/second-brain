@@ -20,11 +20,11 @@
 //!
 //! A refusal from steps 3–7 opens a followup per named path for the session.
 //!
-//! Before step 8 the turn reads, bounded in time, the state of every repository the hubs of
-//! the written owners list, and the commit carries one `Acknowledged` trailer for each
-//! ([`crate::record`]). [`Core::record_skip`] is the same turn without a change: steps 4 to 7
-//! have nothing to judge, the commit holds its parent's tree, and its trailers acknowledge one
-//! checkout with a reason.
+//! Before step 8 the turn reads, bounded in time, the state of the checkout its writer works
+//! in, when that checkout belongs to a repository a written owner's hub lists, and the commit
+//! carries an `Acknowledged` trailer for it ([`crate::record`]). [`Core::record_skip`] is the
+//! same turn without a change: steps 4 to 7 have nothing to judge, the commit holds its
+//! parent's tree, and its trailers acknowledge one checkout with a reason.
 
 pub mod publish;
 pub mod recover;
@@ -180,9 +180,13 @@ pub struct TurnContext {
     /// The diff manifest the principal reviewed: an approved turn refuses `stale` unless the
     /// manifest it composes now is identical.
     pub reviewed: Option<crate::proposals::DiffManifest>,
-    /// The working directory of the writing process. When it lies in a linked work tree of a
-    /// repository the write acknowledges, that work tree's state is acknowledged as well.
+    /// The working directory of the writing process. A write acknowledges the checkout this
+    /// directory lies in, when it belongs to a repository a written owner's hub lists: a
+    /// record says something of the work its writer stands in, and nothing of another's.
     pub workdir: Option<PathBuf>,
+    /// Checkouts the writing command names itself, acknowledged like the one of `workdir`:
+    /// `project add --repo` names the repositories it registers.
+    pub named: Vec<PathBuf>,
     #[doc(hidden)]
     pub faults: Faults,
 }
@@ -195,6 +199,7 @@ impl TurnContext {
             scaffold: BTreeSet::new(),
             reviewed: None,
             workdir: None,
+            named: Vec::new(),
             faults: Faults::default(),
         }
     }
@@ -549,57 +554,60 @@ impl Core {
         }
     }
 
-    /// The repository states a write acknowledges, read before `deadline`: for each owner of
-    /// a path the request names, every registered repository its hub lists once the change
-    /// set is applied, at the listed path and at the linked work tree `workdir` lies in. A
-    /// repository that fails or does not answer in time is left out and named in an advisory.
+    /// The repository states a write acknowledges, read before `deadline`: the checkout its
+    /// writer works in and each checkout the command names, when the checkout belongs to a
+    /// registered repository that the hub of a written owner lists once the change set is
+    /// applied. A write made anywhere else acknowledges nothing: a record another session
+    /// writes, or one about something else, says nothing of work its writer did not stand in.
+    /// A checkout that fails or does not answer in time is left out and named in an advisory.
     fn acknowledged_by(
         &self,
         request: &WriteRequest,
         snap: &Snapshot,
         composed: &Composed,
-        workdir: Option<&Path>,
+        ctx: &TurnContext,
         deadline: Instant,
     ) -> (Vec<Acknowledgement>, Vec<Advisory>) {
+        let mut found: Vec<Acknowledgement> = Vec::new();
+        let mut unread: Vec<Advisory> = Vec::new();
+        if ctx.workdir.is_none() && ctx.named.is_empty() {
+            return (found, unread);
+        }
         let owners: BTreeSet<String> = request
             .paths()
             .iter()
             .filter_map(|path| place(path).ok().and_then(|p| p.owner_root))
             .collect();
-        let mut found: Vec<Acknowledgement> = Vec::new();
-        let mut unread: Vec<Advisory> = Vec::new();
-        for owner in &owners {
-            let Some(hub) = self.hub_after(snap, composed, owner) else {
+        let claims: Vec<registry::Claim> = owners
+            .iter()
+            .filter_map(|owner| self.hub_after(snap, composed, owner))
+            .flat_map(|hub| registry::claims_of_hub(&hub))
+            .collect();
+        for dir in ctx.workdir.iter().chain(&ctx.named) {
+            let Some(located) = registry::locate(&claims, dir, self.vault.root()) else {
                 continue;
             };
-            let claims = registry::claims_of_hub(&hub);
-            for claim in registry::registered(&claims, self.vault.root()) {
-                let listed = PathBuf::from(&claim.repository);
-                let linked = workdir.and_then(|dir| registry::linked_checkout(&listed, dir));
-                for checkout in std::iter::once(listed.clone()).chain(linked) {
-                    let within = deadline.min(Instant::now() + STATE_READ);
-                    match record::probe::read_state(&self.opts.git_env, &checkout, within) {
-                        Ok(state) => {
-                            let Some(commit) = state.head else { continue };
-                            let acknowledged = Acknowledgement {
-                                repository: claim.repository.clone(),
-                                commit,
-                                digest: state.digest,
-                            };
-                            if !found.contains(&acknowledged) {
-                                found.push(acknowledged);
-                            }
-                        }
-                        Err(e) => unread.push(Advisory {
-                            code: "repository_unread".into(),
-                            path: hub.path().to_owned(),
-                            detail: format!(
-                                "{} was not read, so this write acknowledges nothing in it: {e}",
-                                checkout.display()
-                            ),
-                        }),
+            let within = deadline.min(Instant::now() + STATE_READ);
+            match record::probe::read_state(&self.opts.git_env, &located.checkout, within) {
+                Ok(state) => {
+                    let Some(commit) = state.head else { continue };
+                    let acknowledged = Acknowledgement {
+                        repository: located.claim.repository,
+                        commit,
+                        digest: state.digest,
+                    };
+                    if !found.contains(&acknowledged) {
+                        found.push(acknowledged);
                     }
                 }
+                Err(e) => unread.push(Advisory {
+                    code: "repository_unread".into(),
+                    path: crate::documents::path::hub_of(&located.claim.owner),
+                    detail: format!(
+                        "{} was not read, so this write acknowledges nothing in it: {e}",
+                        located.checkout.display()
+                    ),
+                }),
             }
         }
         (found, unread)
@@ -1289,7 +1297,7 @@ impl Core {
         // The repository states this commit acknowledges, read within a bound.
         let budget = Instant::now() + TURN_BUDGET;
         let (acknowledged, unread) = match skip {
-            None => self.acknowledged_by(request, &snap, &composed, ctx.workdir.as_deref(), budget),
+            None => self.acknowledged_by(request, &snap, &composed, ctx, budget),
             Some(skip) => match self.acknowledged_by_skip(skip, &snap, &state, budget)? {
                 Ok(acknowledged) => (vec![acknowledged], Vec::new()),
                 Err(turned) => return Ok(turned),

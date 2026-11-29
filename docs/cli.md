@@ -121,17 +121,18 @@ repository it refuses `not_registered`. It takes no lock and writes nothing: it 
 gate reads.
 
 `record skip --reason` acknowledges the repository's `HEAD` and its tracked changes without a
-record. The reason is one line of 10 to 200 characters without control characters. It is a
-write turn like any other (the writer lock, the request ledger, recovery) whose commit changes
+record, or for a record that was written from elsewhere. The reason is one line of 10 to 200
+characters without control characters. It is a write turn like any other (the writer lock, the request ledger, recovery) whose commit changes
 no file: its subject is the reason, and it carries `Record-Skip: <owner>` and the
 `Acknowledged` trailer. When nothing is unrecorded it answers `"status": "recorded"` and
 commits nothing. It refuses `not_registered` for a repository no hub claims, and it is never
 gated by `[governance] gate_all_writes`: it changes no document.
 
-A committed `write` or approval lists what it acknowledged as `acknowledged` (`repository`,
-`commit`, `digest`), and names a listed repository it could not read in a `repository_unread`
-advisory. A write made from inside a linked work tree acknowledges that work tree as well as
-the listed path.
+A committed `write` lists what it acknowledged as `acknowledged` (`repository`, `commit`,
+`digest`): the checkout its working directory lies in, when the hub of a written owner lists
+that repository. A checkout it could not read is named in a `repository_unread` advisory.
+From a linked work tree it acknowledges that work tree. A write from any other directory, and
+an approval, acknowledge nothing.
 
 ## Doctor
 

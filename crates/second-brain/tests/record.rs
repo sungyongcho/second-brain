@@ -172,9 +172,10 @@ fn status_refuses_outside_a_registered_repository_and_lists_all() {
     assert_eq!(rows[0]["registered"], false);
     assert_eq!(rows[1]["repository"], elsewhere.to_str().unwrap());
     assert_eq!(
-        rows[1]["recorded"], true,
-        "the hub's own write acknowledged it"
+        rows[1]["recorded"], false,
+        "a hub written by hand acknowledges nothing: unrecorded from the first commit"
     );
+    assert_eq!(rows[1]["unrecorded_commits"]["count"], 1);
     assert_eq!(rows[2]["owner"], "Projects/work");
     assert_eq!(rows[2]["recorded"], false);
     assert_eq!(rows[2]["unrecorded_commits"]["count"], 1);
@@ -220,6 +221,19 @@ fn a_listed_work_tree_is_acknowledged_under_its_own_path() {
                      "text": hub}],
     });
     ok(&sb.run_stdin(&["write", "-"], &req.to_string()));
+    // A hub written by hand acknowledges nothing: each checkout gets its starting point.
+    for dir in [&main, &side] {
+        let out = ok(&sb.run_in(
+            dir,
+            &[
+                "record",
+                "skip",
+                "--reason",
+                "The start of the record check",
+            ],
+        ));
+        assert_eq!(out["acknowledged"][0]["repository"], dir.to_str().unwrap());
+    }
 
     let work = commit(&sb, &side, "side.rs", "Work on the side");
     let s = status(&sb, &side);

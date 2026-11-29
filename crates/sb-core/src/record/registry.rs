@@ -145,15 +145,6 @@ pub fn locate(claims: &[Claim], dir: &Path, vault: &Path) -> Option<Located> {
         })
 }
 
-/// The linked work tree of `repository` that `dir` lies in, when it is one and is not the
-/// repository's own root.
-pub fn linked_checkout(repository: &Path, dir: &Path) -> Option<PathBuf> {
-    let checkout = git_root(dir)?;
-    let same = common_dir(&checkout)? == common_dir(repository)?;
-    let own = std::fs::canonicalize(&checkout).ok()? == std::fs::canonicalize(repository).ok()?;
-    (same && !own).then_some(checkout)
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -277,13 +268,6 @@ mod tests {
             }
             assert_eq!(registered(&both, &vault).len(), 2);
         }
-
-        assert_eq!(
-            linked_checkout(&main, &side.join("src")),
-            Some(side.clone())
-        );
-        assert_eq!(linked_checkout(&main, &main.join("src")), None);
-        assert_eq!(linked_checkout(&main, &other), None);
 
         // A repository listed through a symlink is the same repository.
         let link = root.join("link");

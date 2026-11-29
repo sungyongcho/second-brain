@@ -158,29 +158,32 @@ not touched.
 What it is for and how its gates behave is in [hooks.md](hooks.md#the-record-check). This is
 where its facts live.
 
-**The trailer.** A Core commit that changes a document under an owner carries, for each
-repository that owner's hub lists (once the commit is applied, and only while the hub is
-`active` or `planned`) and that is the root of a Git work tree on this machine, one line:
+**The trailer.** A Core commit that changes a document under an owner carries one line when
+its writer works in a repository that owner's hub lists (once the commit is applied, and only
+while the hub is `active` or `planned`): the working directory of the writing process lies in
+a Git work tree of that repository on this machine.
 
 ```
 Acknowledged: <commit> <digest> <path>
 ```
 
-`<commit>` is the full id of the repository's `HEAD`. `<digest>` is `clean`, `unknown` or 64
+`<commit>` is the full id of that checkout's `HEAD`. `<digest>` is `clean`, `unknown` or 64
 hex digits: the SHA-256 of the tracked paths that differ from `HEAD` and of what the work tree
 holds at each, so it names content, not staging and not Git's patch text. `<path>` is the
 repository as the hub lists it and runs to the end of the line, so a path with spaces reads
 back; a path that starts with `"`, begins or ends with a space or holds a control character is
-written as a JSON string. A write made from inside a linked work tree of such a repository
-adds a line for that work tree's `HEAD`, under the same path. The commit of `record skip`
-carries the same line and `Record-Skip: <owner>`. Paths that Core itself rewrites for a moved
-link acknowledge nothing, and the Vault is never a repository of its own hubs.
+written as a JSON string. From a linked work tree the line names that work tree's `HEAD`,
+under the repository's path, or under the work tree's own path when the hub lists it.
+`project add --repo` names the repositories it registers and carries a line for each. The
+commit of `record skip` carries the same line and `Record-Skip: <owner>`. A write from any
+other directory, an approval, and paths that Core itself rewrites for a moved link
+acknowledge nothing, and the Vault is never a repository of its own hubs.
 
 Reading a repository is `git rev-parse` for `HEAD` and `git status --porcelain` for the
 tracked paths that differ from it, under `GIT_OPTIONAL_LOCKS=0`, so the repository's index is
 never written. Both are bounded: 2 seconds for a checkout and 5 seconds for a whole turn. A
-listed path that is no work tree, or has no commit, is left out; one that fails or is late is
-left out and named in a `repository_unread` advisory; a digest that could not be read in time
+checkout that has no commit is left out; one that fails or is late is left out and named in a
+`repository_unread` advisory; a digest that could not be read in time
 is `unknown`. A write never fails because of a repository.
 
 **The cache.** `state.sqlite.acknowledgements` holds one row for each trailer, in the order of

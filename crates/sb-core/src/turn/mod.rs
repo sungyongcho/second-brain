@@ -538,8 +538,7 @@ impl Core {
     /// The hub of `owner` as the change set leaves it: its new text when the request writes
     /// it, nothing when the request removes it, else the document the snapshot read.
     fn hub_after(&self, snap: &Snapshot, composed: &Composed, owner: &str) -> Option<Document> {
-        let name = owner.rsplit('/').next().unwrap_or(owner);
-        let hub = format!("{owner}/{name}.md");
+        let hub = crate::documents::path::hub_of(owner);
         match composed.changes.iter().rev().find(|(path, _)| *path == hub) {
             Some((_, Some(bytes))) => match parse(&hub, bytes) {
                 Ok(Reading::Document(doc)) => Some(doc),

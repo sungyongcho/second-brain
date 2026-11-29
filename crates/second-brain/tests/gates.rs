@@ -251,6 +251,39 @@ fn stop_honours_the_clients_flag_and_stays_silent_elsewhere() {
         .arg(sb.config())
         .args(["--session", "session-f", "hook", "stop"]);
     blocked(&piped(named, ""));
+    // So does the environment, for a client that gives the hook no input; the input's own
+    // session comes before it.
+    for key in ["SECOND_BRAIN_SESSION", "CLAUDE_CODE_SESSION_ID"] {
+        let with_env = || {
+            let mut cmd = stop_cmd(&sb, &repo, &[]);
+            cmd.env(key, format!("from-{key}"));
+            cmd
+        };
+        blocked(&piped(with_env(), ""));
+        passed(&piped(with_env(), ""));
+        blocked(&piped(
+            with_env(),
+            &stop_input(&format!("input-beside-{key}"), false),
+        ));
+    }
+    // Standard input that never ends does not keep the hook: it answers as with no input.
+    let mut cmd = stop_cmd(&sb, &repo, &[]);
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let held = child.stdin.take().unwrap();
+    let began = Instant::now();
+    let out = child.wait_with_output().unwrap();
+    drop(held);
+    passed(&out);
+    assert!(
+        began.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        began.elapsed()
+    );
 
     // A project that ended no longer claims the repository.
     ok(&sb.run(&["project", "archive", "work", "--status", "completed"]));
@@ -376,7 +409,7 @@ fn slow_git(sb: &Sandbox, on: &str) -> PathBuf {
     let dir = sb.root().join("slow-bin");
     fs::create_dir_all(&dir).unwrap();
     let script = format!(
-        "#!/bin/sh\ncase \" $* \" in *\" {on} \"*) sleep 60 ;; esac\nexec {} \"$@\"\n",
+        "#!/bin/sh\ncase \" $* \" in *\" {on} \"*) exec sleep 60 ;; esac\nexec {} \"$@\"\n",
         real.trim()
     );
     fs::write(dir.join("git"), script).unwrap();
@@ -987,9 +1020,129 @@ fn a_push_passes_whenever_the_check_cannot_run() {
     assert_eq!(fs::read_to_string(&hook).unwrap(), script);
     assert_eq!(install(&sb, &repo)["status"], "already_installed");
 
+    // The check ends in a way that is no refusal: it exits with another status, or it is
+    // killed. Only its own refusal, status 1, stops a push.
+    let stand_in = sb.root().join("stand-in");
+    let stands_in = |body: &str| {
+        fs::write(&stand_in, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            &hook,
+            script.replace(support::BIN, stand_in.to_str().unwrap()),
+        )
+        .unwrap();
+    };
+    for (body, status) in [("exit 3", "3"), ("kill -9 $$", "137"), ("exit 127", "127")] {
+        stands_in(body);
+        let head = next(&format!("While the check ends with {status}"));
+        let out = push(&sb, &repo, &["-q", "origin", "main"]);
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{body}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "second-brain: the record check ended with status {status}, so the push passes"
+            )),
+            "{body}: {stderr}"
+        );
+        assert_eq!(
+            remote_ref(&sb, &bare, "refs/heads/main"),
+            Some(head),
+            "{body}"
+        );
+    }
+    stands_in("exit 1");
+    next("While the check refuses");
+    assert!(
+        !push(&sb, &repo, &["-q", "origin", "main"]).status.success(),
+        "status 1 is the refusal"
+    );
+    stands_in("exit 0");
+    let out = push(&sb, &repo, &["-q", "origin", "main"]);
+    assert!(out.status.success() && out.stderr.is_empty());
+    fs::write(&hook, &script).unwrap();
+
+    // Standard input that never ends: the hook does not wait for it.
+    next("While standard input stays open");
+    let mut cmd = sb.raw();
+    cmd.current_dir(&repo)
+        .arg("--config")
+        .arg(sb.config())
+        .args(["hook", "pre-push", "origin", bare.to_str().unwrap()]);
+    let began = Instant::now();
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let held = child.stdin.take().unwrap();
+    let out = child.wait_with_output().unwrap();
+    drop(held);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("the pushed refs were not read from standard input in time"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        began.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        began.elapsed()
+    );
+
     // After all of that the gate refuses again.
     next("Checked again");
     assert!(!push(&sb, &repo, &["-q", "origin", "main"]).status.success());
+}
+
+#[test]
+fn install_rewrites_only_a_script_it_wrote() {
+    let sb = Sandbox::new();
+    let repo = project(&sb);
+    install(&sb, &repo);
+    let hook = repo.join(".git/hooks/pre-push");
+    let script = fs::read_to_string(&hook).unwrap();
+    assert_eq!(script.lines().nth(1), Some("# second-brain record check"));
+
+    // Its own script changed by hand: left alone, and it still runs this binary's gate.
+    let edited = format!("{script}echo pushed >&2\n");
+    fs::write(&hook, &edited).unwrap();
+    let out = install(&sb, &repo);
+    assert_eq!(out["status"], "already_installed", "{out}");
+    assert!(
+        out.get("detail").is_none() && out.get("line").is_none(),
+        "{out}"
+    );
+    assert_eq!(fs::read_to_string(&hook).unwrap(), edited);
+
+    // Changed by hand and naming another binary: left alone, with the line for this one.
+    let elsewhere = edited.replace(support::BIN, "/opt/elsewhere/second-brain");
+    fs::write(&hook, &elsewhere).unwrap();
+    let out = install(&sb, &repo);
+    assert_eq!(out["status"], "already_installed", "{out}");
+    assert!(
+        out["detail"].as_str().unwrap().contains("another binary"),
+        "{out}"
+    );
+    assert!(
+        out["line"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("'{}' ", support::BIN)),
+        "{out}"
+    );
+    assert_eq!(fs::read_to_string(&hook).unwrap(), elsewhere);
+
+    // Unchanged but for the binary it names: its own, rewritten for this one.
+    fs::write(
+        &hook,
+        script.replace(support::BIN, "/opt/elsewhere/second-brain"),
+    )
+    .unwrap();
+    let out = install(&sb, &repo);
+    assert_eq!(out["status"], "updated", "{out}");
+    assert_eq!(fs::read_to_string(&hook).unwrap(), script);
 }
 
 #[test]
@@ -1011,7 +1164,10 @@ fn install_never_overwrites_a_hook_and_honours_the_hooks_path() {
         line.starts_with(&format!("'{}' '--config' '", support::BIN)),
         "{line}"
     );
-    assert!(line.ends_with("hook pre-push \"$@\" || exit $?"), "{line}");
+    assert!(
+        line.ends_with("hook pre-push \"$@\" || [ $? -ne 1 ] || exit 1"),
+        "{line}"
+    );
     assert!(
         out["next_step"]
             .as_str()
@@ -1039,6 +1195,27 @@ fn install_never_overwrites_a_hook_and_honours_the_hooks_path() {
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("their own hook"));
     assert!(remote_ref(&sb, &bare, "refs/heads/main").is_some());
+    // The line stops their hook only on the check's own refusal: a check that ends any
+    // other way, or a binary that is gone, lets it go on.
+    let stand_in = sb.root().join("stand-in");
+    fs::write(&stand_in, "#!/bin/sh\nexit 3\n").unwrap();
+    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
+    let programs = [stand_in.to_str().unwrap(), "/nonexistent/second-brain"];
+    for (n, program) in programs.into_iter().enumerate() {
+        fs::write(
+            &hook,
+            format!(
+                "#!/bin/sh\n{}\necho their own hook >&2\n",
+                line.replace(support::BIN, program)
+            ),
+        )
+        .unwrap();
+        commit(&sb, &repo, &format!("more{n}.rs"), "More work");
+        let out = push(&sb, &repo, &["-q", "origin", "main"]);
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{program}: {stderr}");
+        assert!(stderr.contains("their own hook"), "{program}: {stderr}");
+    }
 
     // `core.hooksPath`, relative: the hook goes where Git looks, and the answer says that the
     // place lies in the work tree.

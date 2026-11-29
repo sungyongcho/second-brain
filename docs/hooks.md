@@ -32,12 +32,14 @@ The index is as fresh as the last write or `second-brain index`. When `HEAD` has
 indexed commit, or an earlier release projected the index and nothing has rebuilt it yet, the
 context says so.
 
-The context ends with one sentence of the record check when the repository's `HEAD` is not a
-commit that a record or a reason acknowledges, or when nothing acknowledges the repository
-yet. The hook reads `HEAD` from the checkout's ref files and the acknowledgements from
-`state.sqlite`, so it still runs no `git` command; it cannot list the commits and names
-`second-brain record status` for that. It says nothing while the cached acknowledgements lag
-the Vault (after a hand-made commit, until the next write, `index` or `recover`).
+The context carries one sentence of the record check, under the hub line, when no record and
+no reason acknowledges the commit the repository's `HEAD` names, or when nothing acknowledges
+the repository yet. The hook reads `HEAD` from the checkout's ref files and the acknowledgements
+from `state.sqlite`, so it still runs no `git` command. Without Git it can neither list the
+commits nor tell whether `HEAD` is an ancestor of an acknowledged commit, which is recorded
+too: the sentence names `second-brain record status` for that. It says nothing while the
+cached acknowledgements lag the Vault (after a hand-made commit, until the next write, `index`
+or `recover`).
 
 ### Registering a repository
 
@@ -146,8 +148,9 @@ Everywhere else it prints nothing and exits 0.
 | `text` | The message on standard error, exit 2 | The message on standard error, exit 0 | Clients that take an exit status |
 
 It reads the client's JSON input from standard input when there is one: `session_id`, `cwd`
-and `stop_hook_active`. The session is `--session`, else that `session_id`; calls that name
-none share one. The states a session was refused are kept in one small file per session under
+and `stop_hook_active`. The session is `--session`, else that `session_id`, else
+`SECOND_BRAIN_SESSION` or `CLAUDE_CODE_SESSION_ID` of the environment; calls that name none
+share one. The states a session was refused are kept in one small file per session under
 `<state_path>/stop-hook/`, removed 30 days after its last refusal.
 
 In `~/.claude/settings.json`, beside the session-start hook:
@@ -178,11 +181,15 @@ second-brain hook install [--repo <path>]
 ```
 
 writes the hook into a registered repository, in the directory Git runs hooks from (so
-`core.hooksPath` is honoured). It never overwrites a hook that is there: it answers
-`hook_exists` with the line to add to it. The script runs the binary that installed it, by its
-absolute path, with the `--config` (or `--vault` and `--state`) the installing command was
-given, and never looks a program up by name. Run `hook install` again after the binary moved:
-it rewrites its own script (`updated`).
+`core.hooksPath` is honoured). It never overwrites a hook somebody else wrote: it answers
+`hook_exists` with the line to add to it, and `already_installed` when that hook runs the
+check already. The script runs the binary that installed it, by its absolute path, with the
+`--config` (or `--vault` and `--state`) the installing command was given, and never looks a
+program up by name. Only the check's own refusal, exit status 1, stops a push: a binary that
+is gone and a check that ends any other way print a warning and let the push pass, and the
+line for another hook behaves the same. Run `hook install` again after the binary moved: it
+rewrites a script it wrote itself (`updated`), and leaves one that was changed by hand as it
+is.
 
 ### Settings
 
@@ -201,8 +208,9 @@ nothing.
 A gate takes no lock and writes nothing to the Vault or the databases. Whatever keeps it from
 checking ends as a warning while the turn ends and the push passes: no configuration, an index
 that was never built, a database another process holds, `git` missing or not answering within
-5 seconds, a command line that does not parse, a crash of the gate itself, the installed
-binary gone.
+5 seconds, standard input that never ends, a command line that does not parse, a gate that
+crashes or is killed, the installed binary gone.
 
 `second-brain doctor` says, for each registered repository, whether the pre-push hook is
-installed and whether Claude Code's stop hook is configured.
+installed and whether Claude Code's stop hook is configured. It reads the stop hook of no
+other client.

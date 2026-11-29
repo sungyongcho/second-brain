@@ -231,9 +231,9 @@ fn the_context_names_unrecorded_work_without_running_git() {
     let head = sb.git(&repo, &["rev-parse", "HEAD"]);
     let printed = context(&repo);
     let wanted = format!(
-        "Record check: HEAD ({}) is not a commit that a record or a reason acknowledges (the \
-         newest acknowledgement, of 2026-01-01, names {}). `second-brain record status` lists \
-         what is unrecorded",
+        "Record check: no record and no reason acknowledges HEAD ({}) itself; the newest \
+         acknowledgement, of 2026-01-01, names {}. `second-brain record status` tells what, if \
+         anything, is unrecorded",
         &head[..12],
         &first[..12]
     );
@@ -248,7 +248,7 @@ fn the_context_names_unrecorded_work_without_running_git() {
         v["hookSpecificOutput"]["additionalContext"]
             .as_str()
             .unwrap()
-            .contains("Record check: HEAD (")
+            .contains("Record check: no record and no reason acknowledges HEAD (")
     );
 
     // A linked work tree is its repository: the context, and its own HEAD.
@@ -269,7 +269,7 @@ fn the_context_names_unrecorded_work_without_running_git() {
         printed.starts_with("Second Brain: this repository belongs to the owner Projects/work"),
         "{printed:?}"
     );
-    assert!(printed.contains(&format!("Record check: HEAD ({})", &head[..12])));
+    assert!(printed.contains(&format!("acknowledges HEAD ({}) itself", &head[..12])));
 
     // A reason acknowledges HEAD: the sentence is gone, in both work trees.
     ok(&sb.run_in(
@@ -292,7 +292,7 @@ fn the_context_names_unrecorded_work_without_running_git() {
         &repo,
         &["commit", "-q", "--no-gpg-sign", "-m", "Add the lexer"],
     );
-    assert!(context(&repo).contains("Record check: HEAD ("));
+    assert!(context(&repo).contains("acknowledges HEAD ("));
     fs::create_dir_all(sb.vault().join("Notes")).unwrap();
     fs::write(
         sb.vault().join("Notes/by-hand.md"),
@@ -302,7 +302,7 @@ fn the_context_names_unrecorded_work_without_running_git() {
     sb.commit_vault("A note by hand");
     assert!(!context(&repo).contains("Record check"));
     ok(&sb.run(&["index"]));
-    assert!(context(&repo).contains("Record check: HEAD ("));
+    assert!(context(&repo).contains("acknowledges HEAD ("));
 }
 
 /// A repository whose hub listed it before it existed has no acknowledgement at all.
@@ -325,7 +325,7 @@ fn the_context_says_when_nothing_acknowledges_the_repository() {
     assert!(
         printed.contains(
             "Record check: no record and no reason acknowledges this repository yet. \
-             `second-brain record status` lists what is unrecorded"
+             `second-brain record status` tells what, if anything, is unrecorded"
         ),
         "{printed}"
     );

@@ -1084,10 +1084,11 @@ fn invocation(cli: &Cli) -> Result<gate::Invocation, Failure> {
 const INPUT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What a hook was given on standard input, read within [`INPUT_WAIT`]: a client that keeps
-/// the pipe open never keeps the hook.
-fn hook_input() -> String {
+/// the pipe open never keeps the hook. `None` when the input did not end in time; a terminal
+/// gives none.
+fn hook_input() -> Option<String> {
     if std::io::stdin().is_terminal() {
-        return String::new();
+        return Some(String::new());
     }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -1096,8 +1097,8 @@ fn hook_input() -> String {
         let _ = tx.send(text);
     });
     rx.recv_timeout(INPUT_WAIT)
+        .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default()
 }
 
 /// Runs a gate so that nothing it does can keep its owner out: a panic is a warning.
@@ -1109,9 +1110,20 @@ fn guarded(what: &str, gate: impl FnOnce() -> gate::Verdict) -> gate::Verdict {
 
 fn hook_stop(cli: &Cli, format: gate::StopFormat) -> ExitCode {
     let verdict = guarded("the turn ends", || {
-        let input = gate::StopInput::parse(&hook_input());
+        let input = gate::StopInput::parse(&hook_input().unwrap_or_default());
         let cwd = std::env::current_dir().unwrap_or_default();
-        gate::stop(load_config(cli), &input, &cwd, cli.session.as_deref())
+        // The session a client names in its environment, when neither the command line nor
+        // the hook's input names one.
+        let named = ["SECOND_BRAIN_SESSION", "CLAUDE_CODE_SESSION_ID"]
+            .iter()
+            .find_map(|key| std::env::var(key).ok().filter(|id| !id.is_empty()));
+        gate::stop(
+            load_config(cli),
+            &input,
+            &cwd,
+            cli.session.as_deref(),
+            named.as_deref(),
+        )
     });
     let (out, err, code) = gate::print_stop(&verdict, format);
     if let Some(text) = out {
@@ -1127,7 +1139,7 @@ fn hook_pre_push(cli: &Cli) -> ExitCode {
     let verdict = guarded("the push passes", || {
         let lines = hook_input();
         let cwd = std::env::current_dir().unwrap_or_default();
-        gate::pre_push(load_config(cli), &cwd, &lines)
+        gate::pre_push(load_config(cli), &cwd, lines.as_deref())
     });
     match verdict {
         gate::Verdict::Pass => ExitCode::SUCCESS,
@@ -1137,7 +1149,7 @@ fn hook_pre_push(cli: &Cli) -> ExitCode {
         }
         gate::Verdict::Refuse(text) => {
             eprint!("{}", terminal_safe(&text));
-            ExitCode::FAILURE
+            ExitCode::from(gate::REFUSED)
         }
     }
 }
@@ -1159,10 +1171,39 @@ fn terminal_safe(text: &str) -> String {
     out
 }
 
-/// Whether the command line asks for one of the two gates.
+/// Whether the command line asks for one of the two gates: its command is `hook`, and the
+/// first hook name after that is `stop` or `pre-push`, whatever else stands on the line. The
+/// command is the first argument that names one and is not the value of a global option.
 fn gate_asked(args: &[String]) -> bool {
-    args.windows(2)
-        .any(|w| w[0] == "hook" && matches!(w[1].as_str(), "stop" | "pre-push"))
+    let cli = <Cli as clap::CommandFactory>::command();
+    let takes_value = |arg: &str| {
+        cli.get_arguments().any(|option| {
+            option.get_action().takes_values()
+                && option
+                    .get_long()
+                    .is_some_and(|long| arg.strip_prefix("--") == Some(long))
+        })
+    };
+    let mut rest = args.iter().skip(1);
+    let command = loop {
+        match rest.next() {
+            None => return false,
+            Some(arg) if takes_value(arg) => {
+                rest.next();
+            }
+            Some(arg) if cli.get_subcommands().any(|c| c.get_name() == arg) => break arg,
+            Some(_) => {}
+        }
+    };
+    command == "hook"
+        && rest
+            .find(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "session-start" | "stop" | "pre-push" | "install"
+                )
+            })
+            .is_some_and(|name| matches!(name.as_str(), "stop" | "pre-push"))
 }
 
 fn doctor_command(cli: &Cli, t3: bool, t3_root: Option<&Path>) -> ExitCode {
@@ -1294,6 +1335,42 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command line that does not parse is forgiven only for the two gates.
+    #[test]
+    fn a_gate_is_recognized_on_a_command_line_that_does_not_parse() {
+        let asked = |line: &str| {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            gate_asked(&args)
+        };
+        for line in [
+            "second-brain hook stop",
+            "second-brain --config /c.toml hook stop --format nope",
+            "second-brain hook --nope stop",
+            "second-brain hook --format text stop",
+            "second-brain --nope hook pre-push origin /srv/remote.git",
+            "second-brain hook pre-push --nope",
+            // The value of a global option is no command, whatever it spells.
+            "second-brain --session status hook stop --format nope",
+            "second-brain --config search --nope hook pre-push",
+            "second-brain --nope value hook stop",
+        ] {
+            assert!(asked(line), "{line}");
+        }
+        for line in [
+            "second-brain hook session-start --format stop",
+            "second-brain hook install --repo stop",
+            "second-brain hook",
+            "second-brain hook --nope",
+            "second-brain record skip --reason stop",
+            "second-brain search hook stop",
+            "second-brain --nope search hook pre-push",
+            "second-brain --session hook status --nope stop",
+            "second-brain",
+        ] {
+            assert!(!asked(line), "{line}");
+        }
+    }
 
     #[test]
     fn json_output_escapes_terminal_controls() {

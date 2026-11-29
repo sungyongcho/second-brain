@@ -138,18 +138,28 @@ the listed path.
 repository, the writer lock, atomic exchange, the Vault id of every database, that every request
 ledger row names a commit a ref reaches (what `backup --verify-restore` checks) and the MCP and
 hook configuration of Claude Code, Codex, Antigravity, Devin and Cursor; `--t3` also audits T3
-Code provider profiles. Its `record_check` section lists each registered repository with its
-pre-push hook (`installed`, `other_hook`, `not_executable`, `missing` or `unknown`) and Claude
-Code's stop hook (`configured` in the user settings, `configured_in_repository`,
-`not_configured`), and every paragraph of an agent instruction file that stands verbatim in a
-rule document of the Vault, as two places (`file` and `line`, `rule` and `rule_line`), never as
-text. The instruction files are `AGENTS.md` and `CLAUDE.md` of each registered repository and
-those `[record] instruction_files` names; the test is the one `health` uses for a shared
-paragraph, so a paragraph counts when 40 or more characters of it stand outside its wikilinks,
-however its lines are wrapped. A copy makes the report `warn` (`instruction_copies`). It never prints a configuration value: paths under `HOME` appear as `~`
+Code provider profiles. It never prints a configuration value: paths under `HOME` appear as `~`
 in every string of the report, error texts included and also when a path is resolved through a
 symlinked `HOME`; profiles appear as short hashes. `check-config` validates the configuration,
 the Vault repository and the paths without creating anything.
+
+For the [record check](hooks.md#the-record-check) the report says three things:
+
+- **Claude Code's stop hook.** The Claude Code settings entry of `clients` carries `stop_hook`
+  beside `session_start_hook`. `doctor` reads the stop hook of no other client:
+  `record_check.stop_hook_read_for` names the clients it reads.
+- **The gates of each repository.** `record_check.repositories` lists every repository an
+  `active` or `planned` hub names, with its pre-push hook (`installed`, `other_hook`,
+  `not_executable`, `missing`, or `unknown` when Git does not name the hooks directory) and
+  Claude Code's stop hook (`configured` in the user settings, `configured_in_repository`,
+  `not_configured`).
+- **Instructions that copy a rule.** `record_check.copies` lists every paragraph of an agent
+  instruction file that stands verbatim in a rule document of the Vault, as two places (`file`
+  and `line`, `rule` and `rule_line`), never as text. The instruction files are `AGENTS.md` and
+  `CLAUDE.md` of each registered repository and those `[record] instruction_files` names. The
+  test is the one `health` uses for a shared paragraph: a paragraph counts when 40 or more
+  characters of it stand outside its wikilinks, however its lines are wrapped. A copy makes
+  the report `warn` (the check `instruction_copies`).
 
 ## Backup
 

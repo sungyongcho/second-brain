@@ -53,7 +53,9 @@ fn head_of(root: &Path) -> Option<String> {
 
 /// The record check's sentence for a checkout, from the cache and the ref files alone: `None`
 /// when `HEAD` is an acknowledged commit, and whenever the cache is not known to be complete
-/// (it lags the Vault, or an earlier build wrote the state).
+/// (it lags the Vault, or an earlier build wrote the state). Without Git the hook cannot tell
+/// whether `HEAD` is an ancestor of an acknowledged commit, which is recorded too, so the
+/// sentence says what it knows and where the answer is.
 fn unrecorded_note(config: &Config, view: &View, located: &Located) -> Option<String> {
     let state = view.state.as_ref()?;
     if !marks::has_table(state).ok()? {
@@ -65,16 +67,16 @@ fn unrecorded_note(config: &Config, view: &View, located: &Located) -> Option<St
     }
     let head = head_of(&located.checkout)?;
     let known = marks::cached_for(state, &located.claim.repository).ok()?;
-    let look = "`second-brain record status` lists what is unrecorded; record it with `write`, \
-                or state a reason with `second-brain record skip --reason`.";
+    let look = "`second-brain record status` tells what, if anything, is unrecorded; record it \
+                with `write`, or state a reason with `second-brain record skip --reason`.";
     match known.last() {
         None => Some(format!(
             "Record check: no record and no reason acknowledges this repository yet. {look}"
         )),
         Some(_) if known.iter().any(|m| m.commit == head) => None,
         Some(newest) => Some(format!(
-            "Record check: HEAD ({}) is not a commit that a record or a reason acknowledges \
-             (the newest acknowledgement, of {}, names {}). {look}",
+            "Record check: no record and no reason acknowledges HEAD ({}) itself; the newest \
+             acknowledgement, of {}, names {}. {look}",
             &head[..12],
             &sb_core::record::utc(newest.at)[..10],
             &newest.commit[..12.min(newest.commit.len())]
@@ -130,8 +132,9 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
-/// The context of one owner as compact text.
-pub fn render(ctx: &OwnerContext) -> String {
+/// The context of one owner as compact text. `record_note` is the record check's sentence;
+/// it stands in the head of the text, which is never clipped away.
+pub fn render(ctx: &OwnerContext, record_note: Option<&str>) -> String {
     let mut out = String::new();
     let status = ctx.hub.status.as_deref().unwrap_or("unset");
     let _ = writeln!(
@@ -145,6 +148,9 @@ pub fn render(ctx: &OwnerContext) -> String {
             out,
             "The index lags the Vault; run `second-brain index` for current results."
         );
+    }
+    if let Some(note) = record_note {
+        let _ = writeln!(out, "{note}");
     }
     if !ctx.running_slices.is_empty() {
         let _ = writeln!(out, "\nRunning slices:");
@@ -275,17 +281,107 @@ pub fn session_start(
     let settings = Settings::from_config(config);
     match context::answer(&view, &settings, Some(&owner), session, session::now()) {
         Ok(Context::Owner(ctx)) => {
-            let mut text = render(&ctx);
-            if let Some(note) = located
+            let note = located
                 .as_ref()
-                .and_then(|l| unrecorded_note(config, &view, l))
-            {
-                text.push('\n');
-                text.push_str(&note);
-                text.push('\n');
-            }
-            emit(&text, format)
+                .and_then(|l| unrecorded_note(config, &view, l));
+            emit(&render(&ctx, note.as_deref()), format)
         }
         _ => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sb_core::context::{FollowupCounts, Hub, OpenPlan, RecentLog, RunningSlice};
+    use sb_core::health::HealthSummary;
+    use sb_core::view::IndexStatus;
+
+    use super::*;
+
+    /// A context whose text is longer than the hook may print.
+    fn long_context() -> OwnerContext {
+        let long = |what: &str| format!("{what} {}", "of a long description ".repeat(12));
+        OwnerContext {
+            owner: "Projects/billing".into(),
+            hub: Hub {
+                path: "Projects/billing/billing.md".into(),
+                title: "Billing".into(),
+                summary: long("The hub"),
+                status: Some("active".into()),
+                repositories: vec!["/srv/src/billing".into()],
+                revision: "0".repeat(64),
+            },
+            running_slices: (0..8)
+                .map(|i| RunningSlice {
+                    path: format!("Projects/billing/plans/invoices/slices/slice-number-{i}.md"),
+                    title: long("A slice"),
+                    state: "running".into(),
+                    plan: "Projects/billing/plans/invoices/invoices.md".into(),
+                    committed_at: None,
+                })
+                .collect(),
+            plans: (0..8)
+                .map(|i| OpenPlan {
+                    path: format!("Projects/billing/plans/plan-number-{i}/plan-number-{i}.md"),
+                    title: format!("Plan {i}"),
+                    summary: long("A plan"),
+                    ordered: true,
+                    slices: Vec::new(),
+                })
+                .collect(),
+            notes: Vec::new(),
+            logs: (0..5)
+                .map(|i| RecentLog {
+                    path: format!("Projects/billing/logs/2026-01-0{}.md", i + 1),
+                    title: format!("Log {i}"),
+                    summary: long("A log"),
+                    text: String::new(),
+                })
+                .collect(),
+            logs_total: 5,
+            logs_truncated: false,
+            deployments: Vec::new(),
+            health: HealthSummary {
+                error_count: 0,
+                advisory_count: 0,
+                top: Vec::new(),
+            },
+            open_followups: FollowupCounts {
+                session: None,
+                for_session: 0,
+                total: 0,
+            },
+            index: IndexStatus::default(),
+        }
+    }
+
+    /// The record check's sentence stands in the head of the context, so the bound on the
+    /// hook's output, which clips the tail, never clips it away.
+    #[test]
+    fn the_record_note_survives_the_clipping_of_a_long_context() {
+        let ctx = long_context();
+        let note = "Record check: no record and no reason acknowledges HEAD (0123456789ab) itself.";
+        let plain = render(&ctx, None);
+        assert!(
+            plain.chars().count() > MAX_CHARS,
+            "{}",
+            plain.chars().count()
+        );
+        assert!(!plain.contains("Record check"));
+        let text = render(&ctx, Some(note));
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(lines[0].starts_with("Second Brain: this repository belongs to the owner"));
+        assert!(lines[1].starts_with("Hub Projects/billing/billing.md: "));
+        assert_eq!(lines[2], note);
+        for format in [HookFormat::Json, HookFormat::Text, HookFormat::Antigravity] {
+            let printed = emit(&text, format);
+            assert!(printed.chars().count() <= MAX_CHARS, "{format:?}");
+            assert!(printed.contains(note), "{format:?}: {printed}");
+            // The tail did go.
+            assert!(
+                !printed.contains("Use the second-brain MCP tools"),
+                "{format:?}"
+            );
+        }
     }
 }

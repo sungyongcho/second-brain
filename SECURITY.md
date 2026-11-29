@@ -99,9 +99,9 @@ The two gates (`second-brain hook stop`, `second-brain hook pre-push`) and
 `second-brain record status` read a registered repository with `git` and write nothing to it:
 they run with `GIT_OPTIONAL_LOCKS=0`, and every such call ends at a deadline. The pre-push hook
 that `second-brain hook install` writes runs one program, the binary that installed it, by its
-absolute path; it never looks a program up by name, and it never replaces a hook that is
-already there. Commit subjects and file names of a repository are data in a gate's message:
-their control characters are escaped or replaced.
+absolute path; it never looks a program up by name. `hook install` never replaces a hook that
+somebody else wrote or changed. Commit subjects and file names of a repository are data in a
+gate's message: their control characters are escaped or replaced.
 
 The gates are a reminder, not a control. `git push --no-verify`, a client without a stop hook
 and any process of the same OS user go around them, and the check sees only that a record or a

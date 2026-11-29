@@ -156,12 +156,15 @@ fn remember(file: &Path, key: &str) -> std::io::Result<()> {
     writeln!(out, "{key}")
 }
 
-/// The stop gate. `session` is the caller's session when it names one.
+/// The stop gate. The session whose refusals are remembered is `session` (the `--session`
+/// option), else the one the client's input names, else `fallback` (what the environment
+/// names), else one that every such call shares.
 pub fn stop(
     config: Result<Config, Failure>,
     input: &StopInput,
     cwd: &Path,
     session: Option<&str>,
+    fallback: Option<&str>,
 ) -> Verdict {
     let what = "the turn ends";
     let config = match config {
@@ -198,6 +201,7 @@ pub fn stop(
     // Once for each state in a session: a state the session was told about ends the turn.
     let session = session
         .or(input.session_id.as_deref())
+        .or(fallback)
         .unwrap_or(SHARED_SESSION);
     let file = memory_file(&config.state_path, session);
     let key = state_key(&located, &stands);
@@ -243,8 +247,9 @@ fn zero(oid: &str) -> bool {
     !oid.is_empty() && oid.bytes().all(|b| b == b'0')
 }
 
-/// The push gate: `lines` is what Git wrote to the hook's standard input.
-pub fn pre_push(config: Result<Config, Failure>, cwd: &Path, lines: &str) -> Verdict {
+/// The push gate: `lines` is what Git wrote to the hook's standard input, `None` when it
+/// could not be read in time.
+pub fn pre_push(config: Result<Config, Failure>, cwd: &Path, lines: Option<&str>) -> Verdict {
     let what = "the push passes";
     let config = match config {
         Ok(config) => config,
@@ -260,6 +265,12 @@ pub fn pre_push(config: Result<Config, Failure>, cwd: &Path, lines: &str) -> Ver
     };
     let Some(located) = record::locate(&config, &claims, cwd) else {
         return Verdict::Pass;
+    };
+    let Some(lines) = lines else {
+        return did_not_run(
+            what,
+            "the pushed refs were not read from standard input in time",
+        );
     };
     let deadline = Instant::now() + GATE_BUDGET;
     let known = match Reader::open(&[], &config.vault_path, &config.state_path, deadline)
@@ -329,40 +340,90 @@ impl Invocation {
             .collect()
     }
 
-    /// The `pre-push` hook: it runs the installing binary by its absolute path and nothing
-    /// else, and lets the push pass with a warning when that binary is gone. It never looks
-    /// a program up by name: another `second-brain` on `PATH` may be another program.
+    /// The command that runs the push gate with this binary and these options.
+    fn command(&self) -> String {
+        format!(
+            "{} {}hook pre-push",
+            shell_quoted(&self.program.display().to_string()),
+            self.options()
+        )
+    }
+
+    /// Whether a hook file runs the push gate with this binary and these options: by the
+    /// line [`Invocation::line`] gives, or as [`Invocation::script`] does.
+    fn named_in(&self, text: &str) -> bool {
+        let program = format!("sb={}", shell_quoted(&self.program.display().to_string()));
+        text.contains(&self.command())
+            || (text.lines().any(|line| line == program)
+                && text.contains(&format!("\"$sb\" {}hook pre-push", self.options())))
+    }
+
+    /// The `pre-push` hook. It runs the installing binary by its absolute path and nothing
+    /// else: it never looks a program up by name, since another `second-brain` on `PATH` may
+    /// be another program. Only the check's own refusal, exit status 1, stops the push: a
+    /// binary that is gone and a check that ends any other way (killed, crashed) print a
+    /// warning and let the push pass.
     pub fn script(&self) -> String {
         format!(
             "#!/bin/sh\n\
              {OWN_HOOK}\n\
              # Refuses a push of commits that no record and no reason acknowledges. Written by\n\
              # `second-brain hook install`, which also rewrites it; remove this file to\n\
-             # uninstall. A missing binary never stops a push.\n\
+             # uninstall. Only the check's own refusal (status 1) stops a push: a missing\n\
+             # binary or a crash never does.\n\
              sb={}\n\
              if [ ! -x \"$sb\" ]; then\n\
              \x20   echo \"second-brain: $sb is gone, so the record check did not run; run its hook install again\" >&2\n\
              \x20   exit 0\n\
              fi\n\
-             exec \"$sb\" {}hook pre-push \"$@\"\n",
+             \"$sb\" {}hook pre-push \"$@\"\n\
+             status=$?\n\
+             [ \"$status\" -eq {REFUSED} ] && exit {REFUSED}\n\
+             [ \"$status\" -eq 0 ] || echo \"second-brain: the record check ended with status $status, so the push passes\" >&2\n\
+             exit 0\n",
             shell_quoted(&self.program.display().to_string()),
             self.options()
         )
     }
 
-    /// The line to add to a hook that already exists.
+    /// The line to add to a hook that already exists: it stops that hook only on the check's
+    /// own refusal.
     pub fn line(&self) -> String {
         format!(
-            "{} {}hook pre-push \"$@\" || exit $?",
-            shell_quoted(&self.program.display().to_string()),
-            self.options()
+            "{} \"$@\" || [ $? -ne {REFUSED} ] || exit {REFUSED}",
+            self.command()
         )
     }
 }
 
-/// The line that marks a hook file `hook install` wrote itself: such a file is rewritten when
-/// the binary or its options changed, where any other hook is left alone.
+/// The second line of a hook file `hook install` wrote itself.
 pub const OWN_HOOK: &str = "# second-brain record check";
+
+/// The exit status of `hook pre-push` when it refuses a push: the only status for which the
+/// installed hook, and the line added to another hook, stop the push.
+pub const REFUSED: u8 = 1;
+
+/// Whether `text` is a script [`Invocation::script`] wrote, for whatever binary and options:
+/// every line is the template's but the two that name them.
+pub fn own_script(text: &str) -> bool {
+    let template = Invocation {
+        program: PathBuf::from("/"),
+        options: Vec::new(),
+    }
+    .script();
+    let ours: Vec<&str> = template.lines().collect();
+    let theirs: Vec<&str> = text.lines().collect();
+    ours.len() == theirs.len()
+        && ours.iter().zip(&theirs).all(|(ours, theirs)| {
+            if ours.starts_with("sb=") {
+                theirs.starts_with("sb=")
+            } else if ours.starts_with("\"$sb\" ") {
+                theirs.starts_with("\"$sb\" ") && theirs.ends_with("hook pre-push \"$@\"")
+            } else {
+                ours == theirs
+            }
+        })
+}
 
 /// Whether a hook file runs the push gate.
 pub fn runs_pre_push(text: &str) -> bool {
@@ -392,7 +453,8 @@ pub fn hooks_dir(checkout: &Path, deadline: Instant) -> Result<PathBuf, probe::P
 }
 
 /// `hook install [--repo <path>]`: writes the `pre-push` hook of a registered repository,
-/// never over an existing one.
+/// never over a hook somebody else wrote or changed. A script it wrote itself, unchanged
+/// since, is rewritten for this binary and these options.
 pub fn install(config: &Config, dir: &Path, invocation: &Invocation) -> Result<Output, Failure> {
     let claims = record::claims(config)?;
     let Some(located) = record::locate(config, &claims, dir) else {
@@ -429,14 +491,26 @@ pub fn install(config: &Config, dir: &Path, invocation: &Invocation) -> Result<O
             .map_err(|e| Failure::new("io", e))
     };
     match fs::read_to_string(&file) {
+        Ok(text) if text == invocation.script() => {
+            answer["status"] = json!("already_installed");
+            Ok(Output::Done(answer))
+        }
         // Its own script, written for another binary or other options: it is rewritten.
-        Ok(text) if text.lines().any(|l| l == OWN_HOOK) && text != invocation.script() => {
+        Ok(text) if own_script(&text) => {
             write(false)?;
             answer["status"] = json!("updated");
             Ok(Output::Done(answer))
         }
+        // A hook somebody wrote or changed that runs the gate: it is left as it is.
         Ok(text) if runs_pre_push(&text) => {
             answer["status"] = json!("already_installed");
+            if !invocation.named_in(&text) {
+                answer["detail"] = json!(
+                    "the hook runs the record check with another binary or other options than \
+                     this command's; it was left as it is"
+                );
+                answer["line"] = json!(invocation.line());
+            }
             Ok(Output::Done(answer))
         }
         Ok(_) => {
@@ -555,22 +629,22 @@ mod tests {
         assert!(script.starts_with("#!/bin/sh\n"));
         assert!(script.contains("sb='/opt/my tools/second-brain'\n"));
         assert!(script.contains(
-            "exec \"$sb\" '--config' '/etc/it'\\''s/config.toml' hook pre-push \"$@\"\n"
+            "\n\"$sb\" '--config' '/etc/it'\\''s/config.toml' hook pre-push \"$@\"\nstatus=$?\n"
         ));
+        // Only the check's own refusal stops a push; every other way out is `exit 0`.
+        assert!(script.contains("\n[ \"$status\" -eq 1 ] && exit 1\n"));
+        assert_eq!(script.matches("exit 1").count(), 1);
+        assert!(script.ends_with("\nexit 0\n"));
         assert!(
-            script.contains("exit 0"),
-            "a missing binary lets the push pass"
+            !script.contains("command -v") && !script.contains("exec "),
+            "the hook never looks a program up by name, and stays to read the status"
         );
-        assert!(
-            !script.contains("command -v"),
-            "the hook never looks a program up by name"
-        );
-        assert!(script.lines().any(|l| l == OWN_HOOK));
+        assert_eq!(script.lines().nth(1), Some(OWN_HOOK));
         assert!(runs_pre_push(&script));
         assert_eq!(
             invocation.line(),
             "'/opt/my tools/second-brain' '--config' '/etc/it'\\''s/config.toml' hook pre-push \
-             \"$@\" || exit $?"
+             \"$@\" || [ $? -ne 1 ] || exit 1"
         );
         assert!(runs_pre_push(&format!(
             "#!/bin/sh\n{}\n",
@@ -584,10 +658,16 @@ mod tests {
             program: PathBuf::from("/usr/bin/second-brain"),
             options: Vec::new(),
         };
-        assert!(
-            plain
-                .script()
-                .contains("exec \"$sb\" hook pre-push \"$@\"\n")
-        );
+        assert!(plain.script().contains("\n\"$sb\" hook pre-push \"$@\"\n"));
+
+        // A script it wrote is its own whatever binary and options it names; a changed one,
+        // and a hook that only runs the gate, are not.
+        assert!(own_script(&script) && own_script(&plain.script()));
+        assert!(!own_script(
+            &script.replace("exit 0\n", "exit 0\necho done\n")
+        ));
+        assert!(!own_script(&script.replacen("status=$?", "status=0", 1)));
+        assert!(!own_script(&format!("#!/bin/sh\n{}\n", invocation.line())));
+        assert!(!own_script(""));
     }
 }

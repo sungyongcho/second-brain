@@ -593,7 +593,8 @@ fn rule_paragraphs(
 /// instruction file that stands verbatim in a rule document of the Vault. The instruction
 /// files are those the configuration names plus `AGENTS.md` and `CLAUDE.md` of each
 /// registered repository; the paragraph test is the judge's own
-/// ([`sb_core::documents::paragraphs`]). Places are reported, never text.
+/// ([`sb_core::documents::paragraphs`]). Places are reported, never text. The stop hook is
+/// read for the clients `stop_hook_read_for` names; the section says nothing of the others.
 pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) {
     use sb_core::record::registry;
     let gates = json!({
@@ -679,7 +680,8 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
             Level::Info,
             format!(
                 "stop {}, pre-push {}; {} registered {}, {hooked} with the pre-push hook; \
-                 Claude Code stop hook {} in the user settings",
+                 Claude Code stop hook {} in the user settings (no other client's stop hook \
+                 is read)",
                 config.record.stop.as_str(),
                 config.record.pre_push.as_str(),
                 registered.len(),
@@ -727,6 +729,7 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
         json!({
             "available": true,
             "gates": gates,
+            "stop_hook_read_for": ["claude-code"],
             "repositories": repositories,
             "instruction_files": read,
             "copies": copies,
@@ -816,12 +819,14 @@ pub fn client_checks(home: Option<&Path>) -> Vec<Json> {
                 "file": cf.path,
             });
             if cf.hooks {
-                entry["session_start_hook"] = json!(match state {
+                let hook_state = |configured: bool| match state {
                     ClientState::Missing => "missing",
                     ClientState::Malformed => "malformed",
-                    _ if hook => "configured",
+                    _ if configured => "configured",
                     _ => "not_configured",
-                });
+                };
+                entry["session_start_hook"] = json!(hook_state(hook));
+                entry["stop_hook"] = json!(hook_state(stop_hook_in(&cf.path)));
             } else {
                 entry["mcp"] = json!(state);
             }
@@ -1017,9 +1022,12 @@ pub fn render_text(report: &Json) -> String {
             .as_str()
             .map(|s| format!("mcp {s}"))
             .or_else(|| {
-                c["session_start_hook"]
-                    .as_str()
-                    .map(|s| format!("session-start hook {s}"))
+                c["session_start_hook"].as_str().map(|s| {
+                    format!(
+                        "session-start hook {s}, stop hook {}",
+                        c["stop_hook"].as_str().unwrap_or("?")
+                    )
+                })
             })
             .unwrap_or_default();
         let _ = writeln!(

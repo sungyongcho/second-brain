@@ -89,11 +89,14 @@ impl Place {
 
     /// The owner's hub path.
     pub fn hub_path(&self) -> Option<String> {
-        self.owner_root.as_ref().map(|root| {
-            let name = root.rsplit('/').next().unwrap_or(root);
-            format!("{root}/{name}.md")
-        })
+        self.owner_root.as_deref().map(hub_of)
     }
+}
+
+/// The hub path of the owner rooted at `root` (`Projects/<project>` or `System`).
+pub fn hub_of(root: &str) -> String {
+    let name = root.rsplit('/').next().unwrap_or(root);
+    format!("{root}/{name}.md")
 }
 
 /// The area of a path's first segment (`None` for a single-segment path).

@@ -460,8 +460,23 @@ fn doctor_reports_the_gates_and_the_instructions_that_copy_a_rule() {
             .unwrap_or_else(|| panic!("no check {name}: {report}"))
     };
 
+    let stop_hook_of_claude = |report: &Value| {
+        report["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["file"] == "~/.claude/settings.json")
+            .unwrap_or_else(|| panic!("{report}"))["stop_hook"]
+            .clone()
+    };
+
     let report = doctor();
     assert_eq!(report["status"], "ok", "{report}");
+    assert_eq!(stop_hook_of_claude(&report), "missing");
+    assert_eq!(
+        report["record_check"]["stop_hook_read_for"],
+        json!(["claude-code"])
+    );
     assert_eq!(report["record_check"]["available"], true);
     assert_eq!(
         report["record_check"]["gates"],
@@ -499,12 +514,14 @@ fn doctor_reports_the_gates_and_the_instructions_that_copy_a_rule() {
     fs::create_dir_all(&user).unwrap();
     fs::write(user.join("settings.json"), stop.to_string()).unwrap();
     assert_eq!(row(&doctor())["claude_code_stop_hook"], "configured");
+    assert_eq!(stop_hook_of_claude(&doctor()), "configured");
     // A session-start hook alone is not the stop hook.
     let start = json!({"hooks": {"SessionStart": [{"hooks": [
         {"type": "command", "command": "second-brain hook session-start"}]}]}});
     fs::write(user.join("settings.json"), start.to_string()).unwrap();
     fs::remove_file(repo.join(".claude/settings.local.json")).unwrap();
     assert_eq!(row(&doctor())["claude_code_stop_hook"], "not_configured");
+    assert_eq!(stop_hook_of_claude(&doctor()), "not_configured");
 
     // An instruction file of the repository that repeats a rule of the Vault word for word,
     // rewrapped, beside a paragraph of its own.

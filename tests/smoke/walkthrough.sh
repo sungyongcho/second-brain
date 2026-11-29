@@ -4,8 +4,9 @@
 #   tests/smoke/walkthrough.sh [<path-to-second-brain>]
 #
 # Everything happens under a fresh temporary directory with its own HOME and no inherited Git
-# configuration: init-vault, index, project add, write, search, pull, hook session-start,
-# status, doctor, backup --verify-restore, recover and health. It needs only a POSIX shell, git
+# configuration: init-vault, index, project add, write, search, pull, hook session-start, the
+# record check (record status, hook stop, record skip), status, doctor, backup
+# --verify-restore, recover and health. It needs only a POSIX shell, git
 # and the binary (no jq), so it also runs inside the minimal container image.
 set -eu
 
@@ -96,6 +97,28 @@ expect out.txt "smoke-app"
 step "hook session-start (elsewhere prints nothing)"
 "$SB" hook session-start > out.txt
 [ ! -s out.txt ] || fail "hook printed outside a registered repository"
+
+step "record status (a commit nothing acknowledges)"
+git -C "$HOME/src/smoke-app" commit -q --allow-empty -m "Add the worker"
+(cd "$HOME/src/smoke-app" && "$SB" record status) > out.txt
+expect out.txt '"recorded": false'
+expect out.txt '"subject": "Add the worker"'
+
+step "hook stop (sends the agent back once, then lets the turn end)"
+code=0
+(cd "$HOME/src/smoke-app" && "$SB" --session smoke hook stop --format text) \
+    < /dev/null > out.txt 2> err.txt || code=$?
+[ "$code" -eq 2 ] || { cat err.txt >&2; fail "hook stop exited $code, not 2"; }
+expect err.txt "1 commit is unrecorded"
+(cd "$HOME/src/smoke-app" && "$SB" --session smoke hook stop --format text) \
+    < /dev/null > out.txt 2> err.txt || fail "hook stop refused the same state twice"
+
+step "record skip (one line of reason)"
+(cd "$HOME/src/smoke-app" && "$SB" record skip --reason "An empty commit of the smoke test") > out.txt
+expect out.txt '"status": "committed"'
+(cd "$HOME/src/smoke-app" && "$SB" record status) > out.txt
+expect out.txt '"recorded": true'
+expect out.txt '"by": "reason"'
 
 step "status"
 "$SB" status > out.txt

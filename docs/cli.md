@@ -13,7 +13,12 @@ second-brain project list
 second-brain project add <slug> [--title "..."] [--status active|planned] [--repo <abs-path> ...]
 second-brain project archive <slug> [--status completed|cancelled]
 second-brain project delete <slug> [--purge]
+second-brain record status [--repo <path> | --all]
+second-brain record skip --reason "<one line>" [--repo <path>]
 second-brain hook session-start [--format json|text|antigravity]
+second-brain hook stop [--format json|text]               # a client's stop hook
+second-brain hook pre-push [<remote> <url>]               # Git's pre-push hook
+second-brain hook install [--repo <path>]                 # writes the pre-push hook
 second-brain doctor [--t3] [--t3-root <dir>]
 second-brain check-config
 second-brain backup [--dest <dir>] [--verify-restore] [--retain N]
@@ -68,7 +73,8 @@ branch left behind, and a resend of such a request applies again as a new write.
 index records every file that is not a note (attachments and other link targets) and every path
 outside the layout, so `index` and every live read notice one that is added or removed in the
 work tree: links to it re-resolve, and `health` reports an `outside_layout` Markdown file or a
-`path_syntax` name (such as one that is not NFC) under its own code. `status`, `health` and
+`path_syntax` name (such as one that is not NFC) under its own code. `status` also lists the reasons given in the last 7 days
+with `record skip` (`recent_reasons`). `status`, `health` and
 `context` count open followups by one rule: a refusal whose session or process is gone, or that
 outlived `followup_ttl_days`, is not open work. Where a process cannot be inspected (macOS has no
 `/proc`), a refusal without a session id ends only by its age.
@@ -97,13 +103,50 @@ attachments with Git first), then submits a `deletion` proposal for every file o
 `project archive` and `project delete` edit `status` in any hub Core admits (LF or CRLF, with or
 without frontmatter). `hook session-start` is described in [hooks.md](hooks.md).
 
+## Record
+
+The record check, its two gates (`hook stop`, `hook pre-push`), `hook install` and the
+`[record]` settings are described in [hooks.md](hooks.md#the-record-check).
+
+`record status` answers for the repository of the working directory (or of `--repo`, a
+directory inside it; a linked work tree is its repository): `owner`, `repository`, `checkout`,
+`recorded`, the `mark` (the newest acknowledgement: `commit`, `digest`, `when`, `by` as
+`record` or `reason`, `subject` and the `vault_commit` that holds it), `head`,
+`unrecorded_commits` (`count` and the newest ten as `first`), `edited` with `edited_files`
+(`count`, `first`, and whether they are `unrecorded`) and the latest five `reasons`. `--all`
+lists every repository an `active` or `planned` hub names under `repositories`, those that are
+no Git work tree on this machine included (`registered: false`). Outside a registered
+repository it refuses `not_registered`. It takes no lock and writes nothing: it reads what a
+gate reads.
+
+`record skip --reason` acknowledges the repository's `HEAD` and its tracked changes without a
+record. The reason is one line of 10 to 200 characters without control characters. It is a
+write turn like any other (the writer lock, the request ledger, recovery) whose commit changes
+no file: its subject is the reason, and it carries `Record-Skip: <owner>` and the
+`Acknowledged` trailer. When nothing is unrecorded it answers `"status": "recorded"` and
+commits nothing. It refuses `not_registered` for a repository no hub claims, and it is never
+gated by `[governance] gate_all_writes`: it changes no document.
+
+A committed `write` or approval lists what it acknowledged as `acknowledged` (`repository`,
+`commit`, `digest`), and names a listed repository it could not read in a `repository_unread`
+advisory. A write made from inside a linked work tree acknowledges that work tree as well as
+the listed path.
+
 ## Doctor
 
 `doctor` checks the configuration, Git (2.38 or newer), SQLite (3.51.3 or newer), the Vault
 repository, the writer lock, atomic exchange, the Vault id of every database, that every request
 ledger row names a commit a ref reaches (what `backup --verify-restore` checks) and the MCP and
 hook configuration of Claude Code, Codex, Antigravity, Devin and Cursor; `--t3` also audits T3
-Code provider profiles. It never prints a configuration value: paths under `HOME` appear as `~`
+Code provider profiles. Its `record_check` section lists each registered repository with its
+pre-push hook (`installed`, `other_hook`, `not_executable`, `missing` or `unknown`) and Claude
+Code's stop hook (`configured` in the user settings, `configured_in_repository`,
+`not_configured`), and every paragraph of an agent instruction file that stands verbatim in a
+rule document of the Vault, as two places (`file` and `line`, `rule` and `rule_line`), never as
+text. The instruction files are `AGENTS.md` and `CLAUDE.md` of each registered repository and
+those `[record] instruction_files` names; the test is the one `health` uses for a shared
+paragraph, so a paragraph counts when 40 or more characters of it stand outside its wikilinks,
+however its lines are wrapped. A copy makes the report `warn` (`instruction_copies`). It never prints a configuration value: paths under `HOME` appear as `~`
 in every string of the report, error texts included and also when a path is resolved through a
 symlinked `HOME`; profiles appear as short hashes. `check-config` validates the configuration,
 the Vault repository and the paths without creating anything.
@@ -161,6 +204,9 @@ takes the client's `clientInfo.name`).
 `--config <path>` (default `$SECOND_BRAIN_CONFIG`, else
 `$XDG_CONFIG_HOME/second-brain/config.toml`) reads `config.toml`; `--vault` and `--state`
 override its paths or stand in for it. `--session <id>` names the session that owns followups.
+[config.example.toml](../config.example.toml) lists every key; the `[record]` table sets the two
+gates of the record check (`stop`, `pre_push`: `refuse`, `warn` or `off`) and
+`instruction_files`.
 
 ## Container
 

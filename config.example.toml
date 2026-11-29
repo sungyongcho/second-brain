@@ -46,3 +46,14 @@ allow_non_exchange_rename = false
 [governance]
 # Every write needs the owner's approval and flows through propose.
 gate_all_writes = false
+
+# The record check (docs/hooks.md). Each gate acts only where its hook is installed, and then
+# refuses unrecorded work unless it is set to "warn" (say so, and let the turn end or the push
+# pass) or "off".
+[record]
+stop = "refuse"        # second-brain hook stop
+pre_push = "refuse"    # second-brain hook pre-push
+# Agent instruction files outside the registered repositories, as absolute paths. `doctor`
+# reports each paragraph of them, and of every registered repository's AGENTS.md and
+# CLAUDE.md, that stands verbatim in a rule document of the Vault.
+instruction_files = []

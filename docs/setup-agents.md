@@ -1,7 +1,8 @@
 # Connecting coding agents
 
-Second Brain serves agents through one local stdio MCP server, `second-brain mcp`, and an
-optional session-start hook ([hooks.md](hooks.md)). Each client starts its own server process;
+Second Brain serves agents through one local stdio MCP server, `second-brain mcp`, and
+optional hooks ([hooks.md](hooks.md)): the session-start context and the two gates of the
+record check. Each client starts its own server process;
 there is no daemon and no network listener.
 
 Before connecting a client:
@@ -30,7 +31,9 @@ claude mcp add --scope user second-brain -- second-brain mcp --client claude-cod
 ```
 
 This writes the server into `~/.claude.json`. Add the session-start hook from
-[hooks.md](hooks.md#claude-code) to `~/.claude/settings.json` for automatic project context.
+[hooks.md](hooks.md#claude-code) to `~/.claude/settings.json` for automatic project context,
+and the stop hook from [hooks.md](hooks.md#the-stop-gate) to have a turn that leaves work
+unrecorded sent back once.
 
 ## Codex
 
@@ -158,11 +161,19 @@ rules), for example:
 - Read with `search_vault`, then `pull_note`; never guess a revision.
 - When `write` answers `approval_required`, send the same change set with `propose` and ask the
   owner to approve it.
+- After changing code in a project's repository, commit, then record what the project needs
+  to remember with `write` under its owner. When nothing needs recording, run
+  `second-brain record skip --reason "<one line>"` in the repository.
 ```
+
+Keep such rules in one place. `second-brain doctor` reports every paragraph of `AGENTS.md` and
+`CLAUDE.md` in a registered repository, and of the files `[record] instruction_files` names,
+that stands verbatim in a rule document of the Vault.
 
 ## Checking the setup
 
 `second-brain doctor` checks the runtime (Git 2.38 or newer, SQLite 3.51.3 or newer), the Vault
-repository, the writer lock, atomic exchange, the Vault id of every database, and the MCP and
-hook configuration of Claude Code, Codex, Antigravity, Devin and Cursor. `second-brain status`
+repository, the writer lock, atomic exchange, the Vault id of every database, the MCP and
+hook configuration of Claude Code, Codex, Antigravity, Devin and Cursor, and the gates of the
+record check in each registered repository. `second-brain status`
 shows per-client tool usage once agents have connected.

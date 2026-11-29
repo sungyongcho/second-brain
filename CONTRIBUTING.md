@@ -48,7 +48,8 @@ refresh; without the change, it keeps the rows the earlier build wrote for every
 stays as it is.
 
 Tests never touch a real Vault or user configuration: Git fixtures run under a temporary `HOME`
-with explicit author and committer identities. CI runs six jobs: lint, default tests, `embed`
+with explicit author and committer identities. A test runs the binary it built by its path and
+never looks `second-brain` up on `PATH`, where another installation may stand. CI runs six jobs: lint, default tests, `embed`
 tests, the default tests on macOS, a secret scan of the history (gitleaks) and a release build
 with the latency gate and an outside-checkout smoke test
 ([.github/workflows/ci.yml](.github/workflows/ci.yml)). A tag `r<N>` runs
@@ -92,7 +93,7 @@ Reviewers check these rules on every pull request, and CI scans the history for 
 | `tests/corpus/` | Synthetic English Vault with an independent `manifest.json` |
 | `tests/fixtures/` | Focused fixtures (UTF-8 neutrality) |
 | `examples/starter-vault/` | The English starter Vault, embedded in the binary for `init-vault` |
-| `docs/` | [Agent setup](docs/setup-agents.md), [session hooks](docs/hooks.md), [filesystem support](docs/filesystem-support.md) and the generated [MCP tool reference](docs/mcp-tools.md) |
+| `docs/` | [Agent setup](docs/setup-agents.md), [hooks and the record check](docs/hooks.md), [filesystem support](docs/filesystem-support.md) and the generated [MCP tool reference](docs/mcp-tools.md) |
 | `assets/` | The mark, the architecture picture, and the screenshots and the demo recording captured from the starter Vault |
 | `.github/workflows/` | The six CI jobs and the release workflow |
 | `deploy/` | Optional systemd user units for a daily verified backup |

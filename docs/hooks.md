@@ -1,4 +1,9 @@
-# Session hooks
+# Hooks
+
+Three hooks, all `second-brain hook <name>`: `session-start` gives an agent its project's
+context, and `stop` and `pre-push` are the two gates of the [record check](#the-record-check).
+
+## Session start
 
 `second-brain hook session-start` gives a coding agent the working context of the project it is
 starting in, before the first prompt. It is built to run on every session start:
@@ -27,7 +32,14 @@ The index is as fresh as the last write or `second-brain index`. When `HEAD` has
 indexed commit, or an earlier release projected the index and nothing has rebuilt it yet, the
 context says so.
 
-## Registering a repository
+The context ends with one sentence of the record check when the repository's `HEAD` is not a
+commit that a record or a reason acknowledges, or when nothing acknowledges the repository
+yet. The hook reads `HEAD` from the checkout's ref files and the acknowledgements from
+`state.sqlite`, so it still runs no `git` command; it cannot list the commits and names
+`second-brain record status` for that. It says nothing while the cached acknowledgements lag
+the Vault (after a hand-made commit, until the next write, `index` or `recover`).
+
+### Registering a repository
 
 A project owns the repositories in its hub's `repositories` field:
 
@@ -48,9 +60,11 @@ repositories:
 Each Git root belongs to at most one hub. A `completed` or `cancelled` project stops claiming
 its repositories. A `local` path may run through a symlink: the operating system reports the
 working directory with symlinks resolved, so the hook matches a registered path as written or
-resolved (one `realpath` per registered repository, still without Git).
+resolved (one `realpath` per registered repository, still without Git). A linked work tree
+(`git worktree add`) of a listed repository is that repository: it is matched by the Git
+directory its `.git` file names.
 
-## Output formats
+### Output formats
 
 | `--format` | Output | For |
 |---|---|---|
@@ -61,14 +75,14 @@ resolved (one `realpath` per registered repository, still without Git).
 Every format respects the 4,000-character bound, wrapper included. Vault text is data: in the
 `antigravity` format it is escaped, so a note can neither close the element nor open another.
 
-## Configuration lookup
+### Configuration lookup
 
 The hook finds the Vault the same way every command does: `--config <path>`, else
 `$SECOND_BRAIN_CONFIG`, else `$XDG_CONFIG_HOME/second-brain/config.toml` (usually
 `~/.config/second-brain/config.toml`). Pass `--config` explicitly when the client runs hooks with
 a reduced environment.
 
-## Claude Code
+### Claude Code
 
 In `~/.claude/settings.json`:
 
@@ -86,10 +100,109 @@ In `~/.claude/settings.json`:
 }
 ```
 
-## Other clients
+### Other clients
 
 Clients without a session-start hook still get the same context on demand: the `context` MCP
 tool with the owner (for example `Projects/billing`) returns the full working set, and the
 agent instructions in [setup-agents.md](setup-agents.md) tell the agent to call it first.
 
 `second-brain doctor` reports whether the Claude Code hook is configured.
+
+## The record check
+
+A project's hub lists the repositories whose work the project records. The record check
+notices work in such a repository that nothing acknowledges. Two things acknowledge, and
+nothing else does:
+
+- a committed change of a document under the owner whose hub lists the repository (a `write`,
+  or an approved proposal);
+- `second-brain record skip --reason "<one line>"`: the statement that the work needs no
+  record. It is a commit of the Vault that changes no file and carries the reason.
+
+Either one acknowledges the commit that is the repository's `HEAD` at that moment and its
+uncommitted changes of tracked files. A repository is **recorded** when its `HEAD` is an
+acknowledged commit or an ancestor of one, and its tracked files are as they were acknowledged
+or unchanged. Commits and edits past that are unrecorded work. A repository that nothing
+acknowledges yet is unrecorded from its first commit: `project add --repo` acknowledges the
+repository it registers, and a repository registered any other way needs one `record skip`
+(or one record) to set its starting point. [cli.md](cli.md#record) has the commands and
+[architecture.md](architecture.md#the-record-check) the trailer and the cache.
+
+The check cannot tell whether a record says enough; it only sees that there is one, or a
+reason. `git push --no-verify` and a client without a stop hook go around it.
+
+### The stop gate
+
+`second-brain hook stop` is for a client whose stop hook can send the agent back to work. In a
+registered repository with unrecorded work it refuses, naming the unrecorded commits, the
+edited files and the two ways out. It refuses **once for each state** of the repository
+(`HEAD` and the tracked changes) in a session, never twice, and never when the client says it
+is already continuing because of a stop hook (`stop_hook_active`), so a turn always ends.
+Everywhere else it prints nothing and exits 0.
+
+| `--format` | A refusal | A warning | For |
+|---|---|---|---|
+| `json` (default) | `{"decision": "block", "reason": "..."}` on standard output, exit 0 | `{"systemMessage": "..."}`, exit 0 | Claude Code's `Stop` hook |
+| `text` | The message on standard error, exit 2 | The message on standard error, exit 0 | Clients that take an exit status |
+
+It reads the client's JSON input from standard input when there is one: `session_id`, `cwd`
+and `stop_hook_active`. The session is `--session`, else that `session_id`; calls that name
+none share one. The states a session was refused are kept in one small file per session under
+`<state_path>/stop-hook/`, removed 30 days after its last refusal.
+
+In `~/.claude/settings.json`, beside the session-start hook:
+
+```json
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "second-brain hook stop" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+### The push gate
+
+`second-brain hook pre-push` is Git's `pre-push` hook. It refuses a push that would add a
+commit nothing acknowledges, with the same message. A deletion passes; a tag passes when its
+commit is acknowledged; commits the remote already holds are not counted. A linked work tree
+pushes as its repository. Outside a registered repository it exits 0 silently.
+
+```sh
+second-brain hook install [--repo <path>]
+```
+
+writes the hook into a registered repository, in the directory Git runs hooks from (so
+`core.hooksPath` is honoured). It never overwrites a hook that is there: it answers
+`hook_exists` with the line to add to it. The script runs the binary that installed it, by its
+absolute path, with the `--config` (or `--vault` and `--state`) the installing command was
+given, and never looks a program up by name. Run `hook install` again after the binary moved:
+it rewrites its own script (`updated`).
+
+### Settings
+
+```toml
+[record]
+stop = "refuse"        # refuse | warn | off
+pre_push = "refuse"    # refuse | warn | off
+```
+
+Both gates refuse by default: a gate acts only where its hook was installed, so installing is
+the decision. `warn` prints the message and lets the turn end or the push pass; `off` does
+nothing.
+
+### A gate never locks you out
+
+A gate takes no lock and writes nothing to the Vault or the databases. Whatever keeps it from
+checking ends as a warning while the turn ends and the push passes: no configuration, an index
+that was never built, a database another process holds, `git` missing or not answering within
+5 seconds, a command line that does not parse, a crash of the gate itself, the installed
+binary gone.
+
+`second-brain doctor` says, for each registered repository, whether the pre-push hook is
+installed and whether Claude Code's stop hook is configured.

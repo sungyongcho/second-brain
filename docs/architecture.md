@@ -7,9 +7,9 @@ this document. The session-start latency bounds live in [hooks.md](hooks.md).
 ## Shape of the system
 
 There is no daemon and no network listener in the default path. `second-brain` is the CLI, the
-stdio MCP server, the session-start hook and, when the `ui` feature is on, the loopback viewer.
-Each MCP client starts its own `second-brain mcp` process. `second-brain hook session-start` is
-another process of the same binary. `second-brain ui` is a foreground process that binds a
+stdio MCP server, the hooks and, when the `ui` feature is on, the loopback viewer.
+Each MCP client starts its own `second-brain mcp` process. `second-brain hook session-start`,
+`hook stop` and `hook pre-push` are other processes of the same binary. `second-brain ui` is a foreground process that binds a
 loopback address only while it runs. A build with `--no-default-features` omits the `ui`
 command; that is the container image.
 
@@ -36,7 +36,7 @@ write or recovery (`Core::open_dbs`), `metrics.sqlite` on the first counted call
 
 | File | What it holds | If it is lost | `synchronous` | Busy timeout | Who writes it | In `backup` |
 |---|---|---|---|---|---|---|
-| `state.sqlite` | Proposals, the request ledger, followups, the `settled_commit` checkpoint | Pending proposals and followups are gone. `recover` inserts ledger rows again from `Request-Id` and `Input-Digest` trailers of Core commits still in history. It updates a proposal row only when that row is still there | `FULL` | 10 s | The writer: turns, `propose`, approval, `recover` | Yes. SQLite online backup of this file, plus a `git bundle` of the Vault |
+| `state.sqlite` | Proposals, the request ledger, followups, the `settled_commit` checkpoint, and a cache of the acknowledgements of the record check (`acknowledgements`, `acknowledged_through`) | Pending proposals and followups are gone. `recover` inserts ledger rows again from `Request-Id` and `Input-Digest` trailers of Core commits still in history, and the acknowledgements from their `Acknowledged` trailers. It updates a proposal row only when that row is still there | `FULL` | 10 s | The writer: turns, `propose`, approval, `recover` | Yes. SQLite online backup of this file, plus a `git bundle` of the Vault |
 | `search.sqlite` | FTS5 (`notes_fts`, `chunks_fts`), the link graph, chunk text, the judge projection, `indexed_commit` | Rebuilt from the Vault by `index` or `index --rebuild`. Until then reads report `index_stale` | `NORMAL` | 10 s | The writer (`index`, step 10 of a turn, `recover`). A live read may refresh it after it takes the writer lock | No. `--verify-restore` rebuilds it |
 | `metrics.sqlite` | Per-day tool counts and per-path read and write counts. No query text and no note body | Counters start over. Calls keep working | `NORMAL` | 100 ms | CLI, MCP, the viewer and step 12 of a turn, each best-effort inside 100 ms | No |
 | `vectors.sqlite` | Little-endian `f32` BLOBs keyed by `(chunk_hash, embed_model)`. Present only with `embed` | Search uses BM25 and the graph and reports `vectors_used: false`. `embed-pending` fills it again | `NORMAL` | 5 s | `embed-pending` on an `embed` build | No |
@@ -153,6 +153,62 @@ into after a newer build, is one. Such an index is rebuilt in place by the first
 or live read, wherever a sync would have run. The schema does not change and `state.sqlite` is
 not touched.
 
+## The record check
+
+What it is for and how its gates behave is in [hooks.md](hooks.md#the-record-check). This is
+where its facts live.
+
+**The trailer.** A Core commit that changes a document under an owner carries, for each
+repository that owner's hub lists (once the commit is applied, and only while the hub is
+`active` or `planned`) and that is the root of a Git work tree on this machine, one line:
+
+```
+Acknowledged: <commit> <digest> <path>
+```
+
+`<commit>` is the full id of the repository's `HEAD`. `<digest>` is `clean`, `unknown` or 64
+hex digits: the SHA-256 of the tracked paths that differ from `HEAD` and of what the work tree
+holds at each, so it names content, not staging and not Git's patch text. `<path>` is the
+repository as the hub lists it and runs to the end of the line, so a path with spaces reads
+back; a path that starts with `"`, begins or ends with a space or holds a control character is
+written as a JSON string. A write made from inside a linked work tree of such a repository
+adds a line for that work tree's `HEAD`, under the same path. The commit of `record skip`
+carries the same line and `Record-Skip: <owner>`. Paths that Core itself rewrites for a moved
+link acknowledge nothing, and the Vault is never a repository of its own hubs.
+
+Reading a repository is `git rev-parse` for `HEAD` and `git status --porcelain` for the
+tracked paths that differ from it, under `GIT_OPTIONAL_LOCKS=0`, so the repository's index is
+never written. Both are bounded: 2 seconds for a checkout and 5 seconds for a whole turn. A
+listed path that is no work tree, or has no commit, is left out; one that fails or is late is
+left out and named in a `repository_unread` advisory; a digest that could not be read in time
+is `unknown`. A write never fails because of a repository.
+
+**The cache.** `state.sqlite.acknowledgements` holds one row for each trailer, in the order of
+the history, and `meta.acknowledged_through` names the Vault commit the rows are complete
+through. Step 11 inserts the rows of its commit in the transaction that writes the ledger row.
+Recovery brings the cache to `HEAD` before anything else: nothing when the checkpoint is
+`HEAD`, the trailers of the commits past it when it is an ancestor of `HEAD`, and a rebuild
+from the whole first-parent history otherwise and on every explicit `recover`. The schema
+version stays `1`: an earlier build opens such a state, ignores the table and writes commits
+that acknowledge nothing; this build then finds the checkpoint behind `HEAD` and catches up. A
+state an earlier build wrote gets the table at its first writable open and its rows at the
+first recovery.
+
+**Recorded or not.** The unrecorded commits of a checkout are those `git rev-list <HEAD> --not
+<every acknowledged commit of the repository>` lists; an acknowledged commit the repository no
+longer holds is ignored. Every acknowledgement counts, not only the newest, so two branches or
+two work trees never make each other unrecorded. Edits are unrecorded when their digest is
+known, not `clean`, and no acknowledgement of exactly `HEAD` carries it (an `unknown` digest on
+either side holds nothing against the checkout).
+
+**How a gate reads.** `hook stop`, `hook pre-push` and `record status` take no lock. They read
+the hubs from a read-only `search.sqlite` and the acknowledgements from a read-only
+`state.sqlite` (busy timeout 250 ms) when `acknowledged_through` is the Vault's `HEAD`.
+Otherwise one bounded `git log` of the Vault supplies the trailers past the checkpoint, or all
+of them when the cache is absent or its checkpoint left the history. A commit that is not
+settled yet, a hand-made commit on top and a state another build wrote therefore read
+exactly.
+
 ## Write path
 
 A write, an approval, `index` and `recover` take an exclusive `flock` on
@@ -169,8 +225,8 @@ the index update and the settlement are the steps in the previous section.
 ## Read path
 
 `hook session-start` uses the index-only view: read-only `search.sqlite` and `state.sqlite`,
-`HEAD` from the Git files, no `git` invocation, no Vault walk, no writer lock and no metrics
-write. The registration rules, the output formats and the latency gate are in
+`HEAD` from the Git files (the Vault's, and the checkout's for the record check's sentence),
+no `git` invocation, no Vault walk, no writer lock and no metrics write. The registration rules, the output formats and the latency gate are in
 [hooks.md](hooks.md).
 
 `search` ranks one eligible set on three axes and fuses them. Axis 1 is four BM25 lanes over

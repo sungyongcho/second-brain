@@ -159,6 +159,11 @@ The image has no viewer and exposes no port; see [docs/cli.md](docs/cli.md#conta
   the set as the measure of that limit; the optional vector lane exists for such questions.
   Search has no relevance floor yet, so a question whose words overlap an unrelated note can
   still return it.
+- **A record check.** A project's hub lists the repositories whose work it records. A write
+  under that project acknowledges their `HEAD`, in a trailer of its commit; `record skip
+  --reason` acknowledges with one line instead. Two optional gates, a client's stop hook and
+  Git's pre-push hook, refuse work nothing acknowledges, and never lock you out when they
+  cannot check. See [docs/hooks.md](docs/hooks.md#the-record-check).
 - **Index-only hooks.** `hook session-start` reads only `search.sqlite` and `state.sqlite`,
   read-only: no Git, no Vault walk, no lock.
   On a synthetic 500-note Vault the release binary answers in under 10 ms (warm p95). CI holds
@@ -188,7 +193,8 @@ a session cookie, so the address bar carries no token.
   Antigravity and other MCP clients.
 - [docs/mcp-tools.md](docs/mcp-tools.md): the nine MCP tools and their input schemas, generated
   from the live registry.
-- [docs/hooks.md](docs/hooks.md): the index-only session-start hook.
+- [docs/hooks.md](docs/hooks.md): the index-only session-start hook, and the record check
+  with its stop and pre-push gates.
 - [docs/filesystem-support.md](docs/filesystem-support.md): atomic publication primitives and
   the filesystems they were verified on.
 - [docs/install.md](docs/install.md): checking a download, a browser download on macOS, building

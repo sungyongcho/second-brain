@@ -366,3 +366,219 @@ fn without_an_index_status_is_an_error_not_a_guess() {
     let err: Value = serde_json::from_slice(&out.stderr).unwrap_or_else(|_| stdout(&out));
     assert_eq!(err["code"], "index_not_ready", "{err}");
 }
+
+/// `status` lists the reasons of the last seven days, newest first, and no older one.
+#[test]
+fn status_lists_the_reasons_of_the_last_days() {
+    let sb = Sandbox::new();
+    let repo = project(&sb);
+    let report = ok(&sb.run(&["status"]));
+    assert_eq!(report["recent_reasons"], json!([]));
+
+    // A reason given on the fixture's clock, months ago.
+    commit(&sb, &repo, "old.rs", "Old work");
+    ok(&sb.run_in(
+        &repo,
+        &["record", "skip", "--reason", "An old reason, long ago"],
+    ));
+    // Two reasons given now.
+    let now = |args: &[&str]| {
+        let out = sb
+            .cmd()
+            .current_dir(&repo)
+            .env_remove("GIT_AUTHOR_DATE")
+            .env_remove("GIT_COMMITTER_DATE")
+            .args(args)
+            .output()
+            .unwrap();
+        ok(&out)
+    };
+    let first = commit(&sb, &repo, "fmt.rs", "Reformat");
+    now(&[
+        "record",
+        "skip",
+        "--reason",
+        "Formatting only, nothing to record",
+    ]);
+    let second = commit(&sb, &repo, "typo.rs", "Fix a typo");
+    let skipped = now(&["record", "skip", "--reason", "A typo fix needs no record"]);
+
+    let report = ok(&sb.run(&["status"]));
+    let reasons = report["recent_reasons"].as_array().unwrap();
+    assert_eq!(reasons.len(), 2, "{report}");
+    assert_eq!(reasons[0]["reason"], "A typo fix needs no record");
+    assert_eq!(reasons[0]["commit"], second.as_str());
+    assert_eq!(reasons[0]["repository"], repo.to_str().unwrap());
+    assert_eq!(reasons[0]["vault_commit"], skipped["commit_sha"]);
+    assert_eq!(reasons[1]["reason"], "Formatting only, nothing to record");
+    assert_eq!(reasons[1]["commit"], first.as_str());
+
+    // The human summary names them under their own heading.
+    let out = sb
+        .raw()
+        .arg("--config")
+        .arg(sb.config())
+        .arg("status")
+        .output()
+        .unwrap();
+    let printed = String::from_utf8(out.stdout).unwrap();
+    let at = printed
+        .find("Reasons given instead of a record (7 days)")
+        .unwrap_or_else(|| panic!("{printed}"));
+    let listed = &printed[at..];
+    assert!(listed.contains("A typo fix needs no record"), "{printed}");
+    assert!(listed.contains("Formatting only, nothing to record"));
+    assert!(!listed.contains("An old reason, long ago"));
+}
+
+/// `doctor` says, for each registered repository, whether the pre-push hook is installed and
+/// whether Claude Code's stop hook is configured, and reports each paragraph of an
+/// instruction file that stands verbatim in a rule document, with both places and no text.
+#[test]
+fn doctor_reports_the_gates_and_the_instructions_that_copy_a_rule() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    let repo = project(&sb);
+    let doctor = || {
+        let out = sb
+            .raw()
+            .arg("--config")
+            .arg(sb.config())
+            .args(["--json", "doctor"])
+            .output()
+            .unwrap();
+        stdout(&out)
+    };
+    let row = |report: &Value| report["record_check"]["repositories"][0].clone();
+    let check = |report: &Value, name: &str| {
+        report["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("no check {name}: {report}"))
+    };
+
+    let report = doctor();
+    assert_eq!(report["status"], "ok", "{report}");
+    assert_eq!(report["record_check"]["available"], true);
+    assert_eq!(
+        report["record_check"]["gates"],
+        json!({"stop": "refuse", "pre_push": "refuse"})
+    );
+    assert_eq!(row(&report)["owner"], "Projects/work");
+    assert_eq!(row(&report)["repository"], repo.to_str().unwrap());
+    assert_eq!(row(&report)["pre_push_hook"], "missing");
+    assert_eq!(row(&report)["claude_code_stop_hook"], "not_configured");
+    assert_eq!(check(&report, "record_gates")["level"], "info");
+    assert_eq!(check(&report, "instruction_copies")["level"], "ok");
+    assert_eq!(report["record_check"]["copies"], json!([]));
+
+    // The pre-push hook: another hook, the gate without its mode, the gate.
+    let hook = repo.join(".git/hooks/pre-push");
+    fs::write(&hook, "#!/bin/sh\nmake test\n").unwrap();
+    assert_eq!(row(&doctor())["pre_push_hook"], "other_hook");
+    fs::remove_file(&hook).unwrap();
+    ok(&sb.run_in(&repo, &["hook", "install"]));
+    assert_eq!(row(&doctor())["pre_push_hook"], "installed");
+    assert_eq!(row(&doctor())["hook"], hook.to_str().unwrap());
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(row(&doctor())["pre_push_hook"], "not_executable");
+
+    // The stop hook: in the repository's own settings, then in the user's.
+    let stop = json!({"hooks": {"Stop": [{"hooks": [
+        {"type": "command", "command": "second-brain hook stop"}]}]}});
+    fs::create_dir_all(repo.join(".claude")).unwrap();
+    fs::write(repo.join(".claude/settings.local.json"), stop.to_string()).unwrap();
+    assert_eq!(
+        row(&doctor())["claude_code_stop_hook"],
+        "configured_in_repository"
+    );
+    let user = sb.env.home().join(".claude");
+    fs::create_dir_all(&user).unwrap();
+    fs::write(user.join("settings.json"), stop.to_string()).unwrap();
+    assert_eq!(row(&doctor())["claude_code_stop_hook"], "configured");
+    // A session-start hook alone is not the stop hook.
+    let start = json!({"hooks": {"SessionStart": [{"hooks": [
+        {"type": "command", "command": "second-brain hook session-start"}]}]}});
+    fs::write(user.join("settings.json"), start.to_string()).unwrap();
+    fs::remove_file(repo.join(".claude/settings.local.json")).unwrap();
+    assert_eq!(row(&doctor())["claude_code_stop_hook"], "not_configured");
+
+    // An instruction file of the repository that repeats a rule of the Vault word for word,
+    // rewrapped, beside a paragraph of its own.
+    let rule = sb.read("System/rules/shared.md");
+    let lines: Vec<&str> = rule.lines().collect();
+    let at = lines.iter().position(|l| *l == "## Language").unwrap() + 2;
+    let copied = lines[at];
+    assert!(copied.len() > 80, "{copied}");
+    let rewrapped = copied.replacen(". ", ".\n", 1);
+    fs::write(
+        repo.join("AGENTS.md"),
+        format!(
+            "# Agents\n\nThis repository has its own paragraph about its build.\n\n{rewrapped}\n"
+        ),
+    )
+    .unwrap();
+    // And one the configuration names, outside every repository, that copies nothing.
+    let named = sb.root().join("global agents.md");
+    fs::write(
+        &named,
+        "# Global\n\nA rule that stands nowhere else, long enough to be hashed.\n",
+    )
+    .unwrap();
+    let config = fs::read_to_string(sb.config()).unwrap();
+    fs::write(
+        sb.config(),
+        format!(
+            "{config}\n[record]\ninstruction_files = ['{}', '{}']\n",
+            named.display(),
+            sb.root().join("absent.md").display()
+        ),
+    )
+    .unwrap();
+
+    let report = doctor();
+    assert_eq!(report["status"], "warn", "{report}");
+    assert_eq!(check(&report, "instruction_copies")["level"], "warn");
+    assert_eq!(
+        report["record_check"]["copies"],
+        json!([{
+            "file": repo.join("AGENTS.md"),
+            "line": 5,
+            "rule": "System/rules/shared.md",
+            "rule_line": at + 1,
+        }])
+    );
+    let read = report["record_check"]["instruction_files"]
+        .as_array()
+        .unwrap();
+    assert_eq!(read.len(), 3, "{report}");
+    assert_eq!(
+        read[0],
+        json!({"file": named, "status": "read", "paragraphs": 1})
+    );
+    assert_eq!(read[1]["status"], "unreadable");
+    assert_eq!(read[2]["paragraphs"], 2);
+    // Places, never text: neither the JSON nor the summary holds the paragraph.
+    assert!(!report.to_string().contains(&copied[..40]));
+    let out = sb
+        .raw()
+        .arg("--config")
+        .arg(sb.config())
+        .arg("doctor")
+        .output()
+        .unwrap();
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(printed.contains("Record check:"), "{printed}");
+    assert!(
+        printed.contains(&format!(
+            "copy: {}:5 stands in System/rules/shared.md:{}",
+            repo.join("AGENTS.md").display(),
+            at + 1
+        )),
+        "{printed}"
+    );
+    assert!(!printed.contains(&copied[..40]));
+}

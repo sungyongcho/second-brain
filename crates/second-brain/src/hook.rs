@@ -8,14 +8,23 @@
 //! `active` or `planned` hub lists under `repositories` gets empty output. The command always
 //! exits 0: a missing configuration, a Vault without an index or any error also prints nothing,
 //! so a hook can never block an agent session.
+//!
+//! A linked work tree of a listed repository is that repository: it is matched by the Git
+//! common directory its `.git` file names. The context ends with one sentence of the record
+//! check when the commit `HEAD` names, read from the checkout's ref files, is not a commit the
+//! cached acknowledgements hold. Without Git the hook cannot list the commits; it says where
+//! to look.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use sb_core::config::Config;
 use sb_core::context::{self, Context, OwnerContext};
+use sb_core::record::marks;
+use sb_core::record::registry::{self, Located, git_root};
+use sb_core::record::trailer::is_commit_id;
 use sb_core::session::{self, ProcSource};
-use sb_core::view::{self, Settings};
+use sb_core::view::{self, Settings, View, fs_git_dirs, fs_head};
 use serde_json::json;
 
 /// The longest output, in Unicode scalar values.
@@ -36,12 +45,41 @@ pub enum HookFormat {
     Antigravity,
 }
 
-/// The Git root of `dir`: the nearest ancestor (or `dir` itself) holding `.git`, found from the
-/// filesystem alone.
-pub fn git_root(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors()
-        .find(|d| std::fs::symlink_metadata(d.join(".git")).is_ok())
-        .map(Path::to_owned)
+/// The commit `HEAD` names in the work tree at `root`, from files alone.
+fn head_of(root: &Path) -> Option<String> {
+    let (git_dir, common) = fs_git_dirs(root)?;
+    fs_head(&git_dir, &common).filter(|oid| is_commit_id(oid))
+}
+
+/// The record check's sentence for a checkout, from the cache and the ref files alone: `None`
+/// when `HEAD` is an acknowledged commit, and whenever the cache is not known to be complete
+/// (it lags the Vault, or an earlier build wrote the state).
+fn unrecorded_note(config: &Config, view: &View, located: &Located) -> Option<String> {
+    let state = view.state.as_ref()?;
+    if !marks::has_table(state).ok()? {
+        return None;
+    }
+    let through = marks::checkpoint(state).ok()??;
+    if head_of(&config.vault_path)? != through {
+        return None;
+    }
+    let head = head_of(&located.checkout)?;
+    let known = marks::cached_for(state, &located.claim.repository).ok()?;
+    let look = "`second-brain record status` lists what is unrecorded; record it with `write`, \
+                or state a reason with `second-brain record skip --reason`.";
+    match known.last() {
+        None => Some(format!(
+            "Record check: no record and no reason acknowledges this repository yet. {look}"
+        )),
+        Some(_) if known.iter().any(|m| m.commit == head) => None,
+        Some(newest) => Some(format!(
+            "Record check: HEAD ({}) is not a commit that a record or a reason acknowledges \
+             (the newest acknowledgement, of {}, names {}). {look}",
+            &head[..12],
+            &sb_core::record::utc(newest.at)[..10],
+            &newest.commit[..12.min(newest.commit.len())]
+        )),
+    }
 }
 
 /// The owner whose `active` or `planned` hub lists a repository containing `cwd` (the most
@@ -225,12 +263,29 @@ pub fn session_start(
     let Ok(search) = view.search() else {
         return String::new();
     };
-    let Some(owner) = owner_of(search, cwd, root.as_deref()) else {
+    // A linked work tree of a listed repository is that repository.
+    let located = registry::claims_of_index(search)
+        .ok()
+        .and_then(|claims| registry::locate(&claims, cwd, &config.vault_path));
+    let Some(owner) = owner_of(search, cwd, root.as_deref())
+        .or_else(|| located.as_ref().map(|l| l.claim.owner.clone()))
+    else {
         return String::new();
     };
     let settings = Settings::from_config(config);
     match context::answer(&view, &settings, Some(&owner), session, session::now()) {
-        Ok(Context::Owner(ctx)) => emit(&render(&ctx), format),
+        Ok(Context::Owner(ctx)) => {
+            let mut text = render(&ctx);
+            if let Some(note) = located
+                .as_ref()
+                .and_then(|l| unrecorded_note(config, &view, l))
+            {
+                text.push('\n');
+                text.push_str(&note);
+                text.push('\n');
+            }
+            emit(&text, format)
+        }
         _ => String::new(),
     }
 }

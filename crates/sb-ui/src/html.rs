@@ -214,6 +214,26 @@ pub fn status_page(r: &StatusReport) -> String {
             escape(&r.approval_anomalies.join(", "))
         ));
     }
+    if !r.recent_reasons.is_empty() {
+        body.push_str(&format!(
+            "<h2>Reasons given instead of a record ({} days)</h2>",
+            crate::status::REASON_DAYS
+        ));
+        body.push_str(&table(
+            &["When", "Repository", "Reason", "Commit"],
+            r.recent_reasons
+                .iter()
+                .map(|reason| {
+                    vec![
+                        reason.when.clone(),
+                        reason.repository.clone(),
+                        reason.reason.clone(),
+                        reason.commit.chars().take(12).collect(),
+                    ]
+                })
+                .collect(),
+        ));
+    }
     body.push_str(&format!(
         "<h2>Activity</h2><p class=\"meta\">{} calls in the last 7 days, {} in the last 30 days{}</p>",
         r.usage.calls_7d,
@@ -396,8 +416,25 @@ mod tests {
             coldest_notes: Vec::new(),
             recent_commits: Vec::new(),
             approval_anomalies: Vec::new(),
+            recent_reasons: Vec::new(),
             health: Default::default(),
         };
+        assert!(!status_page(&report).contains("Reasons given instead of a record"));
+        report.recent_reasons = vec![crate::status::ReasonLine {
+            when: "2026-01-01T00:00:00Z".into(),
+            repository: "/srv/my projects/app".into(),
+            reason: "Formatting <only>".into(),
+            commit: "0123456789abcdef0123".into(),
+            vault_commit: "f".repeat(40),
+        }];
+        let rendered = status_page(&report);
+        assert!(
+            rendered.contains("<h2>Reasons given instead of a record (7 days)</h2>"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("Formatting &lt;only&gt;"), "{rendered}");
+        assert!(rendered.contains("0123456789ab") && !rendered.contains("0123456789abc"));
+        report.recent_reasons.clear();
         assert!(!status_page(&report).contains("Approval anomalies"));
         report.approval_anomalies = vec!["deadbeef<1>".into()];
         let rendered = status_page(&report);

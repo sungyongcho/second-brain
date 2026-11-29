@@ -31,8 +31,8 @@ const REASONS: usize = 5;
 /// How many characters of a commit id a message shows.
 const SHORT: usize = 12;
 
-/// Every claim of the Vault's hubs, from the index, without a lock.
-pub fn claims(config: &Config) -> Result<Vec<Claim>, Failure> {
+/// The index, read-only and without a lock; an error when it was never built.
+pub fn open_search(config: &Config) -> Result<rusqlite::Connection, Failure> {
     let not_built = || {
         Failure::new(
             "index_not_ready",
@@ -57,7 +57,12 @@ pub fn claims(config: &Config) -> Result<Vec<Claim>, Failure> {
     if indexed.is_empty() {
         return Err(not_built());
     }
-    registry::claims_of_index(&search).map_err(|e| Failure::new("storage", e))
+    Ok(search)
+}
+
+/// Every claim of the Vault's hubs, from the index, without a lock.
+pub fn claims(config: &Config) -> Result<Vec<Claim>, Failure> {
+    registry::claims_of_index(&open_search(config)?).map_err(|e| Failure::new("storage", e))
 }
 
 /// The checkout `dir` lies in, when a hub claims its repository.

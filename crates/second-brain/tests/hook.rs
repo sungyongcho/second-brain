@@ -195,3 +195,138 @@ fn a_repository_registered_through_a_symlink_matches() {
         );
     }
 }
+
+/// The context ends with the record check's sentence when `HEAD` is no acknowledged commit,
+/// read without Git, and a linked work tree gets its repository's context.
+#[test]
+fn the_context_names_unrecorded_work_without_running_git() {
+    let sb = Sandbox::new();
+    sb.init();
+    ok(&sb.run(&["index"]));
+    let repo = sb.scratch_repo("work");
+    ok(&sb.run(&["project", "add", "work", "--repo", repo.to_str().unwrap()]));
+    let empty_path = sb.root().join("empty-path");
+    fs::create_dir_all(&empty_path).unwrap();
+    let context = |dir: &Path| {
+        let out = hook_cmd(&sb, dir, "text", Some(&empty_path))
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        text(&out)
+    };
+
+    // `project add` acknowledged HEAD: nothing to say.
+    let printed = context(&repo);
+    assert!(printed.contains("Projects/work"), "{printed}");
+    assert!(!printed.contains("Record check"), "{printed}");
+
+    // A commit past the acknowledgement.
+    let first = sb.git(&repo, &["rev-parse", "HEAD"]);
+    fs::write(repo.join("parser.rs"), "fn parse() {}\n").unwrap();
+    sb.git(&repo, &["add", "-A"]);
+    sb.git(
+        &repo,
+        &["commit", "-q", "--no-gpg-sign", "-m", "Add the parser"],
+    );
+    let head = sb.git(&repo, &["rev-parse", "HEAD"]);
+    let printed = context(&repo);
+    let wanted = format!(
+        "Record check: HEAD ({}) is not a commit that a record or a reason acknowledges (the \
+         newest acknowledgement, of 2026-01-01, names {}). `second-brain record status` lists \
+         what is unrecorded",
+        &head[..12],
+        &first[..12]
+    );
+    assert!(printed.contains(&wanted), "{printed}");
+    assert!(printed.chars().count() <= 4_000);
+    // The JSON format carries the same sentence.
+    let out = hook_cmd(&sb, &repo, "json", Some(&empty_path))
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .contains("Record check: HEAD (")
+    );
+
+    // A linked work tree is its repository: the context, and its own HEAD.
+    let side = sb.root().join("side tree");
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature",
+            side.to_str().unwrap(),
+        ],
+    );
+    let printed = context(&side);
+    assert!(
+        printed.starts_with("Second Brain: this repository belongs to the owner Projects/work"),
+        "{printed:?}"
+    );
+    assert!(printed.contains(&format!("Record check: HEAD ({})", &head[..12])));
+
+    // A reason acknowledges HEAD: the sentence is gone, in both work trees.
+    ok(&sb.run_in(
+        &repo,
+        &[
+            "record",
+            "skip",
+            "--reason",
+            "A parser stub that needs no record",
+        ],
+    ));
+    assert!(!context(&repo).contains("Record check"));
+    assert!(!context(&side).contains("Record check"));
+
+    // A hand-made commit in the Vault leaves the cache behind: the hook then says nothing
+    // about a state it cannot be sure of.
+    fs::write(repo.join("lexer.rs"), "fn lex() {}\n").unwrap();
+    sb.git(&repo, &["add", "-A"]);
+    sb.git(
+        &repo,
+        &["commit", "-q", "--no-gpg-sign", "-m", "Add the lexer"],
+    );
+    assert!(context(&repo).contains("Record check: HEAD ("));
+    fs::create_dir_all(sb.vault().join("Notes")).unwrap();
+    fs::write(
+        sb.vault().join("Notes/by-hand.md"),
+        "# By Hand\n\nA note.\n",
+    )
+    .unwrap();
+    sb.commit_vault("A note by hand");
+    assert!(!context(&repo).contains("Record check"));
+    ok(&sb.run(&["index"]));
+    assert!(context(&repo).contains("Record check: HEAD ("));
+}
+
+/// A repository whose hub listed it before it existed has no acknowledgement at all.
+#[test]
+fn the_context_says_when_nothing_acknowledges_the_repository() {
+    let sb = Sandbox::new();
+    sb.init();
+    ok(&sb.run(&["index"]));
+    let later = sb.root().join("later");
+    put_hub(
+        &sb,
+        "later",
+        &format!(
+            "---\nstatus: active\nrepositories:\n  - local: {}\n---\n# Later\n\nListed first.\n",
+            later.display()
+        ),
+    );
+    let repo = sb.scratch_repo("later");
+    let printed = text(&hook_cmd(&sb, &repo, "text", None).output().unwrap());
+    assert!(
+        printed.contains(
+            "Record check: no record and no reason acknowledges this repository yet. \
+             `second-brain record status` lists what is unrecorded"
+        ),
+        "{printed}"
+    );
+}

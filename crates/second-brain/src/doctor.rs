@@ -521,6 +521,219 @@ fn hook_present(value: &Json) -> bool {
     })
 }
 
+/// Whether a Claude Code style hook configuration runs `second-brain hook stop` as a `Stop`
+/// command hook: `hooks.Stop[].hooks[]` with `type: "command"`.
+fn stop_hook_present(value: &Json) -> bool {
+    let Some(groups) = value["hooks"]["Stop"].as_array() else {
+        return false;
+    };
+    groups.iter().any(|group| {
+        group["hooks"].as_array().is_some_and(|hooks| {
+            hooks.iter().any(|h| {
+                h["type"] == "command"
+                    && h["command"].as_str().is_some_and(|c| {
+                        command_words(c, None).is_some_and(|w| invokes(&w, &["hook", "stop"]))
+                    })
+            })
+        })
+    })
+}
+
+/// Whether the settings file at `path` configures the stop gate.
+fn stop_hook_in(path: &Path) -> bool {
+    matches!(parse_file(path), Ok(Some(value)) if stop_hook_present(&value))
+}
+
+/// How the `pre-push` hook of a checkout stands: `installed` (it runs the push gate),
+/// `not_executable`, `other_hook`, `missing`, or `unknown` when Git does not name the hooks
+/// directory in time.
+fn pre_push_state(checkout: &Path) -> (&'static str, Option<PathBuf>) {
+    use std::os::unix::fs::PermissionsExt;
+    let deadline = std::time::Instant::now() + sb_core::record::GATE_BUDGET;
+    let Ok(hooks) = crate::gate::hooks_dir(checkout, deadline) else {
+        return ("unknown", None);
+    };
+    let file = hooks.join("pre-push");
+    let state = match std::fs::read_to_string(&file) {
+        Err(_) => "missing",
+        Ok(text) if !crate::gate::runs_pre_push(&text) => "other_hook",
+        Ok(_) => match std::fs::metadata(&file) {
+            Ok(meta) if meta.permissions().mode() & 0o111 != 0 => "installed",
+            _ => "not_executable",
+        },
+    };
+    (state, Some(file))
+}
+
+/// The paragraphs of the Vault's rule documents, by hash: where each stands.
+fn rule_paragraphs(
+    search: &rusqlite::Connection,
+) -> rusqlite::Result<std::collections::BTreeMap<String, Vec<(String, i64)>>> {
+    let mut stmt = search.prepare(
+        "SELECT p.para_hash, n.path, p.start_line FROM note_paragraphs p \
+         JOIN notes n ON n.id = p.note_id WHERE n.role = 'rules' ORDER BY n.path, p.ord",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut found: std::collections::BTreeMap<String, Vec<(String, i64)>> = Default::default();
+    for row in rows {
+        let (hash, path, line) = row?;
+        found.entry(hash).or_default().push((path, line));
+    }
+    Ok(found)
+}
+
+/// The record check as `doctor` sees it: the gates' settings, each registered repository
+/// with its pre-push hook and the Claude Code stop hook, and every paragraph of an agent
+/// instruction file that stands verbatim in a rule document of the Vault. The instruction
+/// files are those the configuration names plus `AGENTS.md` and `CLAUDE.md` of each
+/// registered repository; the paragraph test is the judge's own
+/// ([`sb_core::documents::paragraphs`]). Places are reported, never text.
+pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) {
+    use sb_core::record::registry;
+    let gates = json!({
+        "stop": config.record.stop,
+        "pre_push": config.record.pre_push,
+    });
+    let search = match crate::record::open_search(config) {
+        Ok(search) => search,
+        Err(failure) => {
+            return (
+                Vec::new(),
+                json!({"available": false, "detail": failure.detail, "gates": gates}),
+            );
+        }
+    };
+    let claims = registry::claims_of_index(&search).unwrap_or_default();
+    let registered = registry::registered(&claims, &config.vault_path);
+    let user_stop = home.is_some_and(|h| stop_hook_in(&h.join(".claude/settings.json")));
+    let mut repositories = Vec::new();
+    let mut files: Vec<PathBuf> = config.record.instruction_files.clone();
+    let mut hooked = 0;
+    for claim in &claims {
+        let root = PathBuf::from(&claim.repository);
+        if !registered.contains(claim) {
+            repositories.push(json!({
+                "owner": claim.owner,
+                "repository": claim.repository,
+                "registered": false,
+            }));
+            continue;
+        }
+        let (state, hook) = pre_push_state(&root);
+        hooked += usize::from(state == "installed");
+        let stop = if user_stop {
+            "configured"
+        } else if [".claude/settings.json", ".claude/settings.local.json"]
+            .iter()
+            .any(|rel| stop_hook_in(&root.join(rel)))
+        {
+            "configured_in_repository"
+        } else {
+            "not_configured"
+        };
+        repositories.push(json!({
+            "owner": claim.owner,
+            "repository": claim.repository,
+            "registered": true,
+            "pre_push_hook": state,
+            "hook": hook,
+            "claude_code_stop_hook": stop,
+        }));
+        for name in ["AGENTS.md", "CLAUDE.md"] {
+            let file = root.join(name);
+            if file.is_file() && !files.contains(&file) {
+                files.push(file);
+            }
+        }
+    }
+    let rules = rule_paragraphs(&search).unwrap_or_default();
+    let mut read = Vec::new();
+    let mut copies = Vec::new();
+    for file in &files {
+        let Ok(text) = std::fs::read_to_string(file) else {
+            read.push(json!({"file": file, "status": "unreadable"}));
+            continue;
+        };
+        let hashes = sb_core::documents::paragraphs::text_hashes(&text);
+        read.push(json!({"file": file, "status": "read", "paragraphs": hashes.len()}));
+        for h in hashes {
+            for (rule, line) in rules.get(&h.hash).into_iter().flatten() {
+                copies.push(json!({
+                    "file": file,
+                    "line": h.start_line,
+                    "rule": rule,
+                    "rule_line": line,
+                }));
+            }
+        }
+    }
+    let checks = vec![
+        check(
+            "record_gates",
+            Level::Info,
+            format!(
+                "stop {}, pre-push {}; {} registered {}, {hooked} with the pre-push hook; \
+                 Claude Code stop hook {} in the user settings",
+                config.record.stop.as_str(),
+                config.record.pre_push.as_str(),
+                registered.len(),
+                if registered.len() == 1 {
+                    "repository"
+                } else {
+                    "repositories"
+                },
+                if user_stop {
+                    "configured"
+                } else {
+                    "not configured"
+                },
+            ),
+        ),
+        if copies.is_empty() {
+            check(
+                "instruction_copies",
+                Level::Ok,
+                format!(
+                    "no paragraph of {} instruction {} stands in a rule document",
+                    files.len(),
+                    if files.len() == 1 { "file" } else { "files" }
+                ),
+            )
+        } else {
+            check(
+                "instruction_copies",
+                Level::Warn,
+                format!(
+                    "{} {} of the instruction files in a rule document of the Vault as well; \
+                     keep each rule in one place and link to it",
+                    copies.len(),
+                    if copies.len() == 1 {
+                        "paragraph stands"
+                    } else {
+                        "paragraphs stand"
+                    }
+                ),
+            )
+        },
+    ];
+    (
+        checks,
+        json!({
+            "available": true,
+            "gates": gates,
+            "repositories": repositories,
+            "instruction_files": read,
+            "copies": copies,
+        }),
+    )
+}
+
 /// Reads a client configuration file: JSON, or TOML for `.toml` files.
 fn parse_file(path: &Path) -> Result<Option<Json>, ()> {
     let Ok(text) = std::fs::read_to_string(path) else {
@@ -733,6 +946,7 @@ pub fn report(
     t3_root: Option<&Path>,
 ) -> Json {
     let mut checks = runtime_checks();
+    let mut record = None;
     match &config {
         Ok(config) => {
             checks.insert(
@@ -747,6 +961,9 @@ pub fn report(
                 ),
             );
             checks.extend(vault_checks(config));
+            let (found, section) = record_check(config, home);
+            checks.extend(found);
+            record = Some(section);
         }
         Err(f) => checks.insert(
             0,
@@ -763,6 +980,9 @@ pub fn report(
         "checks": checks,
         "clients": client_checks(home),
     });
+    if let Some(record) = record {
+        out["record_check"] = record;
+    }
     if let Some(root) = t3_root {
         out["t3"] = t3_checks(root);
     }
@@ -808,6 +1028,39 @@ pub fn render_text(report: &Json) -> String {
             c["client"].as_str().unwrap_or(""),
             c["file"].as_str().unwrap_or("")
         );
+    }
+    if let Some(record) = report
+        .get("record_check")
+        .filter(|r| r["available"] == true)
+    {
+        let _ = writeln!(out, "\nRecord check:");
+        for r in record["repositories"].as_array().into_iter().flatten() {
+            let state = if r["registered"] == true {
+                format!(
+                    "pre-push hook {}, Claude Code stop hook {}",
+                    r["pre_push_hook"].as_str().unwrap_or("?"),
+                    r["claude_code_stop_hook"].as_str().unwrap_or("?")
+                )
+            } else {
+                "no Git work tree here".to_owned()
+            };
+            let _ = writeln!(
+                out,
+                "  {:<24} {:<40} {state}",
+                r["owner"].as_str().unwrap_or(""),
+                r["repository"].as_str().unwrap_or("")
+            );
+        }
+        for c in record["copies"].as_array().into_iter().flatten() {
+            let _ = writeln!(
+                out,
+                "  copy: {}:{} stands in {}:{}",
+                c["file"].as_str().unwrap_or(""),
+                c["line"],
+                c["rule"].as_str().unwrap_or(""),
+                c["rule_line"]
+            );
+        }
     }
     if let Some(t3) = report.get("t3") {
         let _ = writeln!(out, "\nT3 Code provider profiles:");

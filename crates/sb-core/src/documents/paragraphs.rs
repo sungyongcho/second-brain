@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 use super::Document;
-use super::markdown::Paragraph;
+use super::markdown::{Body, Paragraph};
 use super::types::Role;
 use crate::wording::is_format;
 
@@ -67,19 +67,30 @@ pub fn paragraph_hashes(doc: &Document) -> Vec<ParagraphHash> {
     if doc.role() == Role::Log {
         return Vec::new();
     }
-    let mut links: Vec<(usize, usize)> = doc
-        .body
+    hashes_of(&doc.text, &doc.body)
+}
+
+/// The paragraph hashes of a text that is no Vault document, such as an agent's instruction
+/// file: its body is read as a document's is and hashed by the same test, so a paragraph of
+/// it that stands verbatim in a document has that document's hash.
+pub fn text_hashes(text: &str) -> Vec<ParagraphHash> {
+    let body = super::markdown::parse_body(text, super::text::split(text).body_start());
+    hashes_of(text, &body)
+}
+
+/// The test for a shared paragraph, over a text and its parsed body.
+fn hashes_of(text: &str, body: &Body) -> Vec<ParagraphHash> {
+    let mut links: Vec<(usize, usize)> = body
         .links
         .iter()
         .filter_map(|l| l.start.zip(l.end))
         .collect();
     links.sort_unstable();
-    doc.body
-        .paragraphs
+    body.paragraphs
         .iter()
         .filter_map(|p| {
-            let key = paragraph_key(&doc.text[p.start..p.end]);
-            let own = match own_text(&doc.text, p, &links) {
+            let key = paragraph_key(&text[p.start..p.end]);
+            let own = match own_text(text, p, &links) {
                 Some(own) => paragraph_key(&own).chars().count(),
                 None => key.chars().count(),
             };
@@ -195,6 +206,29 @@ mod tests {
         assert_eq!(hashes(&[&mixed])[0].hash, whole);
         let other = mixed.replace("search-glossary", "embedding-models");
         assert_ne!(hashes(&[&other])[0].hash, whole);
+    }
+
+    /// A text that is no Vault document hashes its paragraphs as a document does: the same
+    /// paragraph has the same hash, wherever it stands and however its lines are wrapped.
+    #[test]
+    fn a_text_outside_the_vault_hashes_like_a_document() {
+        let shared = "Write durable notes in English so that search works in every session.";
+        let rule = doc(
+            "System/rules/shared.md",
+            &format!("# Shared\n\nLead.\n\n## Language\n\n{shared}\n"),
+        );
+        let wrapped = shared.replace(" so that ", "\nso that ");
+        let file = format!(
+            "---\nname: agent\n---\n# Instructions\n\n- A list item is no paragraph: {shared}\n\n\
+             {wrapped}\n\nA short one.\n\n[[Notes/a|Only a link that is long enough to count otherwise]]\n"
+        );
+        let found = text_hashes(&file);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].start_line, 8);
+        let in_rule = paragraph_hashes(&rule);
+        assert_eq!(in_rule.len(), 1);
+        assert_eq!(found[0].hash, in_rule[0].hash);
+        assert!(text_hashes("").is_empty());
     }
 
     #[test]

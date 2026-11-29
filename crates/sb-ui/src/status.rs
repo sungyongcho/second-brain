@@ -12,6 +12,7 @@ use sb_core::git::{CORE_EMAIL, SETTLED_REF, trailers};
 use sb_core::health::{self, Finding};
 use sb_core::metrics::{self, Metrics, UsageSummary};
 use sb_core::proposals::{self, Proposal};
+use sb_core::record::marks;
 use sb_core::storage::{Db, Storage};
 use sb_core::turn::{Core, CoreOptions};
 use sb_core::view::{self, IndexStatus, QueryError, Settings};
@@ -20,6 +21,10 @@ use serde::Serialize;
 
 /// How many recent commits, top-read and coldest notes the report lists.
 pub const LIST_LEN: usize = 10;
+/// How many days back the report lists the reasons given instead of a record.
+pub const REASON_DAYS: i64 = 7;
+/// How many of those reasons it lists.
+pub const REASON_LEN: usize = 20;
 const NOTE_LEN: usize = 5;
 
 /// The release number of this build and the versions of the runtime pieces.
@@ -66,6 +71,20 @@ pub struct CommitLine {
     pub proposal_id: Option<String>,
 }
 
+/// A reason that acknowledged a repository's work without a record
+/// (`second-brain record skip`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReasonLine {
+    /// When it was given, `YYYY-MM-DDTHH:MM:SSZ`.
+    pub when: String,
+    pub repository: String,
+    pub reason: String,
+    /// The repository commit it acknowledged.
+    pub commit: String,
+    /// The Vault commit that holds it.
+    pub vault_commit: String,
+}
+
 /// A note no session has read.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ColdNote {
@@ -100,6 +119,9 @@ pub struct StatusReport {
     pub recent_commits: Vec<CommitLine>,
     /// Core commits carrying `Approved` without `Proposal-Id` (or the reverse): worth a look.
     pub approval_anomalies: Vec<String>,
+    /// The reasons of the last [`REASON_DAYS`] days, newest first: what was passed with one
+    /// line instead of a record. From the cache, so as settled as the last write or recovery.
+    pub recent_reasons: Vec<ReasonLine>,
     pub health: HealthCounts,
 }
 
@@ -255,6 +277,21 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
         Ok(conn) => coldest(conn, &read)?,
         Err(_) => Vec::new(),
     };
+    let recent_reasons = match &view.state {
+        Some(state) => marks::cached_reasons(state, now as i64 - REASON_DAYS * 86_400)?
+            .into_iter()
+            .rev()
+            .take(REASON_LEN)
+            .map(|m| ReasonLine {
+                when: sb_core::record::utc(m.at),
+                repository: m.repository,
+                reason: m.subject,
+                commit: m.commit,
+                vault_commit: m.vault_commit,
+            })
+            .collect(),
+        None => Vec::new(),
+    };
     let recent_commits = recent_commits(&core, LIST_LEN)?;
     let approval_anomalies = recent_commits
         .iter()
@@ -304,6 +341,7 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
         coldest_notes,
         recent_commits,
         approval_anomalies,
+        recent_reasons,
         health,
     })
 }
@@ -433,6 +471,19 @@ pub fn render_text(r: &StatusReport) -> String {
             "Approval anomalies: {}",
             r.approval_anomalies.join(", ")
         ));
+    }
+    if !r.recent_reasons.is_empty() {
+        line(format!(
+            "Reasons given instead of a record ({REASON_DAYS} days)"
+        ));
+        for reason in &r.recent_reasons {
+            line(format!(
+                "  {}  {}  {}",
+                &reason.when[..10],
+                reason.repository,
+                proposals::escape_controls(&reason.reason)
+            ));
+        }
     }
     out
 }

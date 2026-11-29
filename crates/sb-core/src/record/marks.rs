@@ -219,6 +219,19 @@ pub fn cached_for(state: &Connection, repository: &str) -> rusqlite::Result<Vec<
     cached_of(state, &spellings_of(state, repository)?)
 }
 
+/// The cached reasons given since `cutoff` (UNIX seconds), in history order; none when the
+/// state holds no cache yet.
+pub fn cached_reasons(state: &Connection, cutoff: i64) -> rusqlite::Result<Vec<Mark>> {
+    if !has_table(state)? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = state.prepare(&format!(
+        "SELECT {COLUMNS} FROM acknowledgements WHERE kind = 'reason' AND at >= ?1 ORDER BY seq"
+    ))?;
+    let rows = stmt.query_map([cutoff], row_to_mark)?;
+    rows.collect()
+}
+
 /// What [`sync`] did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Synced {
@@ -378,17 +391,10 @@ impl Reader {
 
     /// The reasons given since `cutoff` (UNIX seconds), newest first, at most `limit`.
     pub fn reasons_since(&self, cutoff: i64, limit: usize) -> Result<Vec<Mark>, ReadError> {
-        let mut found: Vec<Mark> = Vec::new();
-        if let Some(conn) = &self.state {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM acknowledgements WHERE kind = 'reason' AND at >= ?1 \
-                 ORDER BY seq"
-            ))?;
-            let rows = stmt.query_map([cutoff], row_to_mark)?;
-            for row in rows {
-                found.push(row?);
-            }
-        }
+        let mut found: Vec<Mark> = match &self.state {
+            Some(conn) => cached_reasons(conn, cutoff)?,
+            None => Vec::new(),
+        };
         found.extend(
             self.beyond
                 .iter()

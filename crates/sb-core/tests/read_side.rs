@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use sb_core::context::{Context, Overview, OwnerContext, context_with};
 use sb_core::documents::ApprovalKind;
+use sb_core::documents::paragraphs::paragraph_key;
 use sb_core::health::{Finding, HealthReport, health_with};
 use sb_core::history::history_with;
 use sb_core::lock::WriterLock;
@@ -482,6 +483,74 @@ fn a_paragraph_that_only_links_elsewhere_is_not_a_shared_paragraph() {
         "{}",
         found.detail
     );
+}
+
+/// An index Release 1 built holds the hashes it gave paragraphs of links, and carries no
+/// projection stamp. A change of binary alone would keep them: this build says such an index
+/// lags where it only reads, and rebuilds it on the first read that may write.
+#[test]
+fn a_live_read_rebuilds_an_index_an_earlier_build_projected() {
+    let fx = indexed(&[
+        (
+            "Notes/trail-a.md",
+            &format!("# Trail A\n\nFirst note of the pair.\n\n{TRAIL}\n"),
+        ),
+        (
+            "Notes/trail-b.md",
+            &format!("# Trail B\n\nSecond note of the pair.\n\n{TRAIL}\n"),
+        ),
+    ]);
+    let shared = |report: &HealthReport| of_kind(&report.errors, "shared_paragraph").len();
+    let index_only =
+        || match context_with(&fx.options(), &Settings::default(), None, None, true, T0).unwrap() {
+            Context::Overview(o) => o.index,
+            Context::Owner(_) => panic!("an overview"),
+        };
+    assert_eq!(shared(&health_at(&fx, None, 1.0)), 0);
+    assert!(!index_only().index_stale);
+
+    // The index as Release 1 left it.
+    let hash: String = Sha256::digest(paragraph_key(TRAIL).as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    {
+        let search = fx.db(Db::Search);
+        search
+            .execute(
+                "DELETE FROM meta WHERE key IN ('projection_version', 'projection_generation')",
+                [],
+            )
+            .unwrap();
+        let rows = search
+            .execute(
+                "INSERT INTO note_paragraphs(note_id, ord, para_hash, start_line) \
+                 SELECT id, 0, ?1, 5 FROM notes \
+                 WHERE path IN ('Notes/trail-a.md', 'Notes/trail-b.md')",
+                [&hash],
+            )
+            .unwrap();
+        assert_eq!(rows, 2);
+    }
+    let search_before = digest_files(&fx, "search.sqlite");
+
+    // A read that cannot write serves the rows as they are, and says they lag.
+    assert!(index_only().index_stale);
+    let common = fx.core().repo().common_dir().to_owned();
+    let lock = WriterLock::acquire(&common, Duration::from_secs(1)).unwrap();
+    let report = health_at(&fx, None, 1.0);
+    assert!(report.index.index_stale && !report.index.refreshed);
+    assert_eq!(shared(&report), 1);
+    assert_eq!(digest_files(&fx, "search.sqlite"), search_before);
+    drop(lock);
+
+    // The first live read rebuilds: the paragraph of links is no finding any more.
+    let report = health_at(&fx, None, 1.0);
+    assert!(report.index.refreshed && !report.index.index_stale);
+    assert_eq!(shared(&report), 0, "{:?}", report.errors);
+    assert!(!index_only().index_stale);
+    let report = health_at(&fx, None, 1.0);
+    assert!(!report.index.refreshed && !report.index.index_stale);
 }
 
 #[test]

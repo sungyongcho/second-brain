@@ -5,13 +5,13 @@
 //!
 //! - [`open_index_only`] makes zero Git calls, walks nothing and takes no lock: it resolves the
 //!   Git directories and `HEAD` from files alone and opens the databases read-only. A working
-//!   tree edit since the last index goes unseen; a `HEAD` the index has not caught up with marks
-//!   the view `index_stale`.
-//! - [`open_live`] compares a stat walk and `HEAD` with the index. When they differ it tries the
-//!   writer lock without waiting (`LOCK_NB`); holding it, and with `refs/second-brain/settled`
-//!   at `HEAD`, it brings `search.sqlite` up to date. A busy lock, or an unsettled commit that
-//!   only a write turn or `recover` may settle, leaves the index as it is, marked
-//!   `index_stale`.
+//!   tree edit since the last index goes unseen; a `HEAD` the index has not caught up with, or
+//!   rows another build projected, mark the view `index_stale`.
+//! - [`open_live`] compares a stat walk, `HEAD` and this build's projection with the index.
+//!   When they differ it tries the writer lock without waiting (`LOCK_NB`); holding it, and
+//!   with `refs/second-brain/settled` at `HEAD`, it brings `search.sqlite` up to date. A busy
+//!   lock, or an unsettled commit that only a write turn or `recover` may settle, leaves the
+//!   index as it is, marked `index_stale`.
 //!
 //! Neither ever writes `state.sqlite`: a read reports followups, it never reaps them.
 
@@ -130,7 +130,8 @@ pub struct IndexStatus {
     pub index_ready: bool,
     pub index_generation: i64,
     pub indexed_commit: String,
-    /// The index may lag the Vault: `HEAD` moved past it, or a refresh could not run.
+    /// The index may lag the Vault: `HEAD` moved past it, it holds rows another build
+    /// projected, or a refresh could not run.
     pub index_stale: bool,
     /// Whether this read refreshed `search.sqlite` itself.
     pub refreshed: bool,
@@ -249,11 +250,13 @@ fn status_of(search: Option<&Connection>) -> Result<IndexStatus, QueryError> {
     let generation = index::meta(conn, "index_generation")?
         .and_then(|g| g.parse().ok())
         .unwrap_or(0);
+    let index_ready = !indexed.is_empty();
     Ok(IndexStatus {
-        index_ready: !indexed.is_empty(),
+        index_ready,
         index_generation: generation,
         indexed_commit: indexed,
-        index_stale: false,
+        // Rows another build projected lag this one until a rebuild.
+        index_stale: index_ready && !index::projection_current(conn)?,
         refreshed: false,
     })
 }
@@ -288,7 +291,7 @@ pub fn open_index_only(
     if index.index_ready
         && let Some(head) = fs_head(&git_dir, &common_dir)
     {
-        index.index_stale = head != index.indexed_commit;
+        index.index_stale |= head != index.indexed_commit;
     }
     Ok(View {
         search,
@@ -422,9 +425,10 @@ pub fn open_live(opts: &CoreOptions) -> Result<View, QueryError> {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or(Json::Null);
         let stored = stored_signatures(&search)?;
+        let projected = index::projection_current(&search)?;
         // The read snapshot ends here, before any lock is tried.
         drop(search);
-        indexed != head || walk_differs(&core.vault().walk()?, &stored, &recorded)
+        indexed != head || !projected || walk_differs(&core.vault().walk()?, &stored, &recorded)
     };
     let mut stale = false;
     let mut refreshed = false;
@@ -457,7 +461,7 @@ pub fn open_live(opts: &CoreOptions) -> Result<View, QueryError> {
     let search = open_existing(state_path, Db::Search, &id)?;
     let state = open_existing(state_path, Db::State, &id)?;
     let mut index = status_of(search.as_ref())?;
-    index.index_stale = stale || (index.index_ready && index.indexed_commit != repo.head()?);
+    index.index_stale |= stale || (index.index_ready && index.indexed_commit != repo.head()?);
     index.refreshed = refreshed;
     let head_tree = if index.index_ready && !index.index_stale {
         Some(repo.tree(&index.indexed_commit)?)

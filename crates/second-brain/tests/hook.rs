@@ -81,6 +81,35 @@ fn hook_is_silent_outside_owned_repositories_and_bounded_inside() {
     assert!(out.stdout.is_empty());
 }
 
+/// An index an earlier release projected still answers the hook, which says that it lags; the
+/// first `index` of this build rebuilds it, and the hint is gone.
+#[test]
+fn hook_says_when_an_earlier_release_projected_the_index() {
+    let sb = Sandbox::new();
+    sb.init();
+    ok(&sb.run(&["index"]));
+    let repo = sb.scratch_repo("work");
+    ok(&sb.run(&["project", "add", "work", "--repo", repo.to_str().unwrap()]));
+    let lags = || {
+        text(&hook_cmd(&sb, &repo, "text", None).output().unwrap())
+            .contains("The index lags the Vault; run `second-brain index`")
+    };
+    assert!(!lags());
+    // What Release 1 left behind: an index without a projection stamp.
+    rusqlite::Connection::open(sb.state().join("search.sqlite"))
+        .unwrap()
+        .execute(
+            "DELETE FROM meta WHERE key IN ('projection_version', 'projection_generation')",
+            [],
+        )
+        .unwrap();
+    assert!(lags());
+    let index = ok(&sb.run(&["index"]));
+    assert_eq!(index["status"], "indexed", "{index}");
+    assert_eq!(index["rebuilt"], true, "{index}");
+    assert!(!lags());
+}
+
 /// Writes a hub for `slug` with `text` as a new document.
 fn put_hub(sb: &Sandbox, slug: &str, text: &str) {
     let req = serde_json::json!({

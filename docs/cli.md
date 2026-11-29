@@ -73,6 +73,11 @@ work tree: links to it re-resolve, and `health` reports an `outside_layout` Mark
 outlived `followup_ttl_days`, is not open work. Where a process cannot be inspected (macOS has no
 `/proc`), a refusal without a session id ends only by its age.
 
+`index` updates the documents that changed; `index --rebuild` projects every document again. A
+release that derives other rows from the same documents needs no `--rebuild`: the index records
+the version of its projection, and the first `index`, write or live read of the new binary
+rebuilds an index that an earlier release projected. Until then `index_stale` is true.
+
 ## History
 
 `history` lists a document's commits newest first: merge commits whose result changed it (as

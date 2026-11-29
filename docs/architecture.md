@@ -131,14 +131,27 @@ empty, `recover` exits 1 with `"status": "incomplete"` and writes refuse `busy` 
 `recover` finishes.
 
 A lagging index is `index_stale`. The index-only view sets it when the commit `HEAD` names in
-the Git files differs from `meta.indexed_commit`. A live read tries the writer lock once,
-without waiting, and refreshes `search.sqlite` only when the lock is free and `HEAD` is settled
-(or only ordinary commits sit past a settled Core history). Otherwise it leaves the index and
-sets `index_stale`. Search copies that flag onto the response (`crates/sb-search/src/service.rs`).
+the Git files differs from `meta.indexed_commit`, or when the index holds rows another build
+projected (the projection stamp, below). A live read tries the writer lock once, without
+waiting, and refreshes `search.sqlite` only when the lock is free and `HEAD` is settled (or only
+ordinary commits sit past a settled Core history). Otherwise it leaves the index and sets
+`index_stale`. Search copies that flag onto the response (`crates/sb-search/src/service.rs`).
 
 `search.sqlite` also has `index_epoch` and `index_generation`. Vector garbage collection refuses
 to delete BLOBs when either value changed during the scan, so an `index --rebuild` between the
 scan and the delete leaves vectors in place.
+
+`search.sqlite` carries a projection stamp. An incremental sync projects a document again only
+when its file, a link target, its findings or its standing changed, so a build that derives
+other rows from the same bytes would leave the rows of the earlier build in place. Every index
+write therefore records the version of its projection (`PROJECTION_VERSION` in
+`crates/sb-core/src/index/sync.rs`) and the `index_generation` it wrote, as
+`meta.projection_version` and `meta.projection_generation`. An index whose stamp names another
+version, or a generation other than its own, holds rows another build projected. Release 1
+writes no stamp and raises `index_generation` on every write, so an index it built, or wrote
+into after a newer build, is one. Such an index is rebuilt in place by the first `index`, write
+or live read, wherever a sync would have run. The schema does not change and `state.sqlite` is
+not touched.
 
 ## Write path
 

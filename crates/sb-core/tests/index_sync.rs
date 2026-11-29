@@ -3,6 +3,8 @@
 
 mod support;
 
+use std::collections::BTreeSet;
+
 use rusqlite::Connection;
 use sb_core::storage::Db;
 use sb_core::turn::Core;
@@ -233,4 +235,83 @@ fn an_index_from_an_unrelated_history_is_rebuilt() {
     let report = fx.core().index(false).unwrap().unwrap().unwrap();
     assert!(report.rebuilt);
     assert_eq!(fx.indexed_commit(), fx.head());
+}
+
+/// A sync projects a note again only for a change it can see, so rows another build projected
+/// would stay as that build wrote them. An index that holds such rows is rebuilt instead: one
+/// that Release 1 built (no stamp), one that another projection version built, and one that a
+/// build without the stamp wrote into since (its generation moved past the stamp).
+#[test]
+fn an_index_another_build_projected_is_rebuilt() {
+    let fx = Fixture::corpus(&[]);
+    fx.core().index(true).unwrap().unwrap();
+    let stamp = |fx: &Fixture| {
+        let search = fx.db(Db::Search);
+        ["projection_version", "projection_generation"]
+            .map(|key| sb_core::index::meta(&search, key).unwrap().unwrap())
+    };
+    let generation = |fx: &Fixture| {
+        sb_core::index::meta(&fx.db(Db::Search), "index_generation")
+            .unwrap()
+            .unwrap()
+    };
+    let current = |fx: &Fixture| {
+        [
+            sb_core::index::PROJECTION_VERSION.to_owned(),
+            generation(fx),
+        ]
+    };
+    assert_eq!(stamp(&fx), current(&fx));
+
+    // A sync of this build moves the stamp on with the generation.
+    fx.edit(LINKER, &note("Forward Links", "Points nowhere yet."));
+    let report = fx.core().index(false).unwrap().unwrap().unwrap();
+    assert!(!report.rebuilt);
+    assert_eq!(stamp(&fx), current(&fx));
+
+    for earlier in [
+        "DELETE FROM meta WHERE key IN ('projection_version', 'projection_generation')",
+        "UPDATE meta SET value = '1' WHERE key = 'projection_version'",
+        "UPDATE meta SET value = value + 1 WHERE key = 'index_generation'",
+    ] {
+        let search = fx.db(Db::Search);
+        search.execute(earlier, []).unwrap();
+        // A row this build does not project, on a note no sync has a reason to touch.
+        search
+            .execute(
+                "INSERT INTO note_paragraphs(note_id, ord, para_hash, start_line) \
+                 SELECT id, 99, 'earlier', 1 FROM notes WHERE path = 'Notes/search-glossary.md'",
+                [],
+            )
+            .unwrap();
+        drop(search);
+        let report = fx.core().index(false).unwrap().unwrap().unwrap();
+        assert!(report.rebuilt, "{earlier}");
+        assert_eq!(stamp(&fx), current(&fx), "{earlier}");
+        let left: i64 = fx
+            .db(Db::Search)
+            .query_row(
+                "SELECT count(*) FROM note_paragraphs WHERE para_hash = 'earlier'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0, "{earlier}");
+        // The rebuilt index is this build's: nothing is left for a refresh.
+        assert!(fx.core().index(false).unwrap().unwrap().is_none());
+    }
+
+    // A sync never vouches for rows it did not write: only a rebuild stamps such an index.
+    let mut search = fx.db(Db::Search);
+    search
+        .execute("DELETE FROM meta WHERE key = 'projection_generation'", [])
+        .unwrap();
+    let core = fx.core();
+    let snap = core.snapshot().unwrap();
+    let synced = sb_core::index::sync_paths(&mut search, &snap, core.repo(), &BTreeSet::new());
+    assert!(!synced.unwrap().rebuilt);
+    assert!(!sb_core::index::projection_current(&search).unwrap());
+    drop(search);
+    assert!(core.index(false).unwrap().unwrap().unwrap().rebuilt);
+    assert_eq!(stamp(&fx), current(&fx));
 }

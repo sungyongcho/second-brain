@@ -24,7 +24,8 @@ starting in, before the first prompt. It is built to run on every session start:
   holding them to the bounds.
 
 The index is as fresh as the last write or `second-brain index`. When `HEAD` has moved past the
-indexed commit, the context says so.
+indexed commit, or an earlier release projected the index and nothing has rebuilt it yet, the
+context says so.
 
 ## Registering a repository
 

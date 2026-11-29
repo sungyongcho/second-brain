@@ -7,7 +7,9 @@
 //! so a link to a missing target resolves when the target appears), the parent plan of a changed
 //! slice (its `standing` flips when its last slice finishes, with or without a link from the
 //! plan), and any note whose persisted findings or standing no longer match the corpus. After a
-//! sync the index equals a rebuild of the same snapshot, row for row (ids aside).
+//! sync the index equals a rebuild of the same snapshot, row for row (ids aside). That holds
+//! for rows one build projected: an index that holds rows another build projected is rebuilt
+//! ([`PROJECTION_VERSION`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,6 +30,18 @@ use crate::storage::{StorageError, vault_id, with_immediate_tx};
 
 /// The most characters of a lead kept as a note's summary.
 pub const SUMMARY_CHARS: usize = 300;
+
+/// The version of the projection: of what [`project`] derives from a document's bytes. A sync
+/// projects a path again only when its file, a link target, its findings or its standing
+/// changed, so raise this whenever the same bytes project to other rows: an index would
+/// otherwise keep the rows an earlier build wrote.
+///
+/// Every write stamps the index with this version and with the `index_generation` it wrote
+/// (`meta.projection_version`, `meta.projection_generation`). An index whose stamp names
+/// another version, or another generation than its own, holds rows another build projected,
+/// and is rebuilt instead of synced ([`super::refresh`]). Release 1 stamps nothing and raises
+/// `index_generation` on every write: an index it built, or wrote into since, is rebuilt.
+pub const PROJECTION_VERSION: &str = "2";
 
 /// Why the index was not updated.
 #[derive(Debug, thiserror::Error)]
@@ -456,6 +470,26 @@ pub fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
         .optional()
 }
 
+/// Whether this build's projection wrote every row of the index: its stamp names
+/// [`PROJECTION_VERSION`] and the index's own generation (read in one statement, so a write
+/// landing meanwhile never tears the answer).
+pub fn projection_current(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM meta v, meta p, meta g \
+             WHERE v.key = 'projection_version' AND v.value = ?1 \
+               AND p.key = 'projection_generation' AND g.key = 'index_generation' \
+               AND p.value = g.value)",
+        [PROJECTION_VERSION],
+        |r| r.get(0),
+    )
+}
+
+/// Stamps the index: this build's projection wrote every row up to `generation`.
+fn stamp(tx: &Transaction<'_>, generation: i64) -> rusqlite::Result<()> {
+    set_meta(tx, "projection_version", PROJECTION_VERSION)?;
+    set_meta(tx, "projection_generation", &generation.to_string())
+}
+
 fn write_projection(tx: &Transaction<'_>, p: &Projection) -> rusqlite::Result<()> {
     let n = &p.note;
     tx.execute(
@@ -584,7 +618,8 @@ fn admitted_paths(snap: &Snapshot) -> BTreeSet<String> {
         .collect()
 }
 
-/// Rebuilds every row in place, inside one transaction, with a fresh `index_epoch`.
+/// Rebuilds every row in place, inside one transaction, with a fresh `index_epoch` and this
+/// build's projection stamp.
 pub fn rebuild(
     conn: &mut Connection,
     snap: &Snapshot,
@@ -605,6 +640,7 @@ pub fn rebuild(
         }
         set_meta(tx, "index_epoch", &epoch)?;
         let generation = finish(tx, snap)?;
+        stamp(tx, generation)?;
         Ok(IndexReport {
             generation,
             indexed_commit: snap.head.clone(),
@@ -700,7 +736,8 @@ pub fn dirty_paths(conn: &Connection, snap: &Snapshot) -> Result<BTreeSet<String
     Ok(dirty)
 }
 
-/// Updates the given paths and every row they reach, in one transaction.
+/// Updates the given paths and every row they reach, in one transaction. The projection stamp
+/// moves on with the generation only on an index this build's projection wrote.
 pub fn sync_paths(
     conn: &mut Connection,
     snap: &Snapshot,
@@ -758,6 +795,7 @@ pub fn sync_paths(
     let present: BTreeSet<String> = affected.intersection(&admitted).cloned().collect();
     let committed = repo.committed_at(&snap.head, Some(&present))?;
     let report = with_immediate_tx(conn, |tx| {
+        let projected = projection_current(tx)?;
         let mut upserted = Vec::new();
         let mut removed = Vec::new();
         for path in &affected {
@@ -774,6 +812,9 @@ pub fn sync_paths(
             }
         }
         let generation = finish(tx, snap)?;
+        if projected {
+            stamp(tx, generation)?;
+        }
         Ok(IndexReport {
             generation,
             indexed_commit: snap.head.clone(),

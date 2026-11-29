@@ -13,7 +13,8 @@ use serde_json::Value as Json;
 pub use self::chunker::{Chunk, chunk};
 pub use self::snapshot::{FileState, Snapshot, SnapshotError};
 pub use self::sync::{
-    IndexError, IndexReport, dirty_paths, logical_dump, meta, rebuild, survey_json, sync_paths,
+    IndexError, IndexReport, PROJECTION_VERSION, dirty_paths, logical_dump, meta,
+    projection_current, rebuild, survey_json, sync_paths,
 };
 use crate::git::Repo;
 
@@ -30,7 +31,8 @@ pub fn survey_keys(value: &Json) -> BTreeSet<String> {
 }
 
 /// Brings the index up to a snapshot: a rebuild when the index names no commit or one that is
-/// not an ancestor of `HEAD`, else an incremental sync of the paths changed since the indexed
+/// not an ancestor of `HEAD`, or when it holds rows another build projected
+/// ([`PROJECTION_VERSION`]), else an incremental sync of the paths changed since the indexed
 /// commit plus every dirty working-tree path. `None` when neither a note nor the survey
 /// changed.
 pub fn refresh(
@@ -40,7 +42,11 @@ pub fn refresh(
     also: &BTreeSet<String>,
 ) -> Result<Option<IndexReport>, IndexError> {
     let indexed = meta(conn, "indexed_commit")?.unwrap_or_default();
-    if indexed.is_empty() || !repo.is_commit(&indexed) || !repo.is_ancestor(&indexed, &snap.head) {
+    if indexed.is_empty()
+        || !projection_current(conn)?
+        || !repo.is_commit(&indexed)
+        || !repo.is_ancestor(&indexed, &snap.head)
+    {
         return rebuild(conn, snap, repo).map(Some);
     }
     let mut changed = dirty_paths(conn, snap)?;

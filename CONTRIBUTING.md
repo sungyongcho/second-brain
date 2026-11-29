@@ -41,6 +41,12 @@ cargo run -p second-brain -- mcp-docs --output docs/mcp-tools.md
 If you change `examples/starter-vault/`, the binary embeds it at build time, and
 `cargo test` checks that the embedded copy matches the checkout byte for byte.
 
+If you change the rows a document projects to in `search.sqlite` without changing the schema
+(chunks, edges, paragraph hashes: `project` in `crates/sb-core/src/index/sync.rs`), raise
+`PROJECTION_VERSION` in that file. An index stamped with another version is rebuilt on its next
+refresh; without the change, it keeps the rows the earlier build wrote for every document that
+stays as it is.
+
 Tests never touch a real Vault or user configuration: Git fixtures run under a temporary `HOME`
 with explicit author and committer identities. CI runs six jobs: lint, default tests, `embed`
 tests, the default tests on macOS, a secret scan of the history (gitleaks) and a release build

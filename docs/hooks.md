@@ -124,10 +124,10 @@ nothing else does:
 Either one acknowledges the commit that is the repository's `HEAD` at that moment and its
 uncommitted changes of tracked files. A repository is **recorded** when its `HEAD` is an
 acknowledged commit or an ancestor of one, and its tracked files are as they were acknowledged
-or unchanged. Commits and edits past that are unrecorded work. A repository that nothing
-acknowledges yet is unrecorded from its first commit: `project add --repo` acknowledges the
-repository it registers, and a repository registered any other way needs one `record skip`
-(or one record) to set its starting point. [cli.md](cli.md#record) has the commands and
+or unchanged. Commits and edits past that are unrecorded work; a repository without a commit
+holds none. A repository that nothing acknowledges yet is unrecorded from its first commit:
+`project add --repo` acknowledges the repository it registers, and a repository registered
+any other way needs one `record skip` (or one record) to set its starting point. [cli.md](cli.md#record) has the commands and
 [architecture.md](architecture.md#the-record-check) the trailer and the cache.
 
 The check cannot tell whether a record says enough; it only sees that there is one, or a
@@ -172,9 +172,10 @@ In `~/.claude/settings.json`, beside the session-start hook:
 ### The push gate
 
 `second-brain hook pre-push` is Git's `pre-push` hook. It refuses a push that would add a
-commit nothing acknowledges, with the same message. A deletion passes; a tag passes when its
-commit is acknowledged; commits the remote already holds are not counted. A linked work tree
-pushes as its repository. Outside a registered repository it exits 0 silently.
+commit nothing acknowledges: it names those commits for each pushed ref, and the same two ways
+out. A deletion passes; a tag passes when its commit is acknowledged; commits the remote
+already holds are not counted. A linked work tree pushes as its repository. Outside a
+registered repository it exits 0 silently.
 
 ```sh
 second-brain hook install [--repo <path>]
@@ -207,9 +208,10 @@ nothing.
 
 A gate takes no lock and writes nothing to the Vault or the databases. Whatever keeps it from
 checking ends as a warning while the turn ends and the push passes: no configuration, an index
-that was never built, a database another process holds, `git` missing or not answering within
-5 seconds, standard input that never ends, a command line that does not parse, a gate that
-crashes or is killed, the installed binary gone.
+that was never built, a database another process holds, `git` missing or not answering in time
+(2 seconds for a checkout's state, 5 seconds for the whole check), standard input that never
+ends, a command line that does not parse, a gate that crashes or is killed, the installed
+binary gone.
 
 `second-brain doctor` says, for each registered repository, whether the pre-push hook is
 installed and whether Claude Code's stop hook is configured. It reads the stop hook of no

@@ -245,6 +245,7 @@ fn readme_relative_links_resolve() {
         );
     }
     for doc in [
+        "docs/install.md",
         "docs/mcp-tools.md",
         "docs/hooks.md",
         "docs/setup-agents.md",

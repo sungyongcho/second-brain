@@ -43,13 +43,23 @@ network request and downloads no model; it needs only `git` 2.38 or newer.
 
 ### 1. Install
 
-Download the binary for Linux x86_64 (static) or macOS on Apple Silicon. It needs `git` 2.38 or
-newer and nothing else.
+Download the binary for your platform into a directory on your `PATH` (`~/.local/bin` below).
+It needs `git` 2.38 or newer and nothing else.
+
+Linux x86_64 (static, any distribution):
 
 ```sh
-mkdir -p ~/.local/bin    # or any directory on your PATH
+mkdir -p ~/.local/bin
 curl -fsSL https://github.com/sungyongcho/second-brain/releases/latest/download/second-brain-linux-x86_64.tar.gz \
-  | tar -xz -C ~/.local/bin second-brain    # macOS: second-brain-macos-arm64.tar.gz
+  | tar -xz -C ~/.local/bin second-brain
+```
+
+macOS on Apple Silicon:
+
+```sh
+mkdir -p ~/.local/bin
+curl -fsSL https://github.com/sungyongcho/second-brain/releases/latest/download/second-brain-macos-arm64.tar.gz \
+  | tar -xz -C ~/.local/bin second-brain
 ```
 
 Or compile it from source with Rust 1.89 or newer:
@@ -59,6 +69,8 @@ cargo install --git https://github.com/sungyongcho/second-brain --locked second-
 ```
 
 From a checkout, `cargo install --path crates/second-brain --locked` installs the same binary.
+[docs/install.md](docs/install.md) covers checking a download, an archive downloaded in a
+browser on macOS, and removing Second Brain.
 
 ### 2. Create a Vault
 
@@ -179,6 +191,8 @@ a session cookie, so the address bar carries no token.
 - [docs/hooks.md](docs/hooks.md): the index-only session-start hook.
 - [docs/filesystem-support.md](docs/filesystem-support.md): atomic publication primitives and
   the filesystems they were verified on.
+- [docs/install.md](docs/install.md): checking a download, a browser download on macOS, building
+  from source and removing Second Brain.
 - [assets/](assets/): the mark, the architecture picture, the screenshots and the demo recording.
 - [docs/releases/r1.md](docs/releases/r1.md): what Release 1 contains and its known limits.
 - [SECURITY.md](SECURITY.md): trust model, approval guard, viewer hardening and network use.

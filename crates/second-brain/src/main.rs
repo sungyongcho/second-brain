@@ -9,10 +9,13 @@
 //! stdin and stdout and no coding-agent environment marker, else `human_presence_required`.
 //!
 //! `init-vault` runs before any configuration is loaded, and `hook session-start` prints
-//! nothing and exits 0 whenever it has no context to give.
+//! nothing and exits 0 whenever it has no context to give. The two gates, `hook stop` and
+//! `hook pre-push`, never fail: whatever goes wrong, a wrong argument and a panic included,
+//! they print a warning and let the turn end or the push pass.
 
 mod backup;
 mod doctor;
+mod gate;
 mod hook;
 mod mcp;
 mod project;
@@ -148,6 +151,24 @@ enum HookAction {
     SessionStart {
         #[arg(long, value_enum, default_value_t = hook::HookFormat::Json)]
         format: hook::HookFormat,
+    },
+    /// The end of an agent's turn: sends the agent back to work once for each state of a
+    /// registered repository that holds unrecorded work. Reads a `Stop` hook's JSON input.
+    Stop {
+        #[arg(long, value_enum, default_value_t = gate::StopFormat::Json)]
+        format: gate::StopFormat,
+    },
+    /// Git's pre-push hook: refuses a push of commits no record and no reason acknowledges.
+    PrePush {
+        /// The remote's name and URL, as Git passes them.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Install the pre-push hook into a registered repository, never over an existing hook.
+    Install {
+        /// A directory inside the repository (default: the working directory).
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
     },
 }
 
@@ -557,6 +578,12 @@ fn run(cli: &Cli) -> Result<Printed, Failure> {
     let config = load_config(cli)?;
     let opts = || CoreOptions::from_config(&config).map_err(Failure::from);
     match &cli.command {
+        Command::Hook {
+            action: HookAction::Install { repo },
+        } => {
+            let dir = record::target(repo.as_deref())?;
+            Ok(gate::install(&config, &dir, &invocation(cli)?)?.into())
+        }
         Command::Version
         | Command::Mcp { .. }
         | Command::McpDocs { .. }
@@ -1035,6 +1062,109 @@ fn hook_session_start(cli: &Cli, format: hook::HookFormat) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// How an installed hook calls this binary: its own path and the options that named the
+/// configuration of the installing command.
+fn invocation(cli: &Cli) -> Result<gate::Invocation, Failure> {
+    let program = std::env::current_exe().map_err(|e| Failure::new("io", e))?;
+    let mut options = Vec::new();
+    let mut option = |name: &str, path: &Option<PathBuf>| -> Result<(), Failure> {
+        if let Some(path) = path {
+            options.push(name.to_owned());
+            options.push(absolute(path)?.display().to_string());
+        }
+        Ok(())
+    };
+    option("--config", &cli.config)?;
+    option("--vault", &cli.vault)?;
+    option("--state", &cli.state)?;
+    Ok(gate::Invocation { program, options })
+}
+
+/// How long a gate waits for its standard input.
+const INPUT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What a hook was given on standard input, read within [`INPUT_WAIT`]: a client that keeps
+/// the pipe open never keeps the hook.
+fn hook_input() -> String {
+    if std::io::stdin().is_terminal() {
+        return String::new();
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = std::io::stdin().lock().take(1 << 20).read_to_end(&mut text);
+        let _ = tx.send(text);
+    });
+    rx.recv_timeout(INPUT_WAIT)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
+}
+
+/// Runs a gate so that nothing it does can keep its owner out: a panic is a warning.
+fn guarded(what: &str, gate: impl FnOnce() -> gate::Verdict) -> gate::Verdict {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(gate)).unwrap_or_else(|_| {
+        gate::Verdict::Warn(format!("second-brain: the record check failed, so {what}"))
+    })
+}
+
+fn hook_stop(cli: &Cli, format: gate::StopFormat) -> ExitCode {
+    let verdict = guarded("the turn ends", || {
+        let input = gate::StopInput::parse(&hook_input());
+        let cwd = std::env::current_dir().unwrap_or_default();
+        gate::stop(load_config(cli), &input, &cwd, cli.session.as_deref())
+    });
+    let (out, err, code) = gate::print_stop(&verdict, format);
+    if let Some(text) = out {
+        println!("{text}");
+    }
+    if let Some(text) = err {
+        eprint!("{}", terminal_safe(&text));
+    }
+    ExitCode::from(code)
+}
+
+fn hook_pre_push(cli: &Cli) -> ExitCode {
+    let verdict = guarded("the push passes", || {
+        let lines = hook_input();
+        let cwd = std::env::current_dir().unwrap_or_default();
+        gate::pre_push(load_config(cli), &cwd, &lines)
+    });
+    match verdict {
+        gate::Verdict::Pass => ExitCode::SUCCESS,
+        gate::Verdict::Warn(text) => {
+            eprint!("{}", terminal_safe(&text));
+            ExitCode::SUCCESS
+        }
+        gate::Verdict::Refuse(text) => {
+            eprint!("{}", terminal_safe(&text));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// A gate's message for a terminal: one that ends with a line break and holds no control
+/// character but line breaks.
+fn terminal_safe(text: &str) -> String {
+    let mut out: String = text
+        .chars()
+        .map(|c| match c {
+            '\n' => c,
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .collect();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
+/// Whether the command line asks for one of the two gates.
+fn gate_asked(args: &[String]) -> bool {
+    args.windows(2)
+        .any(|w| w[0] == "hook" && matches!(w[1].as_str(), "stop" | "pre-push"))
+}
+
 fn doctor_command(cli: &Cli, t3: bool, t3_root: Option<&Path>) -> ExitCode {
     let home = home_dir();
     let root = t3.then(|| {
@@ -1089,7 +1219,22 @@ fn finish(cli: &Cli, result: Result<Printed, Failure>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            // A gate that cannot read its own command line still lets its owner through.
+            let args: Vec<String> = std::env::args().collect();
+            if error.use_stderr() && gate_asked(&args) {
+                eprintln!(
+                    "second-brain: the record check did not run (the hook's command line does \
+                     not parse): {}",
+                    error.kind()
+                );
+                return ExitCode::SUCCESS;
+            }
+            error.exit()
+        }
+    };
     match &cli.command {
         Command::Version => return version(),
         Command::InitVault { dest, write_config } => {
@@ -1098,6 +1243,12 @@ fn main() -> ExitCode {
         Command::Hook {
             action: HookAction::SessionStart { format },
         } => return hook_session_start(&cli, *format),
+        Command::Hook {
+            action: HookAction::Stop { format },
+        } => return hook_stop(&cli, *format),
+        Command::Hook {
+            action: HookAction::PrePush { .. },
+        } => return hook_pre_push(&cli),
         Command::Doctor { t3, t3_root } => return doctor_command(&cli, *t3, t3_root.as_deref()),
         Command::McpDocs { output } => return mcp_docs(output.as_deref()),
         #[cfg(feature = "ui")]

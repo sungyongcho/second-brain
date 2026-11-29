@@ -1,0 +1,593 @@
+//! The two gates of the record check and the installer of the second.
+//!
+//! - `second-brain hook stop`: the end of an agent's turn, for a client whose stop hook can
+//!   send the agent back to work. In a registered repository with unrecorded work it refuses
+//!   once for each state of the checkout in a session, naming the commits, the edited files
+//!   and the two ways out.
+//! - `second-brain hook pre-push`: Git's pre-push hook. It refuses a push that would add a
+//!   commit no record and no reason acknowledges.
+//! - `second-brain hook install`: writes that hook into a registered repository.
+//!
+//! A gate reads as `record status` reads: no lock, read-only databases, bounded Git calls. It
+//! never locks its owner out: outside a registered repository it is silent, and whatever goes
+//! wrong (no configuration, no index, a busy database, Git failing or late) ends as a warning
+//! while the turn ends and the push passes. The only thing a gate writes is the stop hook's
+//! memory of the states it refused, one small file per session under
+//! `<state_path>/stop-hook/`.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use sb_core::config::{Config, GateMode};
+use sb_core::record::marks::Reader;
+use sb_core::record::registry::Located;
+use sb_core::record::standing::{self, Standing};
+use sb_core::record::{GATE_BUDGET, probe};
+use serde_json::{Value as Json, json};
+use sha2::{Digest as _, Sha256};
+
+use crate::record::{self, Unacknowledged};
+use crate::tools::{Failure, Output};
+
+/// The directory of the stop hook's memory, under the state directory.
+pub const MEMORY_DIR: &str = "stop-hook";
+
+/// How long a session's memory outlives its last refusal.
+const MEMORY_TTL: Duration = Duration::from_secs(30 * 86_400);
+
+/// How many memory files one run looks at when it removes old ones.
+const SWEEP_LIMIT: usize = 512;
+
+/// The session key of a hook call that names no session.
+const SHARED_SESSION: &str = "shared";
+
+/// How a stop hook's answer is printed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum StopFormat {
+    /// Claude Code's `Stop` hook: `{"decision": "block", "reason": ...}` on standard output
+    /// to send the agent back to work, `{"systemMessage": ...}` for a warning; always exit 0.
+    Json,
+    /// For clients that take an exit status: the message on standard error and exit 2 to
+    /// send the agent back to work; a warning on standard error and exit 0.
+    Text,
+}
+
+/// What a gate decided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// Nothing to say: the turn ends, the push passes.
+    Pass,
+    /// Something to say, and the turn ends or the push passes all the same.
+    Warn(String),
+    /// Unrecorded work: back to work, or no push.
+    Refuse(String),
+}
+
+/// What a stop hook was given on standard input; every field is optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StopInput {
+    pub session_id: Option<String>,
+    pub cwd: Option<PathBuf>,
+    /// The client is already continuing because a stop hook sent it back.
+    pub stop_hook_active: bool,
+}
+
+impl StopInput {
+    /// Reads the input: a JSON object, or anything else, which says nothing.
+    pub fn parse(text: &str) -> StopInput {
+        let value: Json = serde_json::from_str(text).unwrap_or(Json::Null);
+        StopInput {
+            session_id: value["session_id"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+                .map(str::to_owned),
+            cwd: value["cwd"]
+                .as_str()
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute() && p.is_dir()),
+            stop_hook_active: value["stop_hook_active"].as_bool().unwrap_or(false),
+        }
+    }
+}
+
+fn did_not_run(what: &str, detail: impl std::fmt::Display) -> Verdict {
+    Verdict::Warn(format!(
+        "second-brain: the record check did not run, so {what}: {detail}"
+    ))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The memory file of a session.
+fn memory_file(state_path: &Path, session: &str) -> PathBuf {
+    let name = hex(&Sha256::digest(session.as_bytes())[..16]);
+    state_path.join(MEMORY_DIR).join(name)
+}
+
+/// The key of a checkout's state: the repository, the commit `HEAD` names and the digest of
+/// the uncommitted tracked changes.
+fn state_key(located: &Located, stands: &Standing) -> String {
+    let mut hasher = Sha256::new();
+    for part in [
+        located.claim.repository.as_str(),
+        stands.head.as_deref().unwrap_or_default(),
+        stands.digest.as_str(),
+    ] {
+        hasher.update(part.as_bytes());
+        hasher.update([0]);
+    }
+    hex(&hasher.finalize())
+}
+
+fn refused_before(file: &Path, key: &str) -> bool {
+    fs::read_to_string(file).is_ok_and(|text| text.lines().any(|line| line == key))
+}
+
+/// Remembers that the state `key` was refused, and removes the memory of sessions that ended
+/// long ago.
+fn remember(file: &Path, key: &str) -> std::io::Result<()> {
+    let dir = file.parent().expect("a memory file has a directory");
+    fs::create_dir_all(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    let now = SystemTime::now();
+    for entry in fs::read_dir(dir)?.flatten().take(SWEEP_LIMIT) {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age > MEMORY_TTL);
+        if old && entry.path() != file {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    let mut out = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(file)?;
+    writeln!(out, "{key}")
+}
+
+/// The stop gate. `session` is the caller's session when it names one.
+pub fn stop(
+    config: Result<Config, Failure>,
+    input: &StopInput,
+    cwd: &Path,
+    session: Option<&str>,
+) -> Verdict {
+    let what = "the turn ends";
+    let config = match config {
+        Ok(config) => config,
+        Err(failure) => return did_not_run(what, failure.detail),
+    };
+    let mode = config.record.stop;
+    if mode == GateMode::Off {
+        return Verdict::Pass;
+    }
+    let dir = input.cwd.as_deref().unwrap_or(cwd);
+    let claims = match record::claims(&config) {
+        Ok(claims) => claims,
+        Err(failure) => return did_not_run(what, failure.detail),
+    };
+    let Some(located) = record::locate(&config, &claims, dir) else {
+        return Verdict::Pass;
+    };
+    let stands = match record::assess(&config, &located, Instant::now() + GATE_BUDGET) {
+        Ok((stands, _)) => stands,
+        Err(failure) => return did_not_run(what, failure.detail),
+    };
+    if stands.recorded {
+        return Verdict::Pass;
+    }
+    let message = record::message(&located, &stands);
+    if mode == GateMode::Warn {
+        return Verdict::Warn(message);
+    }
+    // The client says it is already continuing because of a stop hook: never twice in a row.
+    if input.stop_hook_active {
+        return Verdict::Pass;
+    }
+    // Once for each state in a session: a state the session was told about ends the turn.
+    let session = session
+        .or(input.session_id.as_deref())
+        .unwrap_or(SHARED_SESSION);
+    let file = memory_file(&config.state_path, session);
+    let key = state_key(&located, &stands);
+    if refused_before(&file, &key) {
+        return Verdict::Pass;
+    }
+    match remember(&file, &key) {
+        Ok(()) => Verdict::Refuse(message),
+        // Without the memory the same state could be refused again: let the turn end.
+        Err(e) => did_not_run(
+            what,
+            format!("{} cannot be written ({e})\n\n{message}", file.display()),
+        ),
+    }
+}
+
+/// The printed answer of a stop verdict and the exit status.
+pub fn print_stop(verdict: &Verdict, format: StopFormat) -> (Option<String>, Option<String>, u8) {
+    match (verdict, format) {
+        (Verdict::Pass, _) => (None, None, 0),
+        (Verdict::Warn(text), StopFormat::Json) => {
+            (Some(json!({"systemMessage": text}).to_string()), None, 0)
+        }
+        (Verdict::Refuse(text), StopFormat::Json) => (
+            Some(json!({"decision": "block", "reason": text}).to_string()),
+            None,
+            0,
+        ),
+        (Verdict::Warn(text), StopFormat::Text) => (None, Some(text.clone()), 0),
+        (Verdict::Refuse(text), StopFormat::Text) => (None, Some(text.clone()), 2),
+    }
+}
+
+/// One line of Git's pre-push protocol: `<local ref> <local oid> <remote ref> <remote oid>`.
+fn pushed(line: &str) -> Option<(&str, &str, &str)> {
+    let mut parts = line.split_whitespace();
+    let (name, local, _remote_ref, remote) =
+        (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    Some((name, local, remote))
+}
+
+fn zero(oid: &str) -> bool {
+    !oid.is_empty() && oid.bytes().all(|b| b == b'0')
+}
+
+/// The push gate: `lines` is what Git wrote to the hook's standard input.
+pub fn pre_push(config: Result<Config, Failure>, cwd: &Path, lines: &str) -> Verdict {
+    let what = "the push passes";
+    let config = match config {
+        Ok(config) => config,
+        Err(failure) => return did_not_run(what, failure.detail),
+    };
+    let mode = config.record.pre_push;
+    if mode == GateMode::Off {
+        return Verdict::Pass;
+    }
+    let claims = match record::claims(&config) {
+        Ok(claims) => claims,
+        Err(failure) => return did_not_run(what, failure.detail),
+    };
+    let Some(located) = record::locate(&config, &claims, cwd) else {
+        return Verdict::Pass;
+    };
+    let deadline = Instant::now() + GATE_BUDGET;
+    let known = match Reader::open(&[], &config.vault_path, &config.state_path, deadline)
+        .and_then(|reader| reader.of(&located.claim.repository))
+    {
+        Ok(known) => known,
+        Err(e) => return did_not_run(what, e),
+    };
+    let acknowledged: BTreeSet<String> = known.iter().map(|m| m.commit.clone()).collect();
+    let mut found = Vec::new();
+    for (name, local, remote) in lines.lines().filter_map(pushed) {
+        // A deletion pushes no commit.
+        if zero(local) {
+            continue;
+        }
+        // The commits this push adds: those the remote does not have yet.
+        let also: Vec<String> = if zero(remote) {
+            Vec::new()
+        } else {
+            vec![remote.to_owned()]
+        };
+        match standing::unrecorded(
+            &[],
+            &located.checkout,
+            local,
+            &acknowledged,
+            &also,
+            deadline,
+        ) {
+            Ok((0, _)) => {}
+            Ok((count, first)) => found.push(Unacknowledged {
+                name: name.to_owned(),
+                count,
+                first,
+            }),
+            Err(e) => return did_not_run(what, e),
+        }
+    }
+    if found.is_empty() {
+        return Verdict::Pass;
+    }
+    let message = record::push_message(&located, &found);
+    match mode {
+        GateMode::Refuse => Verdict::Refuse(message),
+        _ => Verdict::Warn(message),
+    }
+}
+
+fn shell_quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// How the installed hook calls the binary: its absolute path and the options that name the
+/// configuration the installing command used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invocation {
+    pub program: PathBuf,
+    /// `--config <path>`, or `--vault <dir>` and `--state <dir>`, as given to the command.
+    pub options: Vec<String>,
+}
+
+impl Invocation {
+    fn options(&self) -> String {
+        self.options
+            .iter()
+            .map(|o| format!("{} ", shell_quoted(o)))
+            .collect()
+    }
+
+    /// The `pre-push` hook: it runs the installing binary by its absolute path and nothing
+    /// else, and lets the push pass with a warning when that binary is gone. It never looks
+    /// a program up by name: another `second-brain` on `PATH` may be another program.
+    pub fn script(&self) -> String {
+        format!(
+            "#!/bin/sh\n\
+             {OWN_HOOK}\n\
+             # Refuses a push of commits that no record and no reason acknowledges. Written by\n\
+             # `second-brain hook install`, which also rewrites it; remove this file to\n\
+             # uninstall. A missing binary never stops a push.\n\
+             sb={}\n\
+             if [ ! -x \"$sb\" ]; then\n\
+             \x20   echo \"second-brain: $sb is gone, so the record check did not run; run its hook install again\" >&2\n\
+             \x20   exit 0\n\
+             fi\n\
+             exec \"$sb\" {}hook pre-push \"$@\"\n",
+            shell_quoted(&self.program.display().to_string()),
+            self.options()
+        )
+    }
+
+    /// The line to add to a hook that already exists.
+    pub fn line(&self) -> String {
+        format!(
+            "{} {}hook pre-push \"$@\" || exit $?",
+            shell_quoted(&self.program.display().to_string()),
+            self.options()
+        )
+    }
+}
+
+/// The line that marks a hook file `hook install` wrote itself: such a file is rewritten when
+/// the binary or its options changed, where any other hook is left alone.
+pub const OWN_HOOK: &str = "# second-brain record check";
+
+/// Whether a hook file runs the push gate.
+pub fn runs_pre_push(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .any(|line| line.contains("hook pre-push"))
+}
+
+/// The directory Git runs hooks from in `checkout`: `core.hooksPath` when it is set, else the
+/// `hooks` directory all work trees of the repository share.
+pub fn hooks_dir(checkout: &Path, deadline: Instant) -> Result<PathBuf, probe::ProbeError> {
+    let out = probe::git(
+        &[],
+        checkout,
+        &["rev-parse", "--git-path", "hooks"],
+        None,
+        deadline,
+    )?;
+    let text = String::from_utf8_lossy(&out);
+    let path = PathBuf::from(text.trim_end_matches(['\n', '\r']));
+    Ok(if path.is_absolute() {
+        path
+    } else {
+        checkout.join(path)
+    })
+}
+
+/// `hook install [--repo <path>]`: writes the `pre-push` hook of a registered repository,
+/// never over an existing one.
+pub fn install(config: &Config, dir: &Path, invocation: &Invocation) -> Result<Output, Failure> {
+    let claims = record::claims(config)?;
+    let Some(located) = record::locate(config, &claims, dir) else {
+        return Ok(record::not_registered(dir));
+    };
+    let hooks = hooks_dir(&located.checkout, Instant::now() + GATE_BUDGET)
+        .map_err(|e| Failure::new("repository_unread", e))?;
+    let file = hooks.join("pre-push");
+    let mut answer = json!({
+        "owner": located.claim.owner,
+        "repository": located.claim.repository,
+        "hook": file,
+    });
+    // The hooks directory may lie in the work tree (`core.hooksPath = .githooks`): the file
+    // is then one the repository may come to track.
+    if hooks.starts_with(&located.checkout) && !hooks.starts_with(located.checkout.join(".git")) {
+        answer["note"] = json!(
+            "the hooks directory lies in the work tree: commit the hook or ignore it as you \
+             see fit"
+        );
+    }
+    let write = |create_new: bool| -> Result<(), Failure> {
+        fs::create_dir_all(&hooks).map_err(|e| Failure::new("io", e))?;
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .create_new(create_new)
+            .truncate(true)
+            .mode(0o755)
+            .open(&file)
+            .and_then(|mut out| out.write_all(invocation.script().as_bytes()))
+            .map_err(|e| Failure::new("io", format!("{}: {e}", file.display())))?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755))
+            .map_err(|e| Failure::new("io", e))
+    };
+    match fs::read_to_string(&file) {
+        // Its own script, written for another binary or other options: it is rewritten.
+        Ok(text) if text.lines().any(|l| l == OWN_HOOK) && text != invocation.script() => {
+            write(false)?;
+            answer["status"] = json!("updated");
+            Ok(Output::Done(answer))
+        }
+        Ok(text) if runs_pre_push(&text) => {
+            answer["status"] = json!("already_installed");
+            Ok(Output::Done(answer))
+        }
+        Ok(_) => {
+            answer["status"] = json!("refused");
+            answer["code"] = json!("hook_exists");
+            answer["detail"] = json!(format!("{} exists and was left as it is", file.display()));
+            answer["line"] = json!(invocation.line());
+            let mut next = String::new();
+            let _ = write!(
+                next,
+                "Add the line to that hook before anything else reads standard input: the \
+                 check reads the pushed refs from it. A hook that reads them too hands them \
+                 on, for example `refs=$(cat)` and `printf '%s\\n' \"$refs\" | <line>`."
+            );
+            answer["next_step"] = json!(next);
+            Ok(Output::Refused(answer))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            write(true)?;
+            answer["status"] = json!("installed");
+            Ok(Output::Done(answer))
+        }
+        Err(e) => Err(Failure::new("io", format!("{}: {e}", file.display()))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_input_reads_what_it_is_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = json!({
+            "session_id": "abc-123",
+            "transcript_path": "/tmp/t.jsonl",
+            "cwd": dir.path(),
+            "hook_event_name": "Stop",
+            "stop_hook_active": true,
+        })
+        .to_string();
+        let input = StopInput::parse(&text);
+        assert_eq!(input.session_id.as_deref(), Some("abc-123"));
+        assert_eq!(input.cwd.as_deref(), Some(dir.path()));
+        assert!(input.stop_hook_active);
+        // Nothing, or anything that is no JSON object, says nothing.
+        for text in ["", "not json", "[1, 2]", "{}", "{\"cwd\": \"relative\"}"] {
+            assert_eq!(StopInput::parse(text), StopInput::default(), "{text:?}");
+        }
+        let odd = StopInput::parse("{\"session_id\": \"a\\nb\", \"cwd\": \"/no/such/place\"}");
+        assert_eq!(odd, StopInput::default());
+    }
+
+    #[test]
+    fn answers_print_in_both_formats() {
+        let pass = print_stop(&Verdict::Pass, StopFormat::Json);
+        assert_eq!(pass, (None, None, 0));
+        assert_eq!(
+            print_stop(&Verdict::Pass, StopFormat::Text),
+            (None, None, 0)
+        );
+        let (out, err, code) = print_stop(&Verdict::Refuse("work".into()), StopFormat::Json);
+        let value: Json = serde_json::from_str(&out.unwrap()).unwrap();
+        assert_eq!(value, json!({"decision": "block", "reason": "work"}));
+        assert_eq!((err, code), (None, 0));
+        let (out, _, code) = print_stop(&Verdict::Warn("careful".into()), StopFormat::Json);
+        let value: Json = serde_json::from_str(&out.unwrap()).unwrap();
+        assert_eq!(value, json!({"systemMessage": "careful"}));
+        assert_eq!(code, 0);
+        assert_eq!(
+            print_stop(&Verdict::Refuse("work".into()), StopFormat::Text),
+            (None, Some("work".into()), 2)
+        );
+        assert_eq!(
+            print_stop(&Verdict::Warn("careful".into()), StopFormat::Text),
+            (None, Some("careful".into()), 0)
+        );
+    }
+
+    #[test]
+    fn a_session_remembers_the_states_it_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = memory_file(dir.path(), "session-one");
+        assert_eq!(file.parent().unwrap(), dir.path().join(MEMORY_DIR));
+        assert!(!refused_before(&file, "state-a"));
+        remember(&file, "state-a").unwrap();
+        assert!(refused_before(&file, "state-a"));
+        assert!(!refused_before(&file, "state-b"));
+        remember(&file, "state-b").unwrap();
+        assert!(refused_before(&file, "state-a") && refused_before(&file, "state-b"));
+        // Another session has its own memory.
+        let other = memory_file(dir.path(), "session-two");
+        assert_ne!(other, file);
+        assert!(!refused_before(&other, "state-a"));
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(file.parent().unwrap()), 0o700);
+    }
+
+    #[test]
+    fn protocol_lines_and_hook_files() {
+        let zeros = "0".repeat(40);
+        let line = format!("refs/heads/main abc refs/heads/main {zeros}");
+        assert_eq!(
+            pushed(&line),
+            Some(("refs/heads/main", "abc", zeros.as_str()))
+        );
+        assert_eq!(pushed("too few fields"), None);
+        assert!(zero(&zeros) && zero(&"0".repeat(64)) && !zero("abc") && !zero(""));
+
+        let invocation = Invocation {
+            program: PathBuf::from("/opt/my tools/second-brain"),
+            options: vec!["--config".into(), "/etc/it's/config.toml".into()],
+        };
+        let script = invocation.script();
+        assert!(script.starts_with("#!/bin/sh\n"));
+        assert!(script.contains("sb='/opt/my tools/second-brain'\n"));
+        assert!(script.contains(
+            "exec \"$sb\" '--config' '/etc/it'\\''s/config.toml' hook pre-push \"$@\"\n"
+        ));
+        assert!(
+            script.contains("exit 0"),
+            "a missing binary lets the push pass"
+        );
+        assert!(
+            !script.contains("command -v"),
+            "the hook never looks a program up by name"
+        );
+        assert!(script.lines().any(|l| l == OWN_HOOK));
+        assert!(runs_pre_push(&script));
+        assert_eq!(
+            invocation.line(),
+            "'/opt/my tools/second-brain' '--config' '/etc/it'\\''s/config.toml' hook pre-push \
+             \"$@\" || exit $?"
+        );
+        assert!(runs_pre_push(&format!(
+            "#!/bin/sh\n{}\n",
+            invocation.line()
+        )));
+        assert!(!runs_pre_push("#!/bin/sh\nmake test\n"));
+        assert!(!runs_pre_push(
+            "#!/bin/sh\n# second-brain hook pre-push \"$@\"\n"
+        ));
+        let plain = Invocation {
+            program: PathBuf::from("/usr/bin/second-brain"),
+            options: Vec::new(),
+        };
+        assert!(
+            plain
+                .script()
+                .contains("exec \"$sb\" hook pre-push \"$@\"\n")
+        );
+    }
+}

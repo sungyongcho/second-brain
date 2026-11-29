@@ -87,7 +87,7 @@ Reviewers check these rules on every pull request, and CI scans the history for 
 | `tests/fixtures/` | Focused fixtures (UTF-8 neutrality) |
 | `examples/starter-vault/` | The English starter Vault, embedded in the binary for `init-vault` |
 | `docs/` | [Agent setup](docs/setup-agents.md), [session hooks](docs/hooks.md), [filesystem support](docs/filesystem-support.md) and the generated [MCP tool reference](docs/mcp-tools.md) |
-| `docs/images/` | Screenshots and the demo recording, captured from the starter Vault |
+| `assets/` | The mark, the architecture picture, and the screenshots and the demo recording captured from the starter Vault |
 | `.github/workflows/` | The six CI jobs and the release workflow |
 | `deploy/` | Optional systemd user units for a daily verified backup |
 | `Dockerfile` | Optional CLI and stdio MCP image (no viewer, no exposed port) |

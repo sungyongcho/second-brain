@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 648" width="960" height="648" role="img" aria-label="How Second Brain works: agents and the owner call one binary, which keeps the Vault and four SQLite files on your disk">
+<title>How Second Brain works: agents and the owner call one binary, which keeps the Vault and four SQLite files on your disk</title>
+<style>text{font-family:-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif;text-anchor:middle}.name{font-size:15px;font-weight:600}.mono{font-family:ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;font-size:13.5px;font-weight:600}.sub{font-size:12.5px;fill:#9198a1}.label{font-size:12.5px;fill:#9198a1;font-style:italic}.start{text-anchor:start}.end{text-anchor:end}.middle{text-anchor:middle}.frame{font-size:13px;font-weight:600;fill:#9198a1;text-anchor:start;letter-spacing:.02em}</style>
+<defs><marker id="head" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8b949e"/></marker></defs>
+<rect x="40" y="16" width="450" height="60" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+<text x="265.0" y="42.0" class="name" fill="#f0f6fc">Coding agents</text>
+<text x="265.0" y="61.0" class="sub">Claude Code · Codex · Cursor · Devin · Antigravity</text>
+<rect x="530" y="16" width="300" height="60" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+<text x="680.0" y="42.0" class="name" fill="#f0f6fc">You</text>
+<text x="680.0" y="61.0" class="sub">the owner of the Vault</text>
+<rect x="20" y="146" width="920" height="262" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+<text x="24" y="137" class="frame">second-brain · one binary</text>
+<rect x="40" y="166" width="210" height="60" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+<text x="145.0" y="192.0" class="name" fill="#f0f6fc">session-start hook</text>
+<text x="145.0" y="211.0" class="sub">index-only: no Git, no lock</text>
+<rect x="290" y="166" width="200" height="60" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+<text x="390.0" y="192.0" class="name" fill="#f0f6fc">stdio MCP server</text>
+<text x="390.0" y="211.0" class="sub">nine tools</text>
+<rect x="530" y="166" width="130" height="60" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+<text x="595.0" y="192.0" class="name" fill="#f0f6fc">CLI</text>
+<text x="595.0" y="211.0" class="sub">commands, approval</text>
+<rect x="700" y="166" width="130" height="60" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+<text x="765.0" y="192.0" class="name" fill="#f0f6fc">ui</text>
+<text x="765.0" y="211.0" class="sub">loopback viewer</text>
+<rect x="130" y="314" width="270" height="76" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+<text x="265.0" y="339.0" class="name" fill="#f0f6fc">Hybrid search</text>
+<text x="265.0" y="358.0" class="sub">BM25 + link-graph PageRank</text>
+<text x="265.0" y="375.0" class="sub">+ optional vectors</text>
+<rect x="420" y="314" width="410" height="76" rx="8" fill="#171c33" stroke="#4a56a6" stroke-width="1.5"/>
+<text x="625.0" y="339.0" class="name" fill="#f0f6fc">Core</text>
+<text x="625.0" y="358.0" class="sub">document judge · writer lock</text>
+<text x="625.0" y="375.0" class="sub">one atomic Git commit per write</text>
+<text x="885" y="344" class="label middle">every call</text>
+<text x="885" y="360" class="label middle">is counted</text>
+<rect x="20" y="476" width="920" height="156" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+<text x="24" y="467" class="frame">your disk</text>
+<rect x="40" y="496" width="180" height="74" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+<text x="130.0" y="529.0" class="name mono" fill="#f0f6fc">search.sqlite</text>
+<text x="130.0" y="548.0" class="sub">FTS5 · link graph</text>
+<rect x="236" y="496" width="160" height="74" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+<text x="316.0" y="529.0" class="name mono" fill="#f0f6fc">vectors.sqlite</text>
+<text x="316.0" y="548.0" class="sub">embed only</text>
+<rect x="412" y="496" width="160" height="74" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+<text x="492.0" y="529.0" class="name mono" fill="#f0f6fc">state.sqlite</text>
+<text x="492.0" y="548.0" class="sub">proposals · ledger</text>
+<rect x="588" y="496" width="180" height="74" rx="8" fill="#10261b" stroke="#2f7d57" stroke-width="1.5"/>
+<text x="678.0" y="520.0" class="name" fill="#f0f6fc">Vault</text>
+<text x="678.0" y="539.0" class="sub">Markdown + Git</text>
+<text x="678.0" y="556.0" class="sub">the source of truth</text>
+<rect x="784" y="496" width="136" height="74" rx="8" fill="#151b23" stroke="#3d444d" stroke-width="1.5"/>
+<text x="852.0" y="529.0" class="name mono" fill="#f0f6fc">metrics.sqlite</text>
+<text x="852.0" y="548.0" class="sub">call counts</text>
+<path d="M230 76 L230 164" fill="none" stroke="#8b949e" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#head)"/>
+<text x="222" y="108" class="label end">session start</text>
+<path d="M390 76 L390 164" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#head)"/>
+<text x="382" y="108" class="label end">JSON-RPC over stdio</text>
+<path d="M595 76 L595 164" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#head)"/>
+<text x="587" y="108" class="label end">approve at a terminal</text>
+<path d="M765 76 L765 164" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#head)"/>
+<text x="773" y="108" class="label start">review diffs</text>
+<path d="M345 226 L345 312" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#head)"/>
+<path d="M455 226 L455 312" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#head)"/>
+<path d="M560 226 L560 270 L380 270 L380 312" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#head)"/>
+<path d="M625 226 L625 312" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#head)"/>
+<path d="M765 226 L765 312" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#head)"/>
+<path d="M105 226 L105 494" fill="none" stroke="#8b949e" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#head)"/>
+<text x="97" y="274" class="label end">read-only</text>
+<path d="M175 390 L175 494" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#head)"/>
+<path d="M316 390 L316 494" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#head)"/>
+<path d="M492 390 L492 494" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#head)"/>
+<path d="M678 390 L678 494" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#head)"/>
+<text x="670" y="446" class="label end">one commit per turn</text>
+<path d="M885 370 L885 494" fill="none" stroke="#8b949e" stroke-width="1.5" marker-end="url(#head)"/>
+<path d="M640 570 L640 600 L130 600 L130 572" fill="none" stroke="#8b949e" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#head)"/>
+<path d="M316 600 L316 572" fill="none" stroke="#8b949e" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#head)"/>
+<text x="385" y="618" class="label middle">derived from the Vault</text>
+</svg>

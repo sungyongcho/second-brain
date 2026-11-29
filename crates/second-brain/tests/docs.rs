@@ -2,7 +2,8 @@
 //!
 //! - `docs/mcp-tools.md` matches what the compiled binary renders and serves (nine tools).
 //! - `init-vault` writes exactly `examples/starter-vault/`, byte for byte.
-//! - Every image `README.md` links exists, is a real PNG or GIF and stays under 3 MiB.
+//! - Every picture `README.md` shows, in Markdown or in HTML, exists under `assets/`, is a real
+//!   PNG, GIF or self-contained SVG and stays under 3 MiB; every file under `assets/` is shown.
 //! - Every relative link in `README.md` resolves.
 //! - `THIRD_PARTY_NOTICES.md` lists every package pinned in `Cargo.lock`.
 //! - `SECURITY.md` covers the points the release promises.
@@ -158,19 +159,35 @@ fn markdown_links(text: &str) -> Vec<(bool, String)> {
         .collect()
 }
 
-#[test]
-fn readme_images_exist_and_are_shown() {
-    let readme = read("README.md");
-    let images: Vec<String> = markdown_links(&readme)
+/// The relative pictures a page shows: Markdown images, and the `src` and `srcset` of HTML
+/// `img` and `source` elements.
+fn shown_pictures(text: &str) -> Vec<String> {
+    let mut shown: Vec<String> = markdown_links(text)
         .into_iter()
         .filter(|(image, _)| *image)
         .map(|(_, t)| t)
         .collect();
+    let html = Regex::new(r#"<(?:img|source)\b[^>]*?\bsrc(?:set)?="([^"\s]+)""#).unwrap();
+    shown.extend(
+        html.captures_iter(text)
+            .map(|c| c[1].to_owned())
+            .filter(|t| !t.starts_with("http://") && !t.starts_with("https://")),
+    );
+    shown
+}
+
+#[test]
+fn readme_images_exist_and_are_shown() {
+    let readme = read("README.md");
+    let images = shown_pictures(&readme);
     for required in [
-        "docs/images/demo.gif",
-        "docs/images/ui-proposals-light.png",
-        "docs/images/ui-proposals-dark.png",
-        "docs/images/ui-status-dark.png",
+        "assets/logo.svg",
+        "assets/demo.gif",
+        "assets/architecture-light.svg",
+        "assets/architecture-dark.svg",
+        "assets/ui-proposals-light.png",
+        "assets/ui-proposals-dark.png",
+        "assets/ui-status-dark.png",
     ] {
         assert!(
             images.iter().any(|i| i == required),
@@ -178,20 +195,41 @@ fn readme_images_exist_and_are_shown() {
         );
     }
     for rel in &images {
+        assert!(rel.starts_with("assets/"), "{rel} lives under assets/");
         let bytes = fs::read(workspace_root().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
         let png = bytes.starts_with(b"\x89PNG\r\n\x1a\n");
         let gif = bytes.starts_with(b"GIF89a") || bytes.starts_with(b"GIF87a");
-        assert!(png || gif, "{rel} is a PNG or GIF");
+        let svg = bytes.starts_with(b"<svg xmlns=\"http://www.w3.org/2000/svg\"");
+        assert!(png || gif || svg, "{rel} is a PNG, a GIF or an SVG");
         assert_eq!(
             rel.ends_with(".png"),
             png,
             "{rel} extension matches its format"
         );
+        assert_eq!(
+            rel.ends_with(".svg"),
+            svg,
+            "{rel} extension matches its format"
+        );
+        if svg {
+            // A picture that stands alone: no script, and nothing fetched from elsewhere.
+            let text = String::from_utf8(bytes.clone()).unwrap_or_else(|e| panic!("{rel}: {e}"));
+            for forbidden in [
+                "<script",
+                "<foreignObject",
+                "<image",
+                "href=",
+                "url(http",
+                "@import",
+            ] {
+                assert!(!text.contains(forbidden), "{rel} holds {forbidden}");
+            }
+        }
         assert!(bytes.len() < 3 * 1024 * 1024, "{rel} stays under 3 MiB");
     }
-    // Every committed image is shown somewhere.
-    for rel in list_files(&workspace_root().join("docs/images")) {
-        let path = format!("docs/images/{rel}");
+    // Every committed picture is shown somewhere.
+    for rel in list_files(&workspace_root().join("assets")) {
+        let path = format!("assets/{rel}");
         assert!(images.contains(&path), "{path} is unused");
     }
 }

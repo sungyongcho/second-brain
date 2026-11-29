@@ -1,15 +1,24 @@
-# Second Brain
+<p align="center">
+  <img src="assets/logo.svg" width="128" height="128" alt="The Second Brain mark: the outline of a brain behind the figure 2nd">
+</p>
 
-[![CI](https://github.com/sungyongcho/second-brain/actions/workflows/ci.yml/badge.svg)](https://github.com/sungyongcho/second-brain/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+<h1 align="center">Second Brain</h1>
 
-**My take on a second brain: local-first, governed memory for coding agents.** One Rust binary,
-`second-brain`, keeps an agent-readable knowledge base as plain Markdown in a Git repository,
-indexes it in SQLite for hybrid search, and serves it to every agent you use through one stdio
-MCP server, a CLI and a session hook. Agents can read and write routine notes; rule changes and
-deletions wait for a human to approve the exact diff.
+<p align="center">
+  <b>My take on a second brain: local-first, governed memory for coding agents.</b>
+</p>
 
-![Demo: init-vault, project add, search, pull, an agent's refused rule edit, propose, terminal approval and the resulting Git commit](docs/images/demo.gif)
+<p align="center">
+  <a href="https://github.com/sungyongcho/second-brain/actions/workflows/ci.yml"><img src="https://github.com/sungyongcho/second-brain/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+</p>
+
+One Rust binary, `second-brain`, keeps an agent-readable knowledge base as plain Markdown in a
+Git repository, indexes it in SQLite for hybrid search, and serves it to every agent you use
+through one stdio MCP server, a CLI and a session hook. Agents can read and write routine notes;
+rule changes and deletions wait for a human to approve the exact diff.
+
+![Demo: init-vault, project add, search, pull, an agent's refused rule edit, propose, terminal approval and the resulting Git commit](assets/demo.gif)
 
 > Status: Release 1. Interfaces may change between releases, and there is no in-place schema
 > upgrade from one release to the next (see [SECURITY.md](SECURITY.md#schema-changes)).
@@ -113,43 +122,13 @@ The image has no viewer and exposes no port; see [docs/cli.md](docs/cli.md#conta
 
 ## How it works
 
-```mermaid
-flowchart LR
-    subgraph Agents
-        CC[Claude Code]
-        CX[Codex]
-        CU[Cursor / Devin / Antigravity]
-    end
-    H[You]
-    subgraph SB["second-brain (one binary)"]
-        MCP["stdio MCP server<br/>9 tools"]
-        CLI[CLI]
-        HOOK["hook session-start<br/>index-only"]
-        UI["ui<br/>loopback only"]
-        CORE["Core<br/>judge · writer lock · atomic Git turn"]
-        SEARCH["Hybrid search<br/>BM25 + graph PPR + optional cosine"]
-    end
-    subgraph Disk["Your disk"]
-        VAULT[("Vault<br/>Markdown + Git<br/>source of truth")]
-        STATE[("state.sqlite<br/>proposals · ledger")]
-        IDX[("search.sqlite<br/>FTS5 · graph")]
-        VEC[("vectors.sqlite<br/>embed only")]
-        MET[("metrics.sqlite<br/>aggregate counts")]
-    end
-    CC & CX & CU -->|JSON-RPC over stdio| MCP
-    CC & CX & CU -.->|session start| HOOK
-    H -->|approve at a TTY| CLI
-    H -->|review diffs| UI
-    MCP & CLI & UI --> CORE
-    MCP & CLI --> SEARCH
-    CORE -->|one commit per turn| VAULT
-    CORE --> STATE
-    CORE --> IDX
-    SEARCH --> IDX
-    SEARCH --> VEC
-    HOOK --> IDX
-    MCP & CLI & UI --> MET
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/architecture-light.svg">
+    <img src="assets/architecture-light.svg" width="960" alt="How Second Brain works. Coding agents reach one second-brain binary through its stdio MCP server and its session-start hook; the owner approves at a terminal with the CLI and reviews diffs in the loopback viewer. Inside the binary, hybrid search and the Core serve those interfaces. On your disk the Core makes one Git commit per write in the Vault, the source of truth, and keeps proposals and the ledger in state.sqlite; search.sqlite and vectors.sqlite are derived from the Vault; every call is counted in metrics.sqlite.">
+  </picture>
+</p>
 
 - **Markdown + Git is the single source of truth.** Every database is derived from the Vault or
   holds workflow state; `index --rebuild` recreates the search index from the files.
@@ -183,9 +162,9 @@ a session cookie, so the address bar carries no token.
 
 | Proposals (light) | Proposals (dark) |
 |---|---|
-| ![Pending proposals with a unified diff, light theme](docs/images/ui-proposals-light.png) | ![Pending proposals with a unified diff, dark theme](docs/images/ui-proposals-dark.png) |
+| ![Pending proposals with a unified diff, light theme](assets/ui-proposals-light.png) | ![Pending proposals with a unified diff, dark theme](assets/ui-proposals-dark.png) |
 
-![Status overview: Vault head, recent commits and per-client activity, dark theme](docs/images/ui-status-dark.png)
+![Status overview: Vault head, recent commits and per-client activity, dark theme](assets/ui-status-dark.png)
 
 ## Documentation
 
@@ -200,7 +179,7 @@ a session cookie, so the address bar carries no token.
 - [docs/hooks.md](docs/hooks.md): the index-only session-start hook.
 - [docs/filesystem-support.md](docs/filesystem-support.md): atomic publication primitives and
   the filesystems they were verified on.
-- [docs/images/](docs/images/): screenshots and the demo recording.
+- [assets/](assets/): the mark, the architecture picture, the screenshots and the demo recording.
 - [docs/releases/r1.md](docs/releases/r1.md): what Release 1 contains and its known limits.
 - [SECURITY.md](SECURITY.md): trust model, approval guard, viewer hardening and network use.
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

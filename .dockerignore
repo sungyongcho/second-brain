@@ -3,7 +3,7 @@
 .github
 target/
 dist/
-docs/images/
+assets/
 .env
 .env.*
 config.toml

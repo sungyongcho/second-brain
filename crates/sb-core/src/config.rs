@@ -1,0 +1,502 @@
+//! `config.toml`: where the Vault and the state live, and the judge's and the runtime's bounds.
+//!
+//! ```toml
+//! vault_path = "/srv/vault"            # required, absolute
+//! state_path = "/srv/state"            # optional; $XDG_STATE_HOME/second-brain by default
+//! soft_doc_chars = 8000
+//! max_doc_chars = 16000
+//!
+//! [vault.sign_in_providers.Example]    # optional, added to X, Apple ID, Google and GitHub
+//! login = ["Example"]                  # matched where no ASCII letter or digit touches it
+//! login_anywhere = []                  # matched anywhere (scripts that join particles)
+//! services = ['\bExample\b']           # the provider's own services
+//!
+//! [governance]                         # optional
+//! gate_all_writes = false
+//! ```
+//!
+//! No default names a person or a host: `vault_path` has none, and `state_path` derives from the
+//! environment.
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use serde::Deserialize;
+
+use crate::documents::roles::{JudgeRules, PatternError, SignInProvider};
+
+/// Why a configuration does not load.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read {path}: {source}")]
+    Read {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("config.toml does not parse: {0}")]
+    Parse(String),
+    #[error("{key}: {detail}")]
+    Invalid { key: String, detail: String },
+    #[error("state_path has no default: neither XDG_STATE_HOME nor HOME is an absolute path")]
+    NoStatePath,
+    #[error(transparent)]
+    Provider(#[from] PatternError),
+}
+
+fn invalid(key: &str, detail: impl Into<String>) -> ConfigError {
+    ConfigError::Invalid {
+        key: key.to_owned(),
+        detail: detail.into(),
+    }
+}
+
+/// An extra sign-in provider written in the configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderConfig {
+    #[serde(default)]
+    pub login: Vec<String>,
+    #[serde(default)]
+    pub login_anywhere: Vec<String>,
+    pub services: Vec<String>,
+}
+
+/// The `[vault]` table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultConfig {
+    #[serde(default)]
+    pub sign_in_providers: BTreeMap<String, ProviderConfig>,
+}
+
+/// The `[governance]` table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Governance {
+    /// Every write needs approval and flows through `propose`.
+    #[serde(default)]
+    pub gate_all_writes: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Raw {
+    vault_path: Option<PathBuf>,
+    state_path: Option<PathBuf>,
+    soft_doc_chars: Option<i64>,
+    max_doc_chars: Option<i64>,
+    verified_days: Option<i64>,
+    stale_slice_days: Option<i64>,
+    followup_ttl_days: Option<i64>,
+    context_max_logs: Option<i64>,
+    context_max_bytes: Option<i64>,
+    embed: Option<bool>,
+    allow_non_exchange_rename: Option<bool>,
+    vault: Option<VaultConfig>,
+    governance: Option<Governance>,
+}
+
+/// A validated configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+    pub vault_path: PathBuf,
+    pub state_path: PathBuf,
+    pub soft_doc_chars: usize,
+    pub max_doc_chars: usize,
+    pub verified_days: u32,
+    pub stale_slice_days: u32,
+    pub followup_ttl_days: u32,
+    pub context_max_logs: u32,
+    pub context_max_bytes: u32,
+    pub embed: bool,
+    pub allow_non_exchange_rename: bool,
+    pub vault: VaultConfig,
+    pub governance: Governance,
+}
+
+/// Where defaults come from: the environment, passed in so loading stays pure.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Environment {
+    pub xdg_state_home: Option<PathBuf>,
+    pub home: Option<PathBuf>,
+}
+
+impl Environment {
+    /// The process environment.
+    pub fn from_process() -> Environment {
+        let var = |name: &str| {
+            std::env::var_os(name)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        Environment {
+            xdg_state_home: var("XDG_STATE_HOME"),
+            home: var("HOME"),
+        }
+    }
+
+    /// `$XDG_STATE_HOME/second-brain`, else `$HOME/.local/state/second-brain`.
+    pub fn default_state_path(&self) -> Option<PathBuf> {
+        if let Some(xdg) = self.xdg_state_home.as_ref().filter(|p| p.is_absolute()) {
+            return Some(xdg.join("second-brain"));
+        }
+        self.home
+            .as_ref()
+            .filter(|p| p.is_absolute())
+            .map(|h| h.join(".local/state/second-brain"))
+    }
+}
+
+/// The bounds each number is checked against (inclusive).
+pub const SOFT_DOC_CHARS: (i64, i64) = (1, 1_000_000);
+pub const MAX_DOC_CHARS: (i64, i64) = (1, 1_000_000);
+pub const DAYS: (i64, i64) = (1, 36_500);
+pub const CONTEXT_MAX_LOGS: (i64, i64) = (1, 1_000);
+pub const CONTEXT_MAX_BYTES: (i64, i64) = (1_024, 16 * 1024 * 1024);
+
+fn bounded(
+    key: &str,
+    value: Option<i64>,
+    default: i64,
+    (low, high): (i64, i64),
+) -> Result<i64, ConfigError> {
+    let value = value.unwrap_or(default);
+    if value < low || value > high {
+        return Err(invalid(key, format!("{value} is outside {low}..={high}")));
+    }
+    Ok(value)
+}
+
+fn checked_path(key: &str, path: &Path) -> Result<PathBuf, ConfigError> {
+    let text = path.to_string_lossy();
+    if text.is_empty() {
+        return Err(invalid(key, "is empty"));
+    }
+    if text.contains('\0') {
+        return Err(invalid(key, "contains NUL"));
+    }
+    if !path.is_absolute() {
+        return Err(invalid(key, format!("{text} is not an absolute path")));
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+    {
+        return Err(invalid(key, format!("{text} has a . or .. segment")));
+    }
+    if path.parent().is_none() {
+        return Err(invalid(key, "is the filesystem root"));
+    }
+    Ok(path.components().collect())
+}
+
+/// An absolute `path` as the filesystem resolves it: its deepest existing ancestor
+/// canonicalized (symlinks followed), the rest appended with `.` dropped and `..` removing the
+/// segment before it, as creating the missing directories would. Containment checks compare
+/// these, never the spelling.
+pub fn resolved(path: &Path) -> PathBuf {
+    let mut base = path.to_owned();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let found = loop {
+        if let Ok(found) = std::fs::canonicalize(&base) {
+            break found;
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                base = parent.to_owned();
+            }
+            // `..` or `.` as the last segment: keep it for the walk below.
+            (Some(parent), None) => {
+                rest.push(
+                    base.components()
+                        .next_back()
+                        .map_or_else(std::ffi::OsString::new, |c| c.as_os_str().to_owned()),
+                );
+                base = parent.to_owned();
+            }
+            _ => break base.clone(),
+        }
+    };
+    let mut out = found;
+    for name in rest.iter().rev() {
+        match name.to_str() {
+            Some("..") => {
+                out.pop();
+            }
+            Some(".") | Some("") => {}
+            _ => out.push(name),
+        }
+    }
+    out
+}
+
+fn check_apart(vault_path: &Path, state_path: &Path) -> Result<(), ConfigError> {
+    let (vault_path, state_path) = (resolved(vault_path), resolved(state_path));
+    if state_path.starts_with(&vault_path) {
+        return Err(invalid(
+            "state_path",
+            "lies inside vault_path; state never lives in the Vault",
+        ));
+    }
+    if vault_path.starts_with(&state_path) {
+        return Err(invalid("vault_path", "lies inside state_path"));
+    }
+    Ok(())
+}
+
+fn strs(values: &[String]) -> Vec<&str> {
+    values.iter().map(String::as_str).collect()
+}
+
+impl Config {
+    /// Parses and validates a configuration text.
+    pub fn parse(text: &str, env: &Environment) -> Result<Config, ConfigError> {
+        let raw: Raw = toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        Config::from_raw(raw, env)
+    }
+
+    /// A configuration of defaults around a Vault path and an optional state path (the
+    /// `--vault` and `--state` flags), validated like a file.
+    pub fn from_paths(
+        vault_path: &Path,
+        state_path: Option<&Path>,
+        env: &Environment,
+    ) -> Result<Config, ConfigError> {
+        Config::from_raw(
+            Raw {
+                vault_path: Some(vault_path.to_owned()),
+                state_path: state_path.map(Path::to_owned),
+                soft_doc_chars: None,
+                max_doc_chars: None,
+                verified_days: None,
+                stale_slice_days: None,
+                followup_ttl_days: None,
+                context_max_logs: None,
+                context_max_bytes: None,
+                embed: None,
+                allow_non_exchange_rename: None,
+                vault: None,
+                governance: None,
+            },
+            env,
+        )
+    }
+
+    /// Replaces the Vault path, the state path or both, validated like a file.
+    pub fn with_paths(
+        mut self,
+        vault_path: Option<&Path>,
+        state_path: Option<&Path>,
+    ) -> Result<Config, ConfigError> {
+        if let Some(vault) = vault_path {
+            self.vault_path = checked_path("vault_path", vault)?;
+        }
+        if let Some(state) = state_path {
+            self.state_path = checked_path("state_path", state)?;
+        }
+        check_apart(&self.vault_path, &self.state_path)?;
+        Ok(self)
+    }
+
+    fn from_raw(raw: Raw, env: &Environment) -> Result<Config, ConfigError> {
+        let vault_path = raw
+            .vault_path
+            .ok_or_else(|| invalid("vault_path", "is required"))?;
+        let vault_path = checked_path("vault_path", &vault_path)?;
+        let state_path = match raw.state_path {
+            Some(path) => checked_path("state_path", &path)?,
+            None => {
+                let path = env.default_state_path().ok_or(ConfigError::NoStatePath)?;
+                checked_path("state_path", &path)?
+            }
+        };
+        check_apart(&vault_path, &state_path)?;
+        let soft_doc_chars =
+            bounded("soft_doc_chars", raw.soft_doc_chars, 8_000, SOFT_DOC_CHARS)? as usize;
+        let max_doc_chars =
+            bounded("max_doc_chars", raw.max_doc_chars, 16_000, MAX_DOC_CHARS)? as usize;
+        if soft_doc_chars > max_doc_chars {
+            return Err(invalid(
+                "soft_doc_chars",
+                format!("{soft_doc_chars} is over max_doc_chars {max_doc_chars}"),
+            ));
+        }
+        let config = Config {
+            vault_path,
+            state_path,
+            soft_doc_chars,
+            max_doc_chars,
+            verified_days: bounded("verified_days", raw.verified_days, 90, DAYS)? as u32,
+            stale_slice_days: bounded("stale_slice_days", raw.stale_slice_days, 14, DAYS)? as u32,
+            followup_ttl_days: bounded("followup_ttl_days", raw.followup_ttl_days, 7, DAYS)? as u32,
+            context_max_logs: bounded(
+                "context_max_logs",
+                raw.context_max_logs,
+                10,
+                CONTEXT_MAX_LOGS,
+            )? as u32,
+            context_max_bytes: bounded(
+                "context_max_bytes",
+                raw.context_max_bytes,
+                24_576,
+                CONTEXT_MAX_BYTES,
+            )? as u32,
+            embed: raw.embed.unwrap_or(false),
+            allow_non_exchange_rename: raw.allow_non_exchange_rename.unwrap_or(false),
+            vault: raw.vault.unwrap_or_default(),
+            governance: raw.governance.unwrap_or_default(),
+        };
+        config.judge_rules()?;
+        Ok(config)
+    }
+
+    /// Reads, parses and validates a configuration file.
+    pub fn load(path: &Path, env: &Environment) -> Result<Config, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_owned(),
+            source,
+        })?;
+        Config::parse(&text, env)
+    }
+
+    /// The judge's rules: the size bounds and every sign-in provider.
+    pub fn judge_rules(&self) -> Result<JudgeRules, ConfigError> {
+        let mut rules = JudgeRules {
+            soft_doc_chars: self.soft_doc_chars,
+            max_doc_chars: self.max_doc_chars,
+            ..JudgeRules::default()
+        };
+        for (name, provider) in &self.vault.sign_in_providers {
+            if name.trim().is_empty() {
+                return Err(invalid(
+                    "vault.sign_in_providers",
+                    "a provider has an empty name",
+                ));
+            }
+            rules = rules.with_provider(SignInProvider::new(
+                name,
+                &strs(&provider.login),
+                &strs(&provider.login_anywhere),
+                &strs(&provider.services),
+            )?);
+        }
+        Ok(rules)
+    }
+
+    /// [`Config::judge_rules`], shared.
+    pub fn shared_rules(&self) -> Result<Arc<JudgeRules>, ConfigError> {
+        self.judge_rules().map(Arc::new)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env() -> Environment {
+        Environment {
+            xdg_state_home: None,
+            home: Some(PathBuf::from("/tmp/sb-home")),
+        }
+    }
+
+    #[test]
+    fn defaults() {
+        let c = Config::parse("vault_path = \"/srv/vault\"\n", &env()).unwrap();
+        assert_eq!(
+            c.state_path,
+            PathBuf::from("/tmp/sb-home/.local/state/second-brain")
+        );
+        assert_eq!((c.soft_doc_chars, c.max_doc_chars), (8000, 16000));
+        assert_eq!(
+            (c.verified_days, c.stale_slice_days, c.followup_ttl_days),
+            (90, 14, 7)
+        );
+        assert_eq!((c.context_max_logs, c.context_max_bytes), (10, 24576));
+        assert!(!c.embed && !c.allow_non_exchange_rename && !c.governance.gate_all_writes);
+        assert!(c.vault.sign_in_providers.is_empty());
+        assert_eq!(c.judge_rules().unwrap().providers.len(), 4);
+        let xdg = Environment {
+            xdg_state_home: Some("/tmp/xdg".into()),
+            home: None,
+        };
+        let c = Config::parse("vault_path = \"/srv/vault\"\n", &xdg).unwrap();
+        assert_eq!(c.state_path, PathBuf::from("/tmp/xdg/second-brain"));
+    }
+
+    #[test]
+    fn full_file() {
+        let text = r#"
+vault_path = "/srv/vault"
+state_path = "/srv/state"
+soft_doc_chars = 4000
+max_doc_chars = 9000
+embed = true
+
+[vault.sign_in_providers.Example]
+login = ["Example"]
+services = ['\bExample\b']
+
+[governance]
+gate_all_writes = true
+"#;
+        let c = Config::parse(text, &Environment::default()).unwrap();
+        assert!(c.embed && c.governance.gate_all_writes);
+        let rules = c.judge_rules().unwrap();
+        assert_eq!((rules.soft_doc_chars, rules.max_doc_chars), (4000, 9000));
+        assert_eq!(rules.providers.len(), 5);
+    }
+
+    #[test]
+    fn paths_only() {
+        let c = Config::from_paths(Path::new("/srv/vault"), None, &env()).unwrap();
+        assert_eq!(
+            c,
+            Config::parse("vault_path = \"/srv/vault\"\n", &env()).unwrap()
+        );
+        let c = Config::from_paths(
+            Path::new("/srv/vault"),
+            Some(Path::new("/srv/state")),
+            &env(),
+        )
+        .unwrap();
+        assert_eq!(c.state_path, PathBuf::from("/srv/state"));
+        assert!(Config::from_paths(Path::new("vault"), None, &env()).is_err());
+        let moved = c
+            .clone()
+            .with_paths(Some(Path::new("/srv/other")), None)
+            .unwrap();
+        assert_eq!(moved.vault_path, PathBuf::from("/srv/other"));
+        assert!(
+            c.with_paths(None, Some(Path::new("/srv/vault/state")))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn refusals() {
+        let e = env();
+        let err = |t: &str| Config::parse(t, &e).unwrap_err().to_string();
+        assert!(err("").contains("vault_path: is required"));
+        assert!(err("vault_path = \"vault\"").contains("not an absolute path"));
+        assert!(err("vault_path = \"/srv/../vault\"").contains(". or .."));
+        assert!(err("vault_path = \"/\"").contains("filesystem root"));
+        assert!(
+            err("vault_path = \"/v\"\nstate_path = \"/v/state\"").contains("inside vault_path")
+        );
+        assert!(err("vault_path = \"/v\"\nmax_doc_chars = 0").contains("outside"));
+        assert!(err("vault_path = \"/v\"\nsoft_doc_chars = 20000").contains("over max_doc_chars"));
+        assert!(err("vault_path = \"/v\"\nverified_days = -1").contains("outside"));
+        assert!(err("vault_path = \"/v\"\nunknown = 1").contains("parse"));
+        assert!(
+            err("vault_path = \"/v\"\n[vault.sign_in_providers.Bad]\nlogin = [\"(\"]\nservices = [\"x\"]")
+                .contains("sign-in provider Bad")
+        );
+        assert!(matches!(
+            Config::parse("vault_path = \"/v\"", &Environment::default()),
+            Err(ConfigError::NoStatePath)
+        ));
+    }
+}

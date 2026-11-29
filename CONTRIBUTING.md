@@ -1,0 +1,94 @@
+# Contributing
+
+Thanks for your interest in Second Brain. Issues and pull requests are welcome. For security
+problems, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
+
+## Development setup
+
+- Rust **1.89** or newer (the workspace MSRV, set in `Cargo.toml`).
+- `git` **2.38** or newer on `PATH`.
+- Nothing else: SQLite is bundled, and the default build needs no network access after the crates
+  are fetched.
+
+```sh
+git clone https://github.com/sungyongcho/second-brain.git
+cd second-brain
+cargo build --locked
+```
+
+## Before you open a pull request
+
+Run the same checks as CI:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
+cargo test --workspace --locked
+cargo test --workspace --locked --features embed   # synthetic 384-dimension vectors, offline
+cargo test --workspace --locked --no-default-features   # the container build, without `ui`
+```
+
+The `embed` tests use a deterministic in-process encoder and never download a model; the build
+itself fetches ONNX Runtime binaries through `ort-sys` (see [SECURITY.md](SECURITY.md#network-access)).
+
+If you change the MCP tool registry, regenerate the pinned reference:
+
+```sh
+cargo run -p second-brain -- mcp-docs --output docs/mcp-tools.md
+```
+
+If you change `examples/starter-vault/`, the binary embeds it at build time, and
+`cargo test` checks that the embedded copy matches the checkout byte for byte.
+
+Tests never touch a real Vault or user configuration: Git fixtures run under a temporary `HOME`
+with explicit author and committer identities. CI runs six jobs: lint, default tests, `embed`
+tests, the default tests on macOS, a secret scan of the history (gitleaks) and a release build
+with the latency gate and an outside-checkout smoke test
+([.github/workflows/ci.yml](.github/workflows/ci.yml)). A tag `r<N>` runs
+[.github/workflows/release.yml](.github/workflows/release.yml), which builds, smoke-tests and
+publishes the binaries of Release N.
+
+## Test data policy
+
+Tests and fixtures are **synthetic only**.
+
+- Never commit, copy or reference a real Vault, a real configuration, real account names, host
+  names, user names, home directory paths, e-mail addresses (other than reserved example domains
+  such as `example.com` and `example.invalid`), tokens or keys.
+- Tests must not read `~/.config/second-brain/` or any real Vault. Git fixtures run under a
+  temporary `HOME` with explicit `GIT_AUTHOR_*` and `GIT_COMMITTER_*` identities; use the helpers in
+  `crates/sb-testkit`.
+- Fixtures, docs and the starter Vault are written in English. The only exception is
+  `tests/fixtures/utf8_neutrality.md`, which exercises non-ASCII text on purpose.
+- Screenshots and recordings must come from the synthetic `examples/starter-vault/`, with image
+  metadata stripped.
+
+Reviewers check these rules on every pull request, and CI scans the history for secrets.
+
+## Pull requests
+
+- Keep each pull request to one logical change, with tests for new behavior.
+- Write commit messages in English, in the imperative mood ("Add ...", "Fix ...").
+- Do not add generated files other than `docs/mcp-tools.md`.
+- By contributing, you agree that your contribution is licensed under the [MIT License](LICENSE).
+
+## Repository layout
+
+| Path | Purpose |
+|---|---|
+| `crates/sb-core` | Single-writer core: documents, plan gate, Git turns, SQLite storage |
+| `crates/sb-search` | Hybrid search (BM25 lanes, structural graph PPR, optional vectors) |
+| `crates/sb-ui` | Optional native-only loopback viewer |
+| `crates/second-brain` | The `second-brain` binary |
+| `crates/sb-testkit` | Test support: temp-Vault Git materializer and fixture loaders |
+| `tests/golden/` | Pinned expectations for the document judge, the plan gate and the input digest, as plain JSON |
+| `tests/corpus/` | Synthetic English Vault with an independent `manifest.json` |
+| `tests/fixtures/` | Focused fixtures (UTF-8 neutrality) |
+| `examples/starter-vault/` | The English starter Vault, embedded in the binary for `init-vault` |
+| `docs/` | [Agent setup](docs/setup-agents.md), [session hooks](docs/hooks.md), [filesystem support](docs/filesystem-support.md) and the generated [MCP tool reference](docs/mcp-tools.md) |
+| `docs/images/` | Screenshots and the demo recording, captured from the starter Vault |
+| `.github/workflows/` | The six CI jobs and the release workflow |
+| `deploy/` | Optional systemd user units for a daily verified backup |
+| `Dockerfile` | Optional CLI and stdio MCP image (no viewer, no exposed port) |
+| `config.example.toml` | Every configuration key with its default |

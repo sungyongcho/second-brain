@@ -1,0 +1,243 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: lint
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+      - name: cargo clippy (all features)
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: cargo clippy (no default features, the container build)
+        run: cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
+
+  test-default:
+    name: test-default
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-default
+      - name: Isolate the application HOME
+        # Tests must never see a developer's Git identity, configuration or Vault. Keep the
+        # toolchain reachable through CARGO_HOME and RUSTUP_HOME, then point HOME elsewhere.
+        run: |
+          echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
+          echo "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/app-home"
+          echo "HOME=$RUNNER_TEMP/app-home" >> "$GITHUB_ENV"
+          echo "GIT_CONFIG_NOSYSTEM=1" >> "$GITHUB_ENV"
+      - name: Show tool versions
+        run: |
+          echo "HOME=$HOME"
+          git --version
+          cargo --version
+      - name: cargo test (default features)
+        # Covers the SQLite >= 3.51.3 floor, verbatim DDL and FTS integrity, PPR, crash recovery,
+        # black-box CLI/MCP/UI conformance, the 500-note session-start hook and the
+        # docs/mcp-tools.md pin. No test may be skipped. `--no-fail-fast`: one run names every
+        # failing test, not only the first test binary that fails.
+        run: |
+          cargo test --workspace --locked --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/test.log"
+          if grep -E 'test result: .* [1-9][0-9]* ignored' "$RUNNER_TEMP/test.log"; then
+            echo "::error::ignored tests are not allowed"
+            exit 1
+          fi
+          grep -E '^test result: ' "$RUNNER_TEMP/test.log" | awk '{p+=$4} END {print p " tests passed"}'
+      - name: cargo test --no-default-features (the container build, without the viewer)
+        run: |
+          cargo test --workspace --locked --no-default-features --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/test-nodefault.log"
+          if grep -E 'test result: .* [1-9][0-9]* ignored' "$RUNNER_TEMP/test-nodefault.log"; then
+            echo "::error::ignored tests are not allowed"
+            exit 1
+          fi
+
+  test-embed:
+    name: test-embed
+    runs-on: ubuntu-24.04
+    env:
+      # The embed tests use a synthetic 384-dimension encoder; never fetch a model.
+      HF_HUB_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-embed
+      - name: Cache ONNX Runtime binaries (fetched by ort-sys at build time)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ort.pyke.io
+          key: ort-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Isolate the application HOME
+        run: |
+          echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
+          echo "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" >> "$GITHUB_ENV"
+          echo "XDG_CACHE_HOME=${XDG_CACHE_HOME:-$HOME/.cache}" >> "$GITHUB_ENV"
+          echo "ORT_CACHE_DIR=$HOME/.cache/ort.pyke.io" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/app-home"
+          echo "HOME=$RUNNER_TEMP/app-home" >> "$GITHUB_ENV"
+          echo "GIT_CONFIG_NOSYSTEM=1" >> "$GITHUB_ENV"
+      - name: cargo test --features embed
+        run: |
+          cargo test --workspace --locked --features embed --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/test.log"
+          if grep -E 'test result: .* [1-9][0-9]* ignored' "$RUNNER_TEMP/test.log"; then
+            echo "::error::ignored tests are not allowed"
+            exit 1
+          fi
+
+  test-macos:
+    name: test-macos
+    # Apple Silicon. The same default-feature suite as on Linux: atomic exchange on APFS, a
+    # case-insensitive file system, BSD userland in the smoke walkthrough.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-macos
+      - name: Isolate the application HOME
+        run: |
+          echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
+          echo "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/app-home"
+          echo "HOME=$RUNNER_TEMP/app-home" >> "$GITHUB_ENV"
+          echo "GIT_CONFIG_NOSYSTEM=1" >> "$GITHUB_ENV"
+      - name: Show tool versions
+        run: |
+          sw_vers
+          git --version
+          cargo --version
+      - name: cargo test (default features)
+        run: |
+          cargo test --workspace --locked --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/test.log"
+          if grep -E 'test result: .* [1-9][0-9]* ignored' "$RUNNER_TEMP/test.log"; then
+            echo "::error::ignored tests are not allowed"
+            exit 1
+          fi
+
+  secret-scan:
+    name: secret-scan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: gitleaks
+        # Scans every commit of the history for credentials and keys.
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.24.2 \
+            detect --source /repo --redact --no-banner --verbose
+
+  build-and-smoke:
+    name: build-and-smoke
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Remap build paths for every build of this job
+        # One set of flags for the whole job: a later cargo step with other flags would rebuild
+        # the binary and replace the one that was checked.
+        run: |
+          CH="${CARGO_HOME:-$HOME/.cargo}"
+          RH="${RUSTUP_HOME:-$HOME/.rustup}"
+          echo "RUSTFLAGS=--remap-path-prefix=$PWD=. --remap-path-prefix=$CH=cargo --remap-path-prefix=$RH=rustup" >> "$GITHUB_ENV"
+          echo "CFLAGS=-ffile-prefix-map=$PWD=. -ffile-prefix-map=$CH=cargo" >> "$GITHUB_ENV"
+      - name: cargo build --release
+        run: |
+          cargo build --release --locked -p second-brain
+          ls -l target/release/second-brain
+      - name: Session-start latency gate (release build)
+        # The bounds hold for the optimized binary: warm p95 under 30 ms and cold p95 under 50 ms
+        # on a synthetic 500-note Vault. A runner's disk is shared and its speed varies, so the
+        # binary stays cached and the cold run measures cold databases and configuration. The
+        # test waits for the writes of the build to reach the disk first, and measures a round of
+        # cold runs that misses the bound again, up to three rounds.
+        env:
+          SB_HOOK_KEEP_BINARY_CACHED: "1"
+        run: cargo test --release --locked -p second-brain --test hook_latency -- --nocapture
+      - name: The release binary embeds no build path
+        # After the last build of the job, so the binary checked is the one walked through below.
+        run: |
+          count=$(strings -n 4 target/release/second-brain | grep -c '/home/' || true)
+          echo "/home/ strings in the release binary: $count"
+          test "$count" -eq 0
+      - name: Walkthrough outside the checkout
+        run: |
+          install -D -m 0755 target/release/second-brain "$RUNNER_TEMP/bin/second-brain"
+          cp tests/smoke/walkthrough.sh "$RUNNER_TEMP/walkthrough.sh"
+          cd "$RUNNER_TEMP"
+          env -i PATH="$RUNNER_TEMP/bin:/usr/bin:/bin" TMPDIR="$RUNNER_TEMP" \
+            sh "$RUNNER_TEMP/walkthrough.sh" "$RUNNER_TEMP/bin/second-brain"
+      - name: Docker image (CLI and stdio MCP) smoke
+        run: |
+          docker build -t second-brain:ci .
+          docker run --rm --entrypoint sh -i second-brain:ci -s second-brain < tests/smoke/walkthrough.sh
+          docker volume create sb-ci
+          docker run --rm -v sb-ci:/data second-brain:ci init-vault /data/vault
+          docker run --rm -v sb-ci:/data second-brain:ci index
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+            | docker run --rm -i -v sb-ci:/data second-brain:ci mcp > mcp.out
+          tools=$(jq -r 'select(.id == 2) | .result.tools[].name' mcp.out | sort | tr '\n' ' ')
+          echo "MCP tools served by the container: $tools"
+          test "$tools" = "context health history propose pull_note rules search_vault withdraw write "
+          # The image is built without the viewer: `ui` must not exist.
+          if docker run --rm -v sb-ci:/data second-brain:ci ui; then
+            echo "::error::the container must not offer the viewer"
+            exit 1
+          fi
+          docker run --rm second-brain:ci version | grep -qx 'ui bind none (built without the viewer)'
+          if docker image inspect second-brain:ci --format '{{json .Config.ExposedPorts}}' | grep -q tcp; then
+            echo "::error::the image must not expose a port"
+            exit 1
+          fi

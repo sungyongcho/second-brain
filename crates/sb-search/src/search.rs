@@ -1,0 +1,423 @@
+//! Stage 1, `search_vault`: the 3-axis hybrid pipeline over one read snapshot, returning
+//! compact previews (never full bodies).
+//!
+//! 1. Normalize the query; a query with no token returns no result.
+//! 2. Compute the eligible set once ([`crate::eligible`]).
+//! 3. Run the lexical lanes (Axis 1) and fuse them into the lexical ranking that seeds PPR.
+//! 4. Rank the structural graph from the top lexical documents (Axis 2) and route the
+//!    expanded candidates.
+//! 5. Score the eligible chunks' vectors when a query vector is supplied (Axis 3).
+//! 6. Fuse every active lane, apply the change-history rule, cut to `limit` and build previews.
+
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+use crate::eligible::{self, Eligible, Filters, IdSet, SYSTEM};
+use crate::fuse::{self, Fused, Lane};
+use crate::graph::{self, Graph, GraphCache, RouteStep};
+use crate::lexical::{self, LaneHit};
+use crate::query::{self, Query};
+
+/// The default number of results.
+pub const DEFAULT_LIMIT: usize = 5;
+/// The most results one search returns.
+pub const MAX_LIMIT: usize = 12;
+/// The most outbound links a preview names.
+pub const OUTBOUND_LINKS: usize = 3;
+
+/// The values the `area` filter takes: every layout area, and `root` for the Vault's top level.
+pub fn area_names() -> Vec<&'static str> {
+    sb_core::documents::Area::ALL
+        .iter()
+        .map(|a| a.as_str())
+        .chain(["root"])
+        .collect()
+}
+
+/// The values the `role` filter takes: every document role.
+pub fn role_names() -> Vec<&'static str> {
+    sb_core::documents::Role::ALL
+        .iter()
+        .map(|r| r.as_str())
+        .collect()
+}
+
+/// Why a search or a pull failed.
+#[derive(Debug, thiserror::Error)]
+pub enum SearchError {
+    #[error(transparent)]
+    Query(#[from] sb_core::view::QueryError),
+    #[error("{0}")]
+    InvalidRequest(String),
+    #[error("{0}")]
+    Unreadable(String),
+}
+
+impl From<rusqlite::Error> for SearchError {
+    fn from(e: rusqlite::Error) -> SearchError {
+        SearchError::Query(e.into())
+    }
+}
+
+impl From<sb_core::storage::StorageError> for SearchError {
+    fn from(e: sb_core::storage::StorageError) -> SearchError {
+        SearchError::Query(e.into())
+    }
+}
+
+impl SearchError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            SearchError::Query(e) => e.code(),
+            SearchError::InvalidRequest(_) => "invalid_request",
+            SearchError::Unreadable(_) => "unreadable",
+        }
+    }
+}
+
+/// A search request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchRequest {
+    pub query: String,
+    pub filters: Filters,
+    pub limit: usize,
+}
+
+impl SearchRequest {
+    pub fn new(query: &str) -> SearchRequest {
+        SearchRequest {
+            query: query.to_owned(),
+            filters: Filters::default(),
+            limit: DEFAULT_LIMIT,
+        }
+    }
+}
+
+/// A span of a note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Section {
+    pub breadcrumb: String,
+    pub start_line: i64,
+    pub end_line: i64,
+}
+
+/// One preview.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Hit {
+    pub path: String,
+    pub revision: String,
+    pub title: String,
+    pub role: String,
+    pub area: String,
+    pub scope: String,
+    pub standing: String,
+    pub verified_at: Option<String>,
+    pub summary: String,
+    pub best_section: Option<Section>,
+    pub score: f64,
+    pub route: Vec<RouteStep>,
+    pub outbound_links: Vec<String>,
+    /// The 1-based rank of the document in each lane that holds it (not serialized).
+    #[serde(skip)]
+    pub lanes: BTreeMap<Lane, usize>,
+}
+
+/// Measurements of one search (not serialized).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Stats {
+    pub eligible: usize,
+    pub graph_cached: bool,
+    pub graph_load: Duration,
+    pub graph_rank: Duration,
+    pub vector_rows: usize,
+    /// The lexical documents that seeded PPR, best first.
+    pub seeds: Vec<String>,
+}
+
+/// The answer of a search.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SearchResponse {
+    pub results: Vec<Hit>,
+    /// Matching documents left out by default, by area (`System`).
+    pub unsearched: BTreeMap<String, usize>,
+    pub vectors_used: bool,
+    pub index_stale: bool,
+    #[serde(skip)]
+    pub stats: Stats,
+}
+
+/// What a ranking may use beyond `search.sqlite`.
+#[derive(Default)]
+pub struct RankContext<'a> {
+    /// The graph cache; without one the graph is loaded for this query alone.
+    pub graph: Option<&'a GraphCache>,
+    /// The query vector and store of Axis 3.
+    #[cfg(feature = "embed")]
+    pub vectors: Option<crate::vectors::VectorQuery<'a>>,
+}
+
+impl<'a> RankContext<'a> {
+    /// A context with a graph cache and no vector lane.
+    pub fn with_graph(graph: &'a GraphCache) -> RankContext<'a> {
+        RankContext {
+            graph: Some(graph),
+            #[cfg(feature = "embed")]
+            vectors: None,
+        }
+    }
+}
+
+fn validate(req: &SearchRequest) -> Result<(), SearchError> {
+    if !(1..=MAX_LIMIT).contains(&req.limit) {
+        return Err(SearchError::InvalidRequest(format!(
+            "limit must be between 1 and {MAX_LIMIT}, not {}",
+            req.limit
+        )));
+    }
+    // A filter value no document can carry is an input error, never an empty answer.
+    for (name, value, allowed) in [
+        ("area", &req.filters.area, area_names()),
+        ("role", &req.filters.role, role_names()),
+    ] {
+        if let Some(value) = value.as_deref()
+            && !allowed.contains(&value.trim())
+        {
+            return Err(SearchError::InvalidRequest(format!(
+                "{name} must be one of {}, not {value:?}",
+                allowed.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn docs(hits: &[LaneHit]) -> Vec<(i64, String)> {
+    hits.iter().map(|h| (h.note_id, h.path.clone())).collect()
+}
+
+/// Ranks a request over the index behind `conn`, inside one read transaction.
+pub fn rank(
+    conn: &Connection,
+    req: &SearchRequest,
+    ctx: &RankContext<'_>,
+) -> Result<SearchResponse, SearchError> {
+    validate(req)?;
+    let q = query::normalize(&req.query);
+    let tx = conn.unchecked_transaction()?;
+    let eligible = eligible::eligible(&tx, &req.filters)?;
+    let mut stats = Stats {
+        eligible: eligible.notes.ids.len(),
+        ..Stats::default()
+    };
+    let unsearched = unsearched(&tx, &q, &eligible)?;
+    if q.is_empty() {
+        return Ok(SearchResponse {
+            results: Vec::new(),
+            unsearched,
+            vectors_used: false,
+            index_stale: false,
+            stats,
+        });
+    }
+    let lanes = lexical::lanes(&tx, &q, &eligible.notes, req.limit)?;
+    let mut chunk_of: HashMap<(Lane, i64), i64> = HashMap::new();
+    let mut lists: Vec<(Lane, Vec<(i64, String)>)> = Vec::new();
+    for (lane, hits) in [
+        (Lane::Notes, &lanes.notes),
+        (Lane::Chunks, &lanes.chunks),
+        (Lane::Prefix, &lanes.prefix),
+        (Lane::Exact, &lanes.exact),
+    ] {
+        for h in hits {
+            if let Some(c) = h.chunk_id {
+                chunk_of.insert((lane, h.note_id), c);
+            }
+        }
+        lists.push((lane, docs(hits)));
+    }
+    let lexical = fuse::fuse(&lists);
+    // Axis 2.
+    let mut routes: HashMap<i64, Vec<RouteStep>> = HashMap::new();
+    if !lexical.is_empty() {
+        let started = Instant::now();
+        let (graph, cached) = match ctx.graph {
+            Some(cache) => cache.get(&tx)?,
+            None => (std::sync::Arc::new(Graph::load(&tx)?), false),
+        };
+        stats.graph_load = started.elapsed();
+        stats.graph_cached = cached;
+        let started = Instant::now();
+        let mask = graph.mask(&eligible.notes);
+        let seeds: Vec<usize> = lexical
+            .iter()
+            .filter_map(|f| graph.note_of(f.note_id))
+            .take(graph::SEEDS)
+            .collect();
+        stats.seeds = seeds.iter().map(|&s| graph.notes[s].path.clone()).collect();
+        let ranked = graph.rank(&graph::seed_weights(&seeds), &mask);
+        for (note, steps) in graph.routes(&seeds, &mask) {
+            routes.insert(graph.notes[note].id, steps);
+        }
+        stats.graph_rank = started.elapsed();
+        // PPR mass also flows through passage nodes and long chains; a note the lexical lanes
+        // did not find enters only with a route of at most `MAX_HOPS` document hops, so every
+        // graph-only hit can show why it was reached.
+        let found: std::collections::HashSet<i64> = lexical.iter().map(|f| f.note_id).collect();
+        lists.push((
+            Lane::Ppr,
+            ranked
+                .iter()
+                .filter(|(n, _)| {
+                    let id = graph.notes[*n].id;
+                    found.contains(&id) || routes.contains_key(&id)
+                })
+                .take(lexical::DEPTH)
+                .map(|(n, _)| (graph.notes[*n].id, graph.notes[*n].path.clone()))
+                .collect(),
+        ));
+    }
+    // Axis 3.
+    #[cfg(feature = "embed")]
+    let vectors_used = match &ctx.vectors {
+        Some(vq) => match crate::vectors::vector_lane(&tx, vq, &eligible.notes) {
+            Ok(found) => {
+                stats.vector_rows = found.rows_loaded;
+                for h in &found.hits {
+                    if let Some(c) = h.chunk_id {
+                        chunk_of.insert((Lane::Vec, h.note_id), c);
+                    }
+                }
+                if !found.hits.is_empty() {
+                    lists.push((Lane::Vec, docs(&found.hits)));
+                }
+                found.rows_loaded > 0
+            }
+            Err(_) => false,
+        },
+        None => false,
+    };
+    #[cfg(not(feature = "embed"))]
+    let vectors_used = false;
+    let fused = fuse::diversify(fuse::fuse(&lists), req.limit);
+    let mut results = Vec::with_capacity(fused.len());
+    for f in &fused {
+        results.push(preview(&tx, f, &chunk_of, &routes, &eligible.notes)?);
+    }
+    Ok(SearchResponse {
+        results,
+        unsearched,
+        vectors_used,
+        index_stale: false,
+        stats,
+    })
+}
+
+fn unsearched(
+    conn: &Connection,
+    q: &Query,
+    eligible: &Eligible,
+) -> Result<BTreeMap<String, usize>, SearchError> {
+    let mut out = BTreeMap::new();
+    if eligible.system_excluded {
+        out.insert(
+            SYSTEM.to_owned(),
+            lexical::match_count(conn, q, &eligible.system)?,
+        );
+    }
+    Ok(out)
+}
+
+fn section_of(conn: &Connection, chunk: i64) -> rusqlite::Result<Option<Section>> {
+    conn.query_row(
+        "SELECT breadcrumb, start_line, end_line FROM chunks WHERE id = ?1",
+        [chunk],
+        |r| {
+            Ok(Section {
+                breadcrumb: r.get(0)?,
+                start_line: r.get(1)?,
+                end_line: r.get(2)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// The lead chunk of a note: `ord = 1`, else its first chunk.
+fn lead_section(conn: &Connection, note: i64) -> rusqlite::Result<Option<Section>> {
+    conn.query_row(
+        "SELECT breadcrumb, start_line, end_line FROM chunks WHERE note_id = ?1 \
+         ORDER BY ord = 1 DESC, ord LIMIT 1",
+        [note],
+        |r| {
+            Ok(Section {
+                breadcrumb: r.get(0)?,
+                start_line: r.get(1)?,
+                end_line: r.get(2)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// Up to [`OUTBOUND_LINKS`] distinct eligible documents a note links to, in link order.
+pub fn outbound_links(
+    conn: &Connection,
+    path: &str,
+    eligible: &IdSet,
+) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT e.resolved_path FROM edges e JOIN notes t ON t.path = e.resolved_path \
+         WHERE e.source = ?1 AND e.resolved_path != e.source \
+           AND t.id IN (SELECT value FROM json_each(?2)) \
+         GROUP BY e.resolved_path ORDER BY min(e.ordinal) LIMIT ?3",
+    )?;
+    stmt.query_map(params![path, eligible.json, OUTBOUND_LINKS as i64], |r| {
+        r.get(0)
+    })?
+    .collect()
+}
+
+fn preview(
+    conn: &Connection,
+    f: &Fused,
+    chunk_of: &HashMap<(Lane, i64), i64>,
+    routes: &HashMap<i64, Vec<RouteStep>>,
+    eligible: &IdSet,
+) -> Result<Hit, SearchError> {
+    let mut hit = conn.query_row(
+        "SELECT path, revision, title, role, area, scope, standing, verified_at, summary \
+         FROM notes WHERE id = ?1",
+        [f.note_id],
+        |r| {
+            Ok(Hit {
+                path: r.get(0)?,
+                revision: r.get(1)?,
+                title: r.get(2)?,
+                role: r.get(3)?,
+                area: r.get(4)?,
+                scope: r.get(5)?,
+                standing: r.get(6)?,
+                verified_at: r.get(7)?,
+                summary: r.get(8)?,
+                best_section: None,
+                score: (f.score * 1e6).round() / 1e6,
+                route: Vec::new(),
+                outbound_links: Vec::new(),
+                lanes: f.ranks.clone(),
+            })
+        },
+    )?;
+    let chunk = [Lane::Chunks, Lane::Prefix, Lane::Exact, Lane::Vec]
+        .iter()
+        .find_map(|lane| chunk_of.get(&(*lane, f.note_id)).copied());
+    hit.best_section = match chunk {
+        Some(c) => section_of(conn, c)?,
+        None => lead_section(conn, f.note_id)?,
+    };
+    hit.route = routes.get(&f.note_id).cloned().unwrap_or_default();
+    hit.outbound_links = outbound_links(conn, &hit.path, eligible)?;
+    Ok(hit)
+}

@@ -1,0 +1,191 @@
+//! The role card: a deterministic Markdown summary of what one role holds, written for the
+//! session about to author a document of that role.
+
+use super::roles::{FIELD_NAMES, Field, LEAD_MAX_CHARS, PERSON_STATUS, model};
+use super::types::{ApprovalKind, Role};
+
+/// Where documents of a role live.
+pub fn where_of(role: Role) -> &'static str {
+    match role {
+        Role::Hub => "`Projects/<project>/<project>.md` or `System/System.md`",
+        Role::Rules => {
+            "`PRINCIPAL.md`, `System/rules/<shared|plans|Area>.md` or `<owner>/RULES.md`"
+        }
+        Role::Todo => "`<owner>/TODO.md`",
+        Role::Plan => "`<owner>/plans/<plan>/<plan>.md`",
+        Role::Slice => "`<owner>/plans/<plan>/slices/<slice>.md`",
+        Role::Log => "`<owner>/logs/YYYY-MM-DD-<slug>.md`",
+        Role::Account => "`Accounts/<category>/<service>/<identifier>/account.md`",
+        Role::Note => "any other Markdown document under an area",
+    }
+}
+
+fn meaning(role: Role, field: &Field) -> &'static str {
+    match (field.name, role) {
+        ("status", _) => "the owner's lifecycle status",
+        ("repositories", _) => "the Git roots whose work this owner records; each root has one hub",
+        ("order", _) => "every unfinished plan of the owner, in dependency order",
+        ("depends_on", Role::Plan) => "the plans that must finish before this one",
+        ("depends_on", _) => "the slices that must finish before this one",
+        ("state", _) => "the slice's lifecycle state",
+        ("login_method", _) => "how the account signs in",
+        ("auth_account", _) => "the account this one signs in through",
+        ("distinct_from", _) => "the accounts this one must not be confused with",
+        ("verified", _) => "when the content was last checked against its sources",
+        _ => "a machine-read field",
+    }
+}
+
+fn approval_meaning(kind: ApprovalKind) -> &'static str {
+    match kind {
+        ApprovalKind::Deletion => "deleting or retiring the document",
+        ApprovalKind::RuleChange => "any change to a rule document",
+        ApprovalKind::LogChange => "changing or deleting a committed log",
+        _ => "a change the principal approves",
+    }
+}
+
+/// The approval kinds a local write of a role is gated on.
+pub fn approvals(role: Role) -> Vec<ApprovalKind> {
+    let mut kinds = Vec::new();
+    match role {
+        Role::Rules => kinds.push(ApprovalKind::RuleChange),
+        Role::Log => kinds.push(ApprovalKind::LogChange),
+        _ => {}
+    }
+    kinds.push(ApprovalKind::Deletion);
+    kinds
+}
+
+fn article(word: &str) -> String {
+    let an = word.starts_with(['a', 'e', 'i', 'o', 'u']);
+    format!("{} {word}", if an { "an" } else { "a" })
+}
+
+/// The card of a role, with the soft and hard document size bounds.
+pub fn card(role: Role, soft_doc_chars: usize, max_doc_chars: usize) -> String {
+    let m = model(role);
+    let mut lines = vec![
+        format!("# Role: {}", role.as_str()),
+        String::new(),
+        format!("Where: {}.", where_of(role)),
+        String::new(),
+        "## Fields".to_owned(),
+        String::new(),
+    ];
+    for f in m.fields {
+        let mut line = format!("- `{}`: {}. {}.", f.name, f.shape.text(), {
+            let text = meaning(role, f);
+            let mut chars = text.chars();
+            match chars.next() {
+                Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        });
+        if let Some(target) = f.target {
+            line.push_str(&format!(" Each target is {}", article(target.as_str())));
+            line.push_str(if f.same_owner {
+                " of the same owner."
+            } else {
+                "."
+            });
+        }
+        if f.required {
+            line.push_str(" Required.");
+        }
+        lines.push(line);
+    }
+    if m.fields.is_empty() {
+        lines.push("- none".to_owned());
+    }
+    let others: Vec<String> = FIELD_NAMES
+        .iter()
+        .filter(|n| m.field(n).is_none() && !(**n == "status" && PERSON_STATUS.contains(&role)))
+        .map(|n| format!("`{n}`"))
+        .collect();
+    lines.push(String::new());
+    lines.push(format!("Not on this role: {}.", others.join(", ")));
+    if PERSON_STATUS.contains(&role) {
+        lines.push("`status` here is the person's own, read by no judge.".to_owned());
+    }
+    lines.push(
+        "Every other frontmatter key is the person's own: never required, judged or rewritten."
+            .to_owned(),
+    );
+    lines.push(String::new());
+    lines.push("## Body".to_owned());
+    lines.push(String::new());
+    lines.push(format!(
+        "- An H1 title, then a lead: one paragraph right under the title, at most \
+         {LEAD_MAX_CHARS} characters."
+    ));
+    for s in m.sections {
+        lines.push(format!("- `## {s}`."));
+    }
+    for s in m.sections_after_planning {
+        lines.push(format!(
+            "- `## {s}` once the state is not `planned`: one paragraph added for each change of \
+             state, earlier ones kept."
+        ));
+    }
+    for s in m.optional_sections {
+        lines.push(format!("- `## {s}`, optional."));
+    }
+    lines.push(format!(
+        "- At most {} characters, frontmatter included; past {} characters `health` advises \
+         splitting by responsibility.",
+        thousands(max_doc_chars),
+        thousands(soft_doc_chars)
+    ));
+    lines.push(String::new());
+    lines.push("## Needs approval".to_owned());
+    lines.push(String::new());
+    for kind in approvals(role) {
+        lines.push(format!("- {}: {}.", kind.as_str(), approval_meaning(kind)));
+    }
+    lines.join("\n") + "\n"
+}
+
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cards_are_deterministic_and_complete() {
+        for role in Role::ALL {
+            let a = card(role, 8000, 16000);
+            assert_eq!(a, card(role, 8000, 16000));
+            assert!(a.starts_with(&format!("# Role: {}\n", role.as_str())));
+            assert!(a.contains("- deletion: deleting or retiring the document."));
+            assert!(a.contains("At most 16,000 characters"));
+            assert!(a.contains("past 8,000 characters"));
+        }
+        let slice = card(Role::Slice, 8000, 16000);
+        assert!(slice.contains("- `state`: one of `planned`"));
+        assert!(slice.contains("Required."));
+        assert!(slice.contains("- `## Done When`."));
+        assert!(slice.contains("- `## State Changes` once the state is not `planned`"));
+        assert!(slice.contains("Each target is a slice of the same owner."));
+        let rules = card(Role::Rules, 8000, 16000);
+        assert!(rules.contains("- none"));
+        assert!(rules.contains("- rule_change: any change to a rule document."));
+        let note = card(Role::Note, 8000, 16000);
+        assert!(note.contains("`status` here is the person's own"));
+        assert!(card(Role::Account, 8000, 16000).contains("Each target is an account."));
+        assert!(card(Role::Log, 8000, 16000).contains("- log_change:"));
+        assert_eq!(thousands(1_000_000), "1,000,000");
+        assert_eq!(thousands(999), "999");
+    }
+}

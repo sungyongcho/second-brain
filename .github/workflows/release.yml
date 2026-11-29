@@ -1,0 +1,117 @@
+name: Release
+
+# A tag `r<N>` publishes "Release N": binaries for Linux x86_64 and macOS on Apple Silicon, their
+# checksums and the notes in docs/releases/r<N>.md. A manual run builds and smoke-tests the same
+# binaries without publishing anything.
+on:
+  push:
+    tags: ["r[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: build ${{ matrix.asset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # A static binary: it runs on any x86_64 Linux, whatever its C library.
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            asset: second-brain-linux-x86_64
+          - os: macos-15
+            target: aarch64-apple-darwin
+            asset: second-brain-macos-arm64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install the musl C toolchain
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+      - name: The tag is the release number in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          release="${GITHUB_REF_NAME#r}"
+          major=$(sed -n 's/^version = "\([0-9][0-9]*\)\..*/\1/p' Cargo.toml | head -n 1)
+          echo "tag r$release, Cargo.toml release $major"
+          test "$release" = "$major"
+      - name: Build with remapped paths
+        run: |
+          CH="${CARGO_HOME:-$HOME/.cargo}"
+          RH="${RUSTUP_HOME:-$HOME/.rustup}"
+          export RUSTFLAGS="--remap-path-prefix=$PWD=. --remap-path-prefix=$CH=cargo --remap-path-prefix=$RH=rustup"
+          export CFLAGS="-ffile-prefix-map=$PWD=. -ffile-prefix-map=$CH=cargo"
+          cargo build --release --locked -p second-brain --target ${{ matrix.target }}
+          ls -l "target/${{ matrix.target }}/release/second-brain"
+      - name: The binary names a release and embeds no build path
+        run: |
+          bin="target/${{ matrix.target }}/release/second-brain"
+          "$bin" --version | grep -E '^second-brain release [0-9]+$'
+          count=$(strings -n 4 "$bin" | grep -c -E '/home/|/Users/' || true)
+          echo "build paths in the binary: $count"
+          test "$count" -eq 0
+      - name: Walkthrough with the built binary
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp "target/${{ matrix.target }}/release/second-brain" "$RUNNER_TEMP/bin/second-brain"
+          cp tests/smoke/walkthrough.sh "$RUNNER_TEMP/walkthrough.sh"
+          cd "$RUNNER_TEMP"
+          env -i PATH="$RUNNER_TEMP/bin:/usr/bin:/bin" TMPDIR="$RUNNER_TEMP" \
+            sh "$RUNNER_TEMP/walkthrough.sh" "$RUNNER_TEMP/bin/second-brain"
+      - name: Package
+        run: |
+          mkdir -p dist/pkg
+          cp "target/${{ matrix.target }}/release/second-brain" LICENSE THIRD_PARTY_NOTICES.md dist/pkg/
+          tar -czf "dist/${{ matrix.asset }}.tar.gz" -C dist/pkg second-brain LICENSE THIRD_PARTY_NOTICES.md
+          tar -tzf "dist/${{ matrix.asset }}.tar.gz"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: publish
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "Release ${GITHUB_REF_NAME#r}" \
+            --notes-file "docs/releases/${GITHUB_REF_NAME}.md" \
+            dist/*.tar.gz dist/SHA256SUMS

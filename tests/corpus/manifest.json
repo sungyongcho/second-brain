@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "description": "Independent manifest of the canonical synthetic English corpus. Written by hand; tests compare it with the tree and with the path-only role classifier.",
+  "areas": ["Projects", "Accounts", "Deployments", "Devices", "Life", "Notes", "System"],
+  "documents": [
+    {"path": "PRINCIPAL.md", "role": "rules", "area": null},
+    {"path": "System/System.md", "role": "hub", "area": "System"},
+    {"path": "System/RULES.md", "role": "rules", "area": "System"},
+    {"path": "System/TODO.md", "role": "todo", "area": "System"},
+    {"path": "System/rules/shared.md", "role": "rules", "area": "System"},
+    {"path": "Projects/acme-api/acme-api.md", "role": "hub", "area": "Projects"},
+    {"path": "Projects/acme-api/RULES.md", "role": "rules", "area": "Projects"},
+    {"path": "Projects/acme-api/TODO.md", "role": "todo", "area": "Projects"},
+    {"path": "Projects/acme-api/plans/search-index/search-index.md", "role": "plan", "area": "Projects"},
+    {"path": "Projects/acme-api/plans/search-index/slices/tokenizer.md", "role": "slice", "area": "Projects"},
+    {"path": "Projects/acme-api/plans/search-index/slices/ranking.md", "role": "slice", "area": "Projects"},
+    {"path": "Projects/acme-api/logs/2026-01-15-tokenizer-outage.md", "role": "log", "area": "Projects"},
+    {"path": "Projects/acme-api/embedding-pipeline.md", "role": "note", "area": "Projects"},
+    {"path": "Deployments/acme-api-production.md", "role": "note", "area": "Deployments"},
+    {"path": "Devices/workstation/workstation.md", "role": "note", "area": "Devices"},
+    {"path": "Devices/workstation/workstation-change-history.md", "role": "note", "area": "Devices"},
+    {"path": "Accounts/developer/github/example-dev/account.md", "role": "account", "area": "Accounts"},
+    {"path": "Accounts/developer/gitlab/example-dev/account.md", "role": "account", "area": "Accounts"},
+    {"path": "Life/reading-list.md", "role": "note", "area": "Life"},
+    {"path": "Life/organ-donor-card.md", "role": "note", "area": "Life"},
+    {"path": "Notes/embedding-models.md", "role": "note", "area": "Notes"},
+    {"path": "Notes/configuration-files.md", "role": "note", "area": "Notes"},
+    {"path": "Notes/organization-chart.md", "role": "note", "area": "Notes"},
+    {"path": "Notes/foo-bar-identifier.md", "role": "note", "area": "Notes"},
+    {"path": "Notes/foo-and-bar.md", "role": "note", "area": "Notes"},
+    {"path": "Notes/repeated-headings.md", "role": "note", "area": "Notes"},
+    {"path": "Notes/search-glossary.md", "role": "note", "area": "Notes"}
+  ],
+  "counts": {
+    "documents": 27,
+    "by_role": {"hub": 2, "rules": 4, "todo": 2, "plan": 1, "slice": 2, "log": 1, "account": 2, "note": 13},
+    "by_area": {"root": 1, "Projects": 8, "Accounts": 2, "Deployments": 1, "Devices": 2, "Life": 2, "Notes": 7, "System": 4}
+  },
+  "features": {
+    "device_root": "Devices/workstation/workstation.md",
+    "device_change_history": "Devices/workstation/workstation-change-history.md",
+    "latin_sign_in_link": {
+      "account": "Accounts/developer/gitlab/example-dev/account.md",
+      "provider": "GitHub",
+      "auth_account": "Accounts/developer/github/example-dev/account.md"
+    },
+    "multi_hop_graph": {
+      "hub": "Projects/acme-api/acme-api.md",
+      "inbound": ["Deployments/acme-api-production.md", "Projects/acme-api/logs/2026-01-15-tokenizer-outage.md"]
+    },
+    "repeated_heading_note": {"path": "Notes/repeated-headings.md", "heading": "Setup", "occurrences": 2},
+    "conflation_pairs": [
+      {"query": "embed", "expects": "embedding", "paths": ["Notes/embedding-models.md", "Projects/acme-api/embedding-pipeline.md"]},
+      {"query": "config", "expects": "configuration", "paths": ["Notes/configuration-files.md"]},
+      {"query": "organ", "distinct_from": "organization", "exact_path": "Life/organ-donor-card.md", "stem_collision_path": "Notes/organization-chart.md"},
+      {"query": "foo-bar", "distinct_from": "foo bar", "exact_path": "Notes/foo-bar-identifier.md", "phrase_path": "Notes/foo-and-bar.md"}
+    ]
+  }
+}

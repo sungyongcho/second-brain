@@ -1,0 +1,174 @@
+# CLI
+
+Every command prints one JSON document (`--json` for a single line), except `status`,
+`proposals list`, `proposals show`, `project list` and `doctor`, which print a human summary
+unless `--json` is given. Success exits 0; a structured refusal prints on stdout and exits 1; an
+error prints `{"status": "error", ...}` on stderr and exits 1.
+
+## Commands
+
+```sh
+second-brain init-vault <dest> [--write-config <path>]    # needs no configuration
+second-brain project list
+second-brain project add <slug> [--title "..."] [--status active|planned] [--repo <abs-path> ...]
+second-brain project archive <slug> [--status completed|cancelled]
+second-brain project delete <slug> [--purge]
+second-brain hook session-start [--format json|text|antigravity]
+second-brain doctor [--t3] [--t3-root <dir>]
+second-brain check-config
+second-brain backup [--dest <dir>] [--verify-restore] [--retain N]
+second-brain --vault ~/vault --state ~/.local/state/second-brain index [--rebuild]
+second-brain --vault ~/vault health [owner]
+second-brain --vault ~/vault context [owner] [--index-only]
+second-brain --vault ~/vault rules Notes/topic.md
+second-brain --vault ~/vault history Notes/topic.md --limit 20
+echo '{"request_id": "...", "reason": "...", "changes": [...]}' | second-brain --vault ~/vault write -
+second-brain --vault ~/vault recover
+second-brain --vault ~/vault search slow search queries [--scope Projects/acme] \
+    [--area ...] [--role ...] [--tag ...] [--limit 5] [--include-finished]
+second-brain --vault ~/vault pull Notes/topic.md [--revision <sha256>] [--section "A > B" | --lines 10:20]
+echo '{"request_id": "...", "reason": "...", "changes": [...]}' | second-brain --vault ~/vault propose -
+second-brain --vault ~/vault proposals [list [--all] | show <id> [--no-color]]
+second-brain --vault ~/vault approve <id>                 # interactive terminal only
+second-brain --vault ~/vault reject <id> --reason "..."   # interactive terminal only
+second-brain --vault ~/vault withdraw <id> "reason"
+second-brain --vault ~/vault ui [--port 0] [--open]       # interactive terminal only
+second-brain --vault ~/vault status
+second-brain --vault ~/vault mcp [--profile full|read-only]
+second-brain mcp-docs [--output docs/mcp-tools.md]
+second-brain --vault ~/vault embed-pending [--batch-size 32] [--max-threads N] [--offline]  # embed builds
+```
+
+## Request ids and replay
+
+A `request_id` matches `^[A-Za-z0-9._:-]{1,128}$` and is neither `.` nor `..` (a viewer URL
+segment). Vault paths are NFC and case-exact, and no segment may start with `.` or hold a
+wikilink delimiter (`[ ] | # ^`, which no link can spell): a write or move onto such a name
+refuses `judged` (`path_syntax`), and `health` reports files that already break the rule. A Vault
+also holds no two names, files or folders, that differ only by case, so it behaves the same on a
+file system that ignores case: a write or move onto such a name refuses `judged`
+(`path_case_collision`), a rename that changes only the case goes through another name in two
+writes, and a read finds a document only under its exact spelling.
+[filesystem-support.md](filesystem-support.md#names-that-differ-only-by-case) says what happens
+when a person renames by case outside Core, and what heals it. `write`
+and `propose` share one request-id namespace, and `propose` takes the writer lock like a write,
+so it too can refuse `busy`. Resending a `request_id` with the same change set replays its
+receipt (`"replayed": true`) while its commit is in the Vault history; a different change set, or
+an id a proposal holds in any state, refuses `request_conflict`. A Core commit is its `Request-Id`
+and `Input-Digest` trailers, not only its SHA: after a person's rebase or amend, recovery binds
+the request to the rewritten commit and writes continue; after a reset discards the commit,
+recovery drops the ledger row, and a resend applies the change set again as a new write.
+`recover` exits 1 with `"status": "incomplete"` while `unfinished` names work it could not finish
+(writes refuse `busy` until it does); an explicit `recover` also drops ledger rows a deleted
+branch left behind, and a resend of such a request applies again as a new write.
+
+## Index
+
+`index` reports `clean: true` when no document is rejected and no persisted finding blocks. The
+index records every file that is not a note (attachments and other link targets) and every path
+outside the layout, so `index` and every live read notice one that is added or removed in the
+work tree: links to it re-resolve, and `health` reports an `outside_layout` Markdown file or a
+`path_syntax` name (such as one that is not NFC) under its own code. `status`, `health` and
+`context` count open followups by one rule: a refusal whose session or process is gone, or that
+outlived `followup_ttl_days`, is not open work. Where a process cannot be inspected (macOS has no
+`/proc`), a refusal without a session id ends only by its age.
+
+## History
+
+`history` lists a document's commits newest first: merge commits whose result changed it (as
+`git log <path>` shows them), its earlier life across Core moves and retirements, and never an
+older file that once stood at a move's target. A `Moved` or `Retired` trailer writes a name that
+holds ` -> ` (or starts with `"`) as a JSON string, so every name reads back exactly.
+
+## Projects
+
+`project add` scaffolds `Projects/<slug>/{<slug>.md, RULES.md, TODO.md}` in one Core write (the
+new `RULES.md` holds exactly the embedded starter template, the one rule file that commits
+without approval) and refuses a repository another hub already lists. `project archive` sets the
+hub status; `project delete` cancels the project and lists the links that still point into it,
+and `--purge` refuses finished slices and inbound links (compared case-exactly), and files that
+are not Markdown documents (`non_document_files`: Core deletes documents only, so remove
+attachments with Git first), then submits a `deletion` proposal for every file of the project.
+`project archive` and `project delete` edit `status` in any hub Core admits (LF or CRLF, with or
+without frontmatter). `hook session-start` is described in [hooks.md](hooks.md).
+
+## Doctor
+
+`doctor` checks the configuration, Git (2.38 or newer), SQLite (3.51.3 or newer), the Vault
+repository, the writer lock, atomic exchange, the Vault id of every database, that every request
+ledger row names a commit a ref reaches (what `backup --verify-restore` checks) and the MCP and
+hook configuration of Claude Code, Codex, Antigravity, Devin and Cursor; `--t3` also audits T3
+Code provider profiles. It never prints a configuration value: paths under `HOME` appear as `~`
+in every string of the report, error texts included and also when a path is resolved through a
+symlinked `HOME`; profiles appear as short hashes. `check-config` validates the configuration,
+the Vault repository and the paths without creating anything.
+
+## Backup
+
+`backup` takes the writer lock, copies `state.sqlite` with SQLite's online backup API, bundles
+the Vault history (`git bundle create --all`, recovery refs included) and writes a
+`manifest.json` with the Vault id, `HEAD` and every ref, the SHA-256 of each artifact, and every
+uncommitted, staged or held path. `--verify-restore` restores both into a temporary directory,
+checks the hashes, runs `PRAGMA integrity_check`, checks every `request_ledger` commit against
+the restored history and rebuilds `search.sqlite`. `restore_verified` is `true` only when every
+check passed and nothing was uncommitted or held; otherwise the command exits 1 with
+`dirty_worktree_unverified: true` and the paths the snapshot does not contain. Snapshots go to
+`<state_path>/backups` by default; `--retain N` prunes old managed snapshots and never touches
+other entries, which are reported as `unmanaged_entries`.
+
+## Paths
+
+`state_path`, `--state` and `backup --dest` are compared with the Vault as the filesystem
+resolves them (symlinked ancestors followed, `..` applied), so state and snapshots never land
+inside the Vault. `init-vault --write-config` validates the configuration before it creates
+anything and writes the resolved paths, so its printed `next_step` works.
+
+## Search and pull
+
+`search` returns compact previews (`path`, `revision`, `best_section`, `score`, `route`,
+`outbound_links`, plus `unsearched`, `vectors_used` and `index_stale`); `pull` (alias `read`)
+returns a whole document, one section or a line span from disk, and refuses with `stale`,
+`ambiguous_section` or `source_not_found` (with up to three candidate paths) instead of guessing.
+A whole document longer than 64 KiB is cut after its last whole line within the bound
+(`truncated: true`) and `end_line` names that line, so `--lines <end_line + 1>:<last>` continues
+it. The `frontmatter` section runs through the closing `---`, with or without a line break after
+it.
+
+## MCP server
+
+`mcp` serves nine tools over stdio (JSON-RPC 2.0, one message per line): the read tools
+`search_vault`, `pull_note`, `context`, `rules`, `history` and `health`, plus `write`, `propose`
+and `withdraw` under the default `full` profile; `--profile read-only` serves the six read tools.
+[mcp-tools.md](mcp-tools.md) is generated from the live registry with `second-brain mcp-docs` and
+pinned by a test. Each call is checked against the schema it publishes before the tool runs, and
+the command line shares its limits: a `put` must name its `revision` (`null` for a new file),
+`search --area` and `--role` take only the values the schema lists (a misspelled one is an input
+error, not an empty answer), and `history --limit` runs from 1 to 1,000.
+
+## Client labels
+
+`--client <name>` labels calls in `metrics.sqlite` (normalized to `claude-code`, `codex`,
+`antigravity`, `devin`, `cursor`, `grok`, `opencode`, `cli`, `ui` or `unknown`; `mcp` otherwise
+takes the client's `clientInfo.name`).
+
+## Configuration
+
+`--config <path>` (default `$SECOND_BRAIN_CONFIG`, else
+`$XDG_CONFIG_HOME/second-brain/config.toml`) reads `config.toml`; `--vault` and `--state`
+override its paths or stand in for it. `--session <id>` names the session that owns followups.
+
+## Container
+
+The optional [Dockerfile](../Dockerfile) builds a slim Debian image with only the `second-brain`
+binary and `git`, running as an unprivileged user that owns `/data/vault` and `/data/state` (mode
+`0700`). It serves the CLI and the stdio MCP server and exposes no port. It is built with
+`--no-default-features`, which leaves out the `ui` feature: the viewer does not exist in the
+image:
+
+```sh
+docker build -t second-brain .
+docker run --rm -v sb-data:/data second-brain init-vault /data/vault
+```
+
+A bind-mounted Vault must be owned by the container user (UID 10001), or run the container with
+`--user "$(id -u):$(id -g)"`.

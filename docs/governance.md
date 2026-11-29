@@ -1,0 +1,39 @@
+# Governance
+
+Routine creations and updates of notes, hubs, todos, plans, slices, accounts and new dated logs
+commit directly. Three kinds of change need the owner's approval and refuse `approval_required`
+on `write`:
+
+- `rule_change`: `PRINCIPAL.md`, `System/rules/*` and `<owner>/RULES.md` (a brand-new
+  `<owner>/RULES.md` holding exactly the embedded starter template is exempt for `project add`);
+- `log_change`: an edit of an existing committed log;
+- `deletion`: deleting any document, or blanking a non-empty file to empty or whitespace
+  (finished slices can never be deleted). A blank payload is still judged as text: a forbidden
+  character or a bare CR refuses `judged` (`text_invalid`).
+
+With `[governance] gate_all_writes = true` in `config.toml`, every write needs `manual_review`.
+
+`propose` judges the change set like a write and stores a versioned diff manifest in
+`state.sqlite`: every explicit change, every inbound wikilink rewrite Core computed, the affected
+paths and the approval kinds of each. It refuses `approval_not_needed` when nothing is gated.
+`approve` (terminal) and the viewer recompute the manifest under the writer lock and refuse
+`stale` on any drift; the commit carries `Approved: tty|ui` and `Proposal-Id` trailers and
+settles the proposal, the request ledger and the followups in one `state.sqlite` transaction.
+`approve`, `reject` and `ui` refuse `human_presence_required` unless stdin and stdout are a
+terminal and no coding-agent marker (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION`,
+`T3_AGENT`, `CURSOR_AGENT`, `DEVIN_SESSION`, `CI`) is set; `approve` also asks for the proposal
+id. See [SECURITY.md](../SECURITY.md) for what this guard does and does not protect against.
+
+## Viewer
+
+`second-brain ui` binds a loopback address only (port `0` by default) and prints a one-time link.
+On Linux each launch picks a random address in `127.0.0.0/8`, so the session cookie never reaches
+servers on `127.0.0.1`; on macOS it binds `127.0.0.1`, where cookies are shared across ports
+(`--bind` picks a fixed loopback address). See [SECURITY.md](../SECURITY.md#local-viewer). The
+link's bootstrap token works once and is exchanged for an `HttpOnly; SameSite=Strict` session
+cookie and a `303` redirect to `/proposals`. Every private page needs that session; every route
+checks `Host`; every `POST` checks `Origin` and a per-session CSRF token. `/proposals` shows each
+pending proposal's unified diff with Approve and Reject; `/status` shows recent commits, 7- and
+30-day activity, top-read and never-read notes, graph counts and health findings. The viewer is
+for native hosts only, not containers: it is the default `ui` Cargo feature, and a build with
+`--no-default-features` has no `ui` command.

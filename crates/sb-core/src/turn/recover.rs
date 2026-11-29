@@ -1,0 +1,525 @@
+//! Crash recovery (`second-brain recover` and turn step 2).
+//!
+//! First, under the writer lock, the publish journal is settled: a swap a crashed publication
+//! left in flight puts a person's displaced save back before any temporary file is removed.
+//!
+//! `refs/second-brain/settled == HEAD` together with `state.sqlite`'s `meta.settled_commit ==
+//! HEAD` is the O(1) fast path: only stray staging files in the held directory are removed. The
+//! checkpoint is written in the same transaction as the ledger rows, so a `state.sqlite` that
+//! lost them (restored, replaced or pointed elsewhere) never hides behind the Git ref: its
+//! `request_ledger` is rebuilt from the Core commits' trailers. Otherwise:
+//!
+//! 1. Every Core commit in `settled..HEAD` (first-parent chain) not yet reachable from
+//!    `refs/second-brain/published` is published again: for each path its working-tree bytes
+//!    are compared with the state before the commit and with `HEAD`; bytes equal to `before`
+//!    are replaced by atomic exchange, bytes equal to `HEAD` are kept, and bytes equal to
+//!    neither are a person's edit, kept untouched with Core's bytes recorded as a held save.
+//!    `published` then advances to `HEAD`.
+//! 2. The real Git index is aligned: an entry still holding what a Core commit replaced is set
+//!    to `HEAD`'s; an entry a person staged is kept.
+//! 3. Stray staging files in the working tree are removed when Git holds their bytes (any other
+//!    bytes are kept as a held save) and `search.sqlite` is brought to `HEAD` (changed paths plus
+//!    dirty ones; a rebuild when the indexed commit is unknown).
+//! 4. The settlement of step 11 runs idempotently for every Core commit from its trailers
+//!    (`request_ledger ON CONFLICT DO NOTHING`, matching proposals, followups), and `settled`
+//!    advances to `HEAD`.
+//!
+//! An intervening human commit or `git pull` is the same walk: its Core ancestors are settled,
+//! its own changes are reconciled into the index, and both refs advance to `HEAD`. Running
+//! recovery twice in a row is a no-op the second time.
+//!
+//! A Core commit is its `Request-Id` and `Input-Digest` trailers, not only its SHA. When the
+//! settled commit is no longer in `HEAD`'s history (a rebase, an amend, a reset or a branch
+//! switch), the settlement walks every Core commit of `HEAD` and reconciles the ledger with the
+//! Vault history (`HEAD` and the local branches): a row whose commit left the history moves to
+//! the reachable commit carrying the same request id (a rebased or amended copy), and a row
+//! without one is dropped with its stored receipt, so a resend of that request applies again as
+//! a new write. A row naming another commit still in the history (a cherry-pick) stands. An
+//! explicit `second-brain recover` also reconciles rows a deleted branch left behind.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+use super::publish::{
+    Placed, Publisher, held_saves, recover_journal, settle_stray_temp, sweep_staging,
+};
+use super::request::HeldSave;
+use super::{Core, CoreError, Faults};
+use crate::git::{CoreCommit, Entry, PUBLISHED_REF, Repo, SETTLED_REF};
+use crate::index;
+use crate::session::{self, ProcSource};
+use crate::storage::with_immediate_tx;
+
+/// What recovery did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RecoveryReport {
+    pub fast_path: bool,
+    pub head: String,
+    pub settled_before: Option<String>,
+    pub core_commits: Vec<String>,
+    /// Paths recovery published.
+    pub published: Vec<String>,
+    /// Paths holding a person's edit that recovery kept.
+    pub kept: Vec<String>,
+    /// Paths whose save a crashed publication displaced and recovery put back.
+    pub restored: Vec<String>,
+    pub held_saves: Vec<HeldSave>,
+    /// Real-index entries a person staged, left alone.
+    pub index_kept: Vec<String>,
+    /// Request ids whose ledger rows recovery wrote.
+    pub ledger_restored: Vec<String>,
+    /// Request ids whose ledger rows moved to a rebased or amended copy of their commit.
+    pub ledger_rebound: Vec<String>,
+    /// Request ids whose commits left the Vault history; their rows were removed.
+    pub ledger_dropped: Vec<String>,
+    /// Stray staging files removed.
+    pub removed_temps: Vec<String>,
+    pub reindexed: bool,
+    /// What could not be finished; the next turn tries again.
+    pub unfinished: Vec<String>,
+}
+
+/// A commit to settle and the paths whose followups it closes.
+pub(crate) struct Settling {
+    pub commit: CoreCommit,
+    pub paths: Vec<String>,
+    /// The receipt's advisories and held saves (JSON) a replay returns.
+    pub receipt: Option<String>,
+}
+
+/// The `meta` key of the settlement checkpoint.
+pub const SETTLED_KEY: &str = "settled_commit";
+
+/// The `meta` key of a request's stored receipt metadata.
+pub fn receipt_key(request_id: &str) -> String {
+    format!("receipt:{request_id}")
+}
+
+/// The commit `state.sqlite` last settled through.
+pub(crate) fn checkpoint(state: &Connection) -> Result<Option<String>, CoreError> {
+    Ok(state
+        .query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [SETTLED_KEY],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(crate::storage::StorageError::from)?
+        .filter(|v| !v.is_empty()))
+}
+
+/// What a settlement did to the request ledger.
+#[derive(Debug, Default)]
+pub(crate) struct Settled {
+    /// Request ids whose rows were inserted.
+    pub inserted: Vec<String>,
+    /// Request ids whose rows moved to the reachable copy of their commit.
+    pub rebound: Vec<String>,
+    /// Request ids whose commits left the Vault history; their rows were removed.
+    pub dropped: Vec<String>,
+}
+
+/// The Vault history a settlement reconciles the ledger against.
+pub(crate) struct History {
+    /// Every commit reachable from `HEAD` or a local branch.
+    pub commits: BTreeSet<String>,
+    /// Whether the settled commits are every Core commit of `HEAD`'s history: only then is a row
+    /// whose commit left the history, and that none of them copies, dropped.
+    pub complete: bool,
+}
+
+/// The request ids whose ledger rows name a commit outside `history`.
+pub fn ledger_outside(
+    state: &Connection,
+    history: &BTreeSet<String>,
+) -> Result<Vec<String>, crate::storage::StorageError> {
+    let mut stmt = state.prepare("SELECT request_id, commit_sha FROM request_ledger")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut outside = Vec::new();
+    for row in rows {
+        let (id, commit) = row?;
+        if !history.contains(&commit) {
+            outside.push(id);
+        }
+    }
+    Ok(outside)
+}
+
+/// Whether a commit's request id already has a ledger row naming another commit.
+fn clashes(state: &Connection, commits: &[CoreCommit]) -> Result<bool, CoreError> {
+    for c in commits {
+        let Some(id) = c.request_id() else { continue };
+        let found: Option<String> = state
+            .query_row(
+                "SELECT commit_sha FROM request_ledger WHERE request_id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(crate::storage::StorageError::from)?;
+        if found.is_some_and(|f| f != c.commit) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Step 11 for each commit, in one `state.sqlite` transaction that also moves the
+/// `settled_commit` checkpoint to `through`. With a `history`, ledger rows whose commits left it
+/// are rebound to a settled copy carrying the same request id, or dropped when the settled
+/// commits are complete.
+pub(crate) fn settle(
+    state: &mut Connection,
+    commits: &[Settling],
+    through: &str,
+    proc: &ProcSource,
+    ttl_days: u32,
+    history: Option<&History>,
+) -> Result<Settled, CoreError> {
+    let at = session::now();
+    let result = with_immediate_tx(state, |tx| {
+        let mut done = Settled::default();
+        // Rows naming a commit outside the history, by request id: (digest, commit).
+        let mut orphaned: BTreeMap<String, (String, String)> = BTreeMap::new();
+        if let Some(h) = history {
+            let mut stmt =
+                tx.prepare("SELECT request_id, input_digest, commit_sha FROM request_ledger")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, digest, commit) = row?;
+                if !h.commits.contains(&commit) {
+                    orphaned.insert(id, (digest, commit));
+                }
+            }
+        }
+        for s in commits {
+            let c = &s.commit;
+            let (Some(request_id), Some(digest)) = (c.request_id(), c.input_digest()) else {
+                continue;
+            };
+            let added = tx.execute(
+                "INSERT INTO request_ledger(request_id, input_digest, commit_sha) \
+                 VALUES (?1, ?2, ?3) ON CONFLICT(request_id) DO NOTHING",
+                params![request_id, digest, c.commit],
+            )?;
+            if added > 0 {
+                done.inserted.push(request_id.to_owned());
+            } else if let Some((old_digest, old_commit)) = orphaned.remove(request_id) {
+                // A rebase or an amend copied the commit: the row follows the copy.
+                tx.execute(
+                    "UPDATE request_ledger SET input_digest = ?2, commit_sha = ?3 \
+                     WHERE request_id = ?1",
+                    params![request_id, digest, c.commit],
+                )?;
+                if old_digest != digest {
+                    tx.execute("DELETE FROM meta WHERE key = ?1", [receipt_key(request_id)])?;
+                }
+                tx.execute(
+                    "UPDATE proposals SET commit_sha = ?3 WHERE request_id = ?1 AND commit_sha = ?2",
+                    params![request_id, old_commit, c.commit],
+                )?;
+                done.rebound.push(request_id.to_owned());
+            } else {
+                let found: Option<String> = tx
+                    .query_row(
+                        "SELECT commit_sha FROM request_ledger WHERE request_id = ?1",
+                        [request_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if found.as_deref() != Some(c.commit.as_str()) {
+                    // Another commit of the history carries the same request id (a
+                    // cherry-pick): the row keeps naming the earlier one.
+                    continue;
+                }
+            }
+            if let Some(receipt) = &s.receipt {
+                tx.execute(
+                    "INSERT INTO meta(key, value) VALUES (?1, ?2) ON CONFLICT(key) DO NOTHING",
+                    params![receipt_key(request_id), receipt],
+                )?;
+            }
+            if let Some(proposal) = c.trailer("Proposal-Id") {
+                let via = c.trailer("Approved").filter(|v| matches!(*v, "tty" | "ui"));
+                tx.execute(
+                    "UPDATE proposals SET state = 'committed', commit_sha = ?3, decided_at = ?4, \
+                         change_set = NULL, approved_via = COALESCE(?5, approved_via) \
+                     WHERE request_id = ?1 AND input_digest = ?2 AND state = 'pending'",
+                    params![proposal, digest, c.commit, at, via],
+                )?;
+            }
+            if let Some(who) = c.trailer("Session") {
+                session::close(tx, who, &s.paths, at)?;
+            }
+        }
+        if history.is_some_and(|h| h.complete) {
+            for id in orphaned.keys() {
+                tx.execute("DELETE FROM request_ledger WHERE request_id = ?1", [id])?;
+                tx.execute("DELETE FROM meta WHERE key = ?1", [receipt_key(id)])?;
+                done.dropped.push(id.clone());
+            }
+        }
+        session::reap(tx, proc, ttl_days, at)?;
+        tx.execute(
+            "INSERT INTO meta(key, value) VALUES (?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![SETTLED_KEY, through],
+        )?;
+        Ok(done)
+    })?;
+    Ok(result)
+}
+
+/// Aligns the real index for paths Core commits wrote: an entry still holding a state a Core
+/// commit replaced or wrote moves to `HEAD`'s entry; any other staged entry is a person's and
+/// is returned untouched.
+pub(crate) fn align_index(
+    repo: &Repo,
+    head: &str,
+    written: &BTreeMap<String, Vec<Option<Entry>>>,
+) -> Result<Vec<String>, CoreError> {
+    if written.is_empty() {
+        return Ok(Vec::new());
+    }
+    let staged = repo.staged(head)?;
+    let tree = repo.tree(head)?;
+    let mut set = Vec::new();
+    let mut kept = Vec::new();
+    for (path, states) in written {
+        let Some(entry) = staged.get(path) else {
+            continue;
+        };
+        // The full entry (mode and object id): a mode-only change a person staged is theirs.
+        let stale = states.iter().any(|s| s.as_ref() == entry.as_ref());
+        if stale {
+            set.push((path.clone(), tree.get(path).cloned()));
+        } else {
+            kept.push(path.clone());
+        }
+    }
+    repo.set_index_entries(&set)?;
+    Ok(kept)
+}
+
+/// Recovery. `thorough` (the explicit `second-brain recover`) also checks every ledger row
+/// against the Vault history, even on the fast path; a turn's step 2 stays O(1).
+pub(crate) fn run(
+    core: &Core,
+    state: &mut Connection,
+    search: &mut Connection,
+    faults: &Faults,
+    thorough: bool,
+) -> Result<RecoveryReport, CoreError> {
+    let repo = &core.repo;
+    let held_dir = core.held_dir();
+    let dev = core.vault.device();
+    let mut report = RecoveryReport {
+        removed_temps: sweep_staging(&held_dir)
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect(),
+        ..RecoveryReport::default()
+    };
+    // 0. Swaps in flight, before any temporary file is removed.
+    match recover_journal(repo.root(), dev, &held_dir) {
+        Ok(j) => {
+            report.restored = j.restored;
+            report.held_saves.extend(j.rescued);
+            report.removed_temps.extend(j.removed);
+        }
+        Err(e) => {
+            report.head = repo.head()?;
+            report.unfinished.push(format!("the publish journal: {e}"));
+            return Ok(report);
+        }
+    }
+    let head = repo.head()?;
+    let settled = repo.resolve_ref(SETTLED_REF)?;
+    let checkpoint = checkpoint(state)?;
+    report.head = head.clone();
+    report.settled_before = settled.clone();
+    let mut history = None;
+    let mut orphans = false;
+    if thorough {
+        let commits = repo.history_commits()?;
+        orphans = !ledger_outside(state, &commits)?.is_empty();
+        history = Some(commits);
+    }
+    if !orphans
+        && settled.as_deref() == Some(head.as_str())
+        && checkpoint.as_deref() == Some(head.as_str())
+    {
+        report.fast_path = true;
+        return Ok(report);
+    }
+    let bound = settled.filter(|s| repo.is_commit(s));
+    let commits = repo.core_commits(bound.as_deref(), &head)?;
+    report.core_commits = commits.iter().map(|c| c.commit.clone()).collect();
+    // The ledger is settled from its own checkpoint: a state.sqlite without one (or one off
+    // HEAD's history) is rebuilt from every Core commit's trailers.
+    let checked = checkpoint.filter(|c| repo.is_commit(c) && repo.is_ancestor(c, &head));
+    let settle_bound = match (&bound, &checked) {
+        _ if orphans => None,
+        (Some(b), Some(c)) if repo.is_ancestor(c, b) => Some(c.clone()),
+        (Some(b), Some(_)) => Some(b.clone()),
+        _ => None,
+    };
+    let settle_commits = if settle_bound == bound {
+        commits.clone()
+    } else {
+        repo.core_commits(settle_bound.as_deref(), &head)?
+    };
+    let published = repo.resolve_ref(PUBLISHED_REF)?;
+    let tree = repo.tree(&head)?;
+
+    // 1. Publish what the unpublished Core commits wrote.
+    let mut latest: BTreeMap<String, (String, Option<Entry>)> = BTreeMap::new();
+    let mut written: BTreeMap<String, Vec<Option<Entry>>> = BTreeMap::new();
+    let mut changed_paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for c in &commits {
+        let changes = repo.changes(&c.commit)?;
+        let done = published
+            .as_deref()
+            .is_some_and(|p| repo.is_ancestor(&c.commit, p));
+        for (path, (before, after)) in &changes {
+            let states = written.entry(path.clone()).or_default();
+            states.push(before.clone());
+            states.push(after.clone());
+            if !done {
+                latest
+                    .entry(path.clone())
+                    .and_modify(|(commit, _)| *commit = c.commit.clone())
+                    .or_insert_with(|| (c.commit.clone(), before.clone()));
+            }
+        }
+        changed_paths.insert(c.commit.clone(), changes.keys().cloned().collect());
+    }
+    let mut order: Vec<&String> = latest.keys().collect();
+    order.sort_by_key(|p| (!tree.contains_key(*p), (*p).clone()));
+    let mut specs = Vec::new();
+    for path in &order {
+        let (_, before) = &latest[*path];
+        if let Some(e) = before {
+            specs.push(e.oid.clone());
+        }
+        if let Some(e) = tree.get(*path) {
+            specs.push(e.oid.clone());
+        }
+    }
+    let blobs: BTreeMap<String, Vec<u8>> = specs
+        .iter()
+        .cloned()
+        .zip(repo.cat_objects(&specs)?)
+        .filter_map(|(k, v)| v.map(|v| (k, v)))
+        .collect();
+    for path in order {
+        let (commit, before) = &latest[path];
+        let wanted = tree.get(path);
+        let publisher = Publisher {
+            root: repo.root(),
+            dev,
+            held_dir: held_dir.clone(),
+            commit,
+            allow_rename: core.opts.allow_non_exchange_rename,
+            race: None,
+            crash_after_swap: false,
+        };
+        let before_bytes = before
+            .as_ref()
+            .and_then(|e| blobs.get(&e.oid))
+            .map(Vec::as_slice);
+        let after_bytes = wanted.and_then(|e| blobs.get(&e.oid)).map(Vec::as_slice);
+        let executable = wanted.is_some_and(|e| e.mode == "100755");
+        match publisher.place(path, before_bytes, after_bytes, executable) {
+            Ok(Placed::Published) => report.published.push(path.clone()),
+            Ok(Placed::AlreadyThere) => {}
+            Ok(Placed::Held(save)) => {
+                report.kept.push(path.clone());
+                report.held_saves.push(save);
+            }
+            Err(e) => report
+                .unfinished
+                .push(format!("commit {commit} at {path}: {e}")),
+        }
+    }
+    if !report.unfinished.is_empty() {
+        return Ok(report);
+    }
+    if published.as_deref() != Some(head.as_str()) {
+        repo.update_ref(PUBLISHED_REF, &head, None)?;
+    }
+    if faults.crash_in_recovery {
+        return Err(CoreError::InjectedCrash(2));
+    }
+
+    // 2. The real index.
+    report.index_kept = align_index(repo, &head, &written)?;
+
+    // 3. Stray staging files and the index.
+    let snap = core.snapshot()?;
+    let known = |data: &[u8]| repo.has_object(&repo.blob_id(data));
+    for temp in &snap.survey.temps {
+        match settle_stray_temp(repo.root(), dev, &held_dir, &head, temp, &known) {
+            Ok(Some(Ok(()))) => report.removed_temps.push(temp.clone()),
+            Ok(Some(Err(save))) => report.held_saves.push(save),
+            Ok(None) => {}
+            Err(e) => report.unfinished.push(format!("{temp}: {e}")),
+        }
+    }
+    // The paths the commits changed come from `indexed_commit..HEAD`, dirty ones from the stat
+    // signatures: an index already at `HEAD` is left alone.
+    report.reindexed = index::refresh(search, &snap, repo, &BTreeSet::new())?.is_some();
+
+    // 4. Settlement.
+    for c in &settle_commits {
+        if !changed_paths.contains_key(&c.commit) {
+            let changes = repo.changes(&c.commit)?;
+            changed_paths.insert(c.commit.clone(), changes.keys().cloned().collect());
+        }
+    }
+    let held = held_saves(&held_dir);
+    let settling: Vec<Settling> = settle_commits
+        .iter()
+        .map(|c| {
+            let saves: Vec<&HeldSave> = held.iter().filter(|h| h.commit == c.commit).collect();
+            Settling {
+                paths: changed_paths.get(&c.commit).cloned().unwrap_or_default(),
+                commit: c.clone(),
+                receipt: Some(
+                    serde_json::json!({"advisories": [], "held_saves": saves}).to_string(),
+                ),
+            }
+        })
+        .collect();
+    // The ledger is reconciled with the Vault history when the walk covers all of HEAD (a
+    // rewrite or switch left the checkpoint off HEAD's history) or a commit's request id is
+    // already bound to another commit.
+    let complete = settle_bound.is_none();
+    if history.is_none() && (complete || clashes(state, &settle_commits)?) {
+        history = Some(repo.history_commits()?);
+    }
+    let reconcile = history.map(|commits| History { commits, complete });
+    let done = settle(
+        state,
+        &settling,
+        &head,
+        &core.opts.proc,
+        core.opts.followup_ttl_days,
+        reconcile.as_ref(),
+    )?;
+    report.ledger_restored = done.inserted;
+    report.ledger_rebound = done.rebound;
+    report.ledger_dropped = done.dropped;
+    if report.unfinished.is_empty() {
+        repo.update_ref(SETTLED_REF, &head, None)?;
+    }
+    Ok(report)
+}

@@ -1,0 +1,650 @@
+//! Actionable `health`: errors and advisories read from the persisted judge projection.
+//!
+//! Errors are what the Vault must not keep: the document judge's and the Plan Gate's rejecting
+//! and blocking findings, a verbatim paragraph of at least 40 characters shared by two non-log
+//! documents (`note_paragraphs` hash join), unresolved document links, the person's uncommitted
+//! edits (`revision != head_revision`, and deletions), held saves, missing leads, and the walk's
+//! unreadable, symlinked, unclean hidden and out-of-layout entries (`meta.survey_json`).
+//!
+//! Advisories are anti-rot hints: `stale_verified` (`verified` older than `verified_days`),
+//! `stale_running_slice` (a running slice whose last commit, `notes.committed_at` and never the
+//! file's mtime, is older than `stale_slice_days`), `stale_todo_plan` (a `TODO.md` linking a
+//! finished plan), `doc_soft_limit` (more than `soft_doc_chars` characters), `broken_anchor` (a
+//! resolved link whose heading anchor is gone), `orphan_note` (no body link to or from another
+//! document; hubs, rules, `Accounts/` and `Life/` excepted), `open_followups`, and the judge's
+//! reporting findings (`document_report`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::Connection;
+use serde::Serialize;
+use serde_json::Value as Json;
+
+use crate::config::Config;
+use crate::documents::paragraphs::DUPLICATE_MIN_CHARS;
+use crate::documents::{Code, FileKind, SliceState, place};
+use crate::session;
+use crate::turn::{CoreOptions, held_saves};
+use crate::view::{
+    self, IndexStatus, QueryError, Settings, View, day_of, live_followups, resolve_owner, within,
+};
+
+/// One finding.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct Finding {
+    pub kind: String,
+    pub paths: Vec<String>,
+    pub detail: String,
+    pub next_step: String,
+    /// The judge's or the Plan Gate's code, for findings that carry one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// The answer of `health`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HealthReport {
+    pub owner: Option<String>,
+    pub error_count: usize,
+    pub advisory_count: usize,
+    pub errors: Vec<Finding>,
+    pub advisories: Vec<Finding>,
+    #[serde(flatten)]
+    pub index: IndexStatus,
+}
+
+/// The next step of each kind of finding without a persisted one.
+pub fn next_step(kind: &str) -> &'static str {
+    match kind {
+        "shared_paragraph" => {
+            "Keep the paragraph in the document that owns its topic and replace it in the others \
+             with a link to that document, using write."
+        }
+        "unresolved_link" => {
+            "Change the link to the full Vault path of an existing document, or remove it, using \
+             write."
+        }
+        "uncommitted" => {
+            "Ask the principal to commit or discard the person's edit; sessions leave these bytes \
+             alone until then."
+        }
+        "held_save" => {
+            "Compare the held bytes with the document and ask the principal whether to restore \
+             them; the finding ends when the principal restores or discards the holding."
+        }
+        "unclean_hidden_entry" => {
+            "Ask the principal to remove or empty the hidden entry; Core never indexes it."
+        }
+        "unreadable" => {
+            "Ask the principal to make the entry a regular, readable file inside the Vault's \
+             filesystem; Core never follows symlinks."
+        }
+        "outside_layout" => {
+            "Move the file under one of the seven areas, or out of the Vault, with the principal."
+        }
+        "path_syntax" => {
+            "Rename the file to a valid Vault path (NFC, no segment starting with a dot, no \
+             wikilink delimiter), or move it out of the Vault, with the principal."
+        }
+        "stale_verified" => {
+            "Check the document against its sources again and set verified to the day of that \
+             check, using write."
+        }
+        "stale_running_slice" => {
+            "Record the slice's progress or move it to its next state with a State Changes \
+             paragraph, using write."
+        }
+        "stale_todo_plan" => "Remove the finished plan from the TODO order, using write.",
+        "doc_soft_limit" => {
+            "Split the document by responsibility or move its history into logs/, using write."
+        }
+        "broken_anchor" => {
+            "Point the anchor at an existing heading of the target, or drop the anchor, using \
+             write."
+        }
+        "orphan_note" => {
+            "Link the note from the document that owns its topic, or link it to one, using write."
+        }
+        "open_followups" => "Finish or withdraw the refused request the followup names.",
+        "index_not_ready" => "Run `second-brain index` to build the index.",
+        _ => "Fix the problem the detail names, using write.",
+    }
+}
+
+fn finding(kind: &str, paths: Vec<String>, detail: String) -> Finding {
+    Finding {
+        kind: kind.to_owned(),
+        paths,
+        detail,
+        next_step: next_step(kind).to_owned(),
+        code: None,
+    }
+}
+
+/// `health` of the Vault a configuration names, now.
+pub fn health(config: &Config, owner: Option<&str>) -> Result<HealthReport, QueryError> {
+    health_with(
+        &CoreOptions::from_config(config)?,
+        &Settings::from_config(config),
+        owner,
+        session::now(),
+    )
+}
+
+/// `health` over a live view (stat refresh under a non-blocking writer lock), at `now`.
+pub fn health_with(
+    opts: &CoreOptions,
+    settings: &Settings,
+    owner: Option<&str>,
+    now: f64,
+) -> Result<HealthReport, QueryError> {
+    let view = view::open_live(opts)?;
+    report(&view, settings, owner, now)
+}
+
+/// `health` over an open view.
+pub fn report(
+    view: &View,
+    settings: &Settings,
+    owner: Option<&str>,
+    now: f64,
+) -> Result<HealthReport, QueryError> {
+    let owner = match (owner, view.index.index_ready) {
+        (None, _) => None,
+        (Some(name), true) => Some(resolve_owner(view.search()?, name)?),
+        (Some(_), false) => return Err(QueryError::IndexNotReady),
+    };
+    let mut errors = Vec::new();
+    let mut advisories = Vec::new();
+    if let (Some(search), true) = (&view.search, view.index.index_ready) {
+        persisted_errors(search, view, &mut errors)?;
+        persisted_advisories(search, settings, now, &mut advisories)?;
+    } else {
+        errors.push(finding(
+            "index_not_ready",
+            Vec::new(),
+            "The index has not been built, so no document was checked.".to_owned(),
+        ));
+    }
+    if let Some(dir) = &view.held_dir {
+        for save in held_saves(dir) {
+            errors.push(finding(
+                "held_save",
+                vec![save.path.clone()],
+                format!(
+                    "Core kept a concurrent save of {} during commit {} and holds its own bytes \
+                     at {}: {}",
+                    save.path, save.commit, save.held, save.detail
+                ),
+            ));
+        }
+    }
+    for f in live_followups(
+        view.state.as_ref(),
+        &view.proc,
+        settings.followup_ttl_days,
+        now,
+    )? {
+        advisories.push(Finding {
+            kind: "open_followups".to_owned(),
+            paths: vec![f.path.clone()],
+            detail: format!(
+                "Session {} has an open {} refusal of request {} on {}.",
+                f.session, f.code, f.request_id, f.path
+            ),
+            next_step: f.next_step.clone(),
+            code: Some(f.code.clone()),
+        });
+    }
+    if let Some(owner) = &owner {
+        let keep = |f: &Finding| f.paths.iter().any(|p| within(p, owner));
+        errors.retain(keep);
+        advisories.retain(keep);
+    }
+    errors.sort();
+    errors.dedup();
+    advisories.sort();
+    advisories.dedup();
+    Ok(HealthReport {
+        owner,
+        error_count: errors.len(),
+        advisory_count: advisories.len(),
+        errors,
+        advisories,
+        index: view.index.clone(),
+    })
+}
+
+fn query<T>(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, QueryError> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params, map)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn link_place(place: &Option<String>, line: i64) -> String {
+    match place {
+        None => format!("on line {line} in the body"),
+        Some(key) => format!("on line {line} in the property {key}"),
+    }
+}
+
+fn persisted_errors(
+    search: &Connection,
+    view: &View,
+    errors: &mut Vec<Finding>,
+) -> Result<(), QueryError> {
+    // The judge's and the Plan Gate's rejecting and blocking findings.
+    let rows = query(
+        search,
+        "SELECT n.path, f.severity, f.code, f.detail, f.next_step FROM note_findings f \
+         JOIN notes n ON n.id = f.note_id WHERE f.severity IN ('reject', 'block') \
+         ORDER BY n.path, f.ord",
+        [],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        },
+    )?;
+    for (path, _severity, code, detail, next) in rows {
+        // Unresolved links are reported from the edges, one finding per link.
+        if code == Code::LinkUnresolved.as_str() {
+            continue;
+        }
+        let kind = if code == Code::LeadMissing.as_str() {
+            "missing_lead"
+        } else if Code::from_slug(&code).is_some_and(Code::is_gate) {
+            "plan_gate"
+        } else {
+            "document_problem"
+        };
+        errors.push(Finding {
+            kind: kind.to_owned(),
+            paths: vec![path],
+            detail: format!("{code}: {detail}"),
+            next_step: next,
+            code: Some(code),
+        });
+    }
+
+    // Verbatim paragraphs shared across non-log documents (logs persist no hashes). A finished
+    // slice is left out: the Plan Gate forbids changing it, so it cannot act on the finding.
+    let rows = query(
+        search,
+        "SELECT p.para_hash, n.path, p.start_line FROM note_paragraphs p \
+         JOIN notes n ON n.id = p.note_id \
+         WHERE n.role != 'log' AND NOT (n.role = 'slice' AND n.standing = 'finished') \
+           AND p.para_hash IN (SELECT para_hash FROM note_paragraphs \
+                               GROUP BY para_hash HAVING count(DISTINCT note_id) > 1) \
+         ORDER BY p.para_hash, n.path, p.start_line",
+        [],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        },
+    )?;
+    let mut shared: BTreeMap<String, Vec<(String, i64)>> = BTreeMap::new();
+    for (hash, path, line) in rows {
+        shared.entry(hash).or_default().push((path, line));
+    }
+    for (_, places) in shared {
+        let paths: BTreeSet<String> = places.iter().map(|(p, _)| p.clone()).collect();
+        if paths.len() < 2 {
+            continue;
+        }
+        let at: Vec<String> = places.iter().map(|(p, l)| format!("{p}:{l}")).collect();
+        errors.push(finding(
+            "shared_paragraph",
+            paths.into_iter().collect(),
+            format!(
+                "A paragraph of at least {DUPLICATE_MIN_CHARS} characters stands verbatim at {}.",
+                at.join(", ")
+            ),
+        ));
+    }
+
+    // Unresolved document links.
+    let rows = query(
+        search,
+        "SELECT source, line, place, target, reason FROM edges WHERE resolved_path IS NULL \
+         ORDER BY source, ordinal",
+        [],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+            ))
+        },
+    )?;
+    for (source, line, place, target, reason) in rows {
+        let why = match reason.as_deref() {
+            Some("not_full_path") => "the link does not name a full Vault path",
+            _ => "no file has this path",
+        };
+        errors.push(finding(
+            "unresolved_link",
+            vec![source],
+            format!("[[{target}]] {}: {why}.", link_place(&place, line)),
+        ));
+    }
+
+    // The person's uncommitted edits: changed or new documents, then deleted ones.
+    let rows = query(
+        search,
+        "SELECT path, head_revision IS NULL FROM notes \
+         WHERE head_revision IS NULL OR revision != head_revision ORDER BY path",
+        [],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+    )?;
+    for (path, untracked) in rows {
+        let detail = if untracked {
+            "The document is not committed to Git."
+        } else {
+            "The current bytes differ from Git."
+        };
+        errors.push(finding("uncommitted", vec![path], detail.to_owned()));
+    }
+    let survey = view.survey()?;
+    if let Some(tree) = &view.head_tree {
+        let indexed: BTreeSet<String> = query(search, "SELECT path FROM notes", [], |r| r.get(0))?
+            .into_iter()
+            .collect();
+        let present = |path: &str| {
+            survey["rejected"].get(path).is_some()
+                || survey["hidden"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|h| h.as_str() == Some(path)))
+                || crate::index::survey_keys(&survey["outside"]).contains(path)
+                || survey["skipped"].as_object().is_some_and(|m| {
+                    m.keys()
+                        .any(|d| d == path || path.starts_with(&format!("{d}/")))
+                })
+        };
+        for path in tree.keys() {
+            if place(path).is_ok_and(|p| p.kind == FileKind::Document)
+                && !indexed.contains(path)
+                && !present(path)
+            {
+                errors.push(finding(
+                    "uncommitted",
+                    vec![path.clone()],
+                    "The person deleted this document without committing the deletion.".to_owned(),
+                ));
+            }
+        }
+    }
+
+    // The walk's own findings.
+    if let Some(hidden) = survey["hidden"].as_array() {
+        for path in hidden.iter().filter_map(Json::as_str) {
+            errors.push(finding(
+                "unclean_hidden_entry",
+                vec![path.to_owned()],
+                format!("{path} is an unexpected hidden entry."),
+            ));
+        }
+    }
+    if let Some(skipped) = survey["skipped"].as_object() {
+        for (path, why) in skipped {
+            errors.push(finding(
+                "unreadable",
+                vec![path.clone()],
+                format!(
+                    "{path} was skipped by the walk ({}).",
+                    why.as_str().unwrap_or("unreadable")
+                ),
+            ));
+        }
+    }
+    if let Some(rejected) = survey["rejected"].as_object() {
+        for (path, codes) in rejected {
+            let codes: Vec<&str> = codes
+                .as_array()
+                .map(|a| a.iter().filter_map(Json::as_str).collect())
+                .unwrap_or_default();
+            let kind = if codes.contains(&Code::Unreadable.as_str()) {
+                "unreadable"
+            } else {
+                "document_problem"
+            };
+            errors.push(Finding {
+                kind: kind.to_owned(),
+                paths: vec![path.clone()],
+                detail: format!("The judge rejects the document: {}.", codes.join(", ")),
+                next_step: next_step(kind).to_owned(),
+                code: codes.first().map(|c| (*c).to_owned()),
+            });
+        }
+    }
+    // Each path refused before any read keeps its own problem: outside every area, or a name
+    // that breaks the path rules (`path_syntax`, such as a name that is not NFC).
+    for path in crate::index::survey_keys(&survey["outside"]) {
+        let entry = &survey["outside"][path.as_str()];
+        if entry["code"] == "path_syntax" {
+            let detail = entry["detail"].as_str().unwrap_or_default();
+            // The problem names the path first (`"<path>": <fault>`); the finding names it once.
+            let prefix = format!("{}: ", crate::wording::quoted(&path));
+            let fault = detail.strip_prefix(&prefix).unwrap_or(detail);
+            let mut found = finding(
+                "path_syntax",
+                vec![path.clone()],
+                format!("{path} breaks the Vault path rules: {fault}."),
+            );
+            found.code = Some("path_syntax".to_owned());
+            errors.push(found);
+        } else {
+            errors.push(finding(
+                "outside_layout",
+                vec![path.clone()],
+                format!("{path} is a Markdown file outside the Vault layout."),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn persisted_advisories(
+    search: &Connection,
+    settings: &Settings,
+    now: f64,
+    advisories: &mut Vec<Finding>,
+) -> Result<(), QueryError> {
+    // The judge's reporting findings.
+    let rows = query(
+        search,
+        "SELECT n.path, f.code, f.detail, f.next_step FROM note_findings f \
+         JOIN notes n ON n.id = f.note_id WHERE f.severity = 'advisory' ORDER BY n.path, f.ord",
+        [],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        },
+    )?;
+    for (path, code, detail, next) in rows {
+        advisories.push(Finding {
+            kind: "document_report".to_owned(),
+            paths: vec![path],
+            detail: format!("{code}: {detail}"),
+            next_step: next,
+            code: Some(code),
+        });
+    }
+
+    let today = (now / 86_400.0).floor() as i64;
+    for (path, verified) in query(
+        search,
+        "SELECT path, verified_at FROM notes WHERE verified_at IS NOT NULL ORDER BY path",
+        [],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )? {
+        if let Some(day) = day_of(&verified)
+            && today - day > i64::from(settings.verified_days)
+        {
+            advisories.push(finding(
+                "stale_verified",
+                vec![path],
+                format!(
+                    "verified {verified} is {} days old, past {} days.",
+                    today - day,
+                    settings.verified_days
+                ),
+            ));
+        }
+    }
+
+    let cutoff = now - f64::from(settings.stale_slice_days) * 86_400.0;
+    for (path, frontmatter, committed_at) in query(
+        search,
+        "SELECT path, frontmatter_json, committed_at FROM notes WHERE role = 'slice' \
+         ORDER BY path",
+        [],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<f64>>(2)?,
+            ))
+        },
+    )? {
+        let state = serde_json::from_str::<Json>(&frontmatter)
+            .ok()
+            .and_then(|j| j["state"].as_str().and_then(SliceState::from_name));
+        if let (Some(state), Some(at)) = (state, committed_at)
+            && state.is_running()
+            && at < cutoff
+        {
+            advisories.push(finding(
+                "stale_running_slice",
+                vec![path],
+                format!(
+                    "The slice is {} and its last commit is {} days old, past {} days.",
+                    state.as_str(),
+                    ((now - at) / 86_400.0).floor() as i64,
+                    settings.stale_slice_days
+                ),
+            ));
+        }
+    }
+
+    for (todo, plan) in query(
+        search,
+        "SELECT DISTINCT e.source, e.resolved_path FROM edges e \
+         JOIN notes t ON t.path = e.source JOIN notes p ON p.path = e.resolved_path \
+         WHERE t.role = 'todo' AND p.role = 'plan' AND p.standing = 'finished' \
+         ORDER BY e.source, e.resolved_path",
+        [],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )? {
+        advisories.push(finding(
+            "stale_todo_plan",
+            vec![todo.clone(), plan.clone()],
+            format!("{todo} still lists {plan}, whose every slice is finished."),
+        ));
+    }
+
+    for (path, chars) in query(
+        search,
+        "SELECT path, char_count FROM notes WHERE char_count > ?1 ORDER BY path",
+        [settings.soft_doc_chars as i64],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+    )? {
+        advisories.push(finding(
+            "doc_soft_limit",
+            vec![path],
+            format!(
+                "The document has {chars} characters, over the soft limit of {}.",
+                settings.soft_doc_chars
+            ),
+        ));
+    }
+
+    for (source, line, place, target, anchor, resolved) in query(
+        search,
+        "SELECT source, line, place, target, anchor, resolved_path FROM edges \
+         WHERE resolved_path IS NOT NULL AND anchor_valid = 0 ORDER BY source, ordinal",
+        [],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        },
+    )? {
+        let anchor = anchor.unwrap_or_default();
+        advisories.push(finding(
+            "broken_anchor",
+            vec![source],
+            format!(
+                "[[{target}#{anchor}]] {} resolves to {resolved}, which has no anchor {anchor:?}.",
+                link_place(&place, line)
+            ),
+        ));
+    }
+
+    for path in query(
+        search,
+        "SELECT n.path FROM notes n \
+         WHERE n.role NOT IN ('hub', 'rules') AND n.area NOT IN ('Accounts', 'Life') \
+           AND NOT EXISTS (SELECT 1 FROM edges e \
+                WHERE e.place IS NULL AND e.resolved_path IS NOT NULL \
+                  AND e.resolved_path != e.source \
+                  AND (e.source = n.path OR e.resolved_path = n.path)) \
+         ORDER BY n.path",
+        [],
+        |r| r.get::<_, String>(0),
+    )? {
+        advisories.push(finding(
+            "orphan_note",
+            vec![path],
+            "No body link leads to or from another document.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// A bounded summary of a report: counts and the first findings, errors first.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HealthSummary {
+    pub error_count: usize,
+    pub advisory_count: usize,
+    pub top: Vec<Finding>,
+}
+
+impl HealthReport {
+    pub fn summary(&self, top: usize) -> HealthSummary {
+        HealthSummary {
+            error_count: self.error_count,
+            advisory_count: self.advisory_count,
+            top: self
+                .errors
+                .iter()
+                .chain(&self.advisories)
+                .take(top)
+                .cloned()
+                .collect(),
+        }
+    }
+}

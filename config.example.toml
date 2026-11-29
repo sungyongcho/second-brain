@@ -1,0 +1,48 @@
+# Second Brain configuration.
+#
+# Copy to $XDG_CONFIG_HOME/second-brain/config.toml (usually ~/.config/second-brain/config.toml),
+# or pass --config <path>, or set SECOND_BRAIN_CONFIG. `second-brain init-vault <dir>
+# --write-config <path>` writes a minimal file for you. Validate any edit with
+# `second-brain check-config`.
+
+# Required: the Vault, an absolute path to the top-level work tree of a Git repository.
+vault_path = "/srv/second-brain/vault"
+
+# Optional: where the SQLite databases live (state, search, vectors, metrics). Never inside the
+# Vault, also through a symlink. Default: $XDG_STATE_HOME/second-brain, else
+# ~/.local/state/second-brain.
+state_path = "/srv/second-brain/state"
+
+# Note size, in Unicode characters. Past soft_doc_chars, health and write advise splitting;
+# creating or growing a note past max_doc_chars is refused.
+soft_doc_chars = 8000
+max_doc_chars = 16000
+
+# A `verified` date older than this many days is reported by health.
+verified_days = 90
+# A running slice whose last commit is older than this many days is reported by health.
+stale_slice_days = 14
+# A refused write leaves a followup; it expires after this many days.
+followup_ttl_days = 7
+
+# Bounds of `context <owner>`: recent logs and the total bytes of their text.
+context_max_logs = 10
+context_max_bytes = 24576
+
+# The optional vector lane (only in builds with `--features embed`).
+embed = false
+
+# Only for filesystems without atomic exchange (see docs/filesystem-support.md). A concurrent
+# editor save can then be lost; leave false unless `second-brain doctor` says you must.
+allow_non_exchange_rename = false
+
+# Extra sign-in providers for Accounts/ `login_method`, beside X, Twitter, Apple ID, Google and
+# GitHub.
+# [vault.sign_in_providers.Example]
+# login = ["Example"]            # matched where no ASCII letter or digit touches it
+# login_anywhere = []            # matched anywhere
+# services = ['\bExample\b']     # the provider's own services
+
+[governance]
+# Every write needs the owner's approval and flows through propose.
+gate_all_writes = false

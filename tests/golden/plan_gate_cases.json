@@ -1,0 +1,4839 @@
+{
+  "schema": 1,
+  "about": {
+    "inputs": "synthetic only",
+    "size_limit_note": "cases judged with the hard cap of 16000 characters"
+  },
+  "transition_table": [
+    {
+      "from": "planned",
+      "to": "in_progress",
+      "legal": true
+    },
+    {
+      "from": "planned",
+      "to": "implemented",
+      "legal": false
+    },
+    {
+      "from": "planned",
+      "to": "deployed",
+      "legal": false
+    },
+    {
+      "from": "planned",
+      "to": "observing",
+      "legal": false
+    },
+    {
+      "from": "planned",
+      "to": "held",
+      "legal": true
+    },
+    {
+      "from": "planned",
+      "to": "completed",
+      "legal": false
+    },
+    {
+      "from": "planned",
+      "to": "cancelled",
+      "legal": true
+    },
+    {
+      "from": "in_progress",
+      "to": "planned",
+      "legal": false
+    },
+    {
+      "from": "in_progress",
+      "to": "implemented",
+      "legal": true
+    },
+    {
+      "from": "in_progress",
+      "to": "deployed",
+      "legal": true
+    },
+    {
+      "from": "in_progress",
+      "to": "observing",
+      "legal": true
+    },
+    {
+      "from": "in_progress",
+      "to": "held",
+      "legal": true
+    },
+    {
+      "from": "in_progress",
+      "to": "completed",
+      "legal": true
+    },
+    {
+      "from": "in_progress",
+      "to": "cancelled",
+      "legal": true
+    },
+    {
+      "from": "implemented",
+      "to": "planned",
+      "legal": false
+    },
+    {
+      "from": "implemented",
+      "to": "in_progress",
+      "legal": true
+    },
+    {
+      "from": "implemented",
+      "to": "deployed",
+      "legal": true
+    },
+    {
+      "from": "implemented",
+      "to": "observing",
+      "legal": true
+    },
+    {
+      "from": "implemented",
+      "to": "held",
+      "legal": true
+    },
+    {
+      "from": "implemented",
+      "to": "completed",
+      "legal": true
+    },
+    {
+      "from": "implemented",
+      "to": "cancelled",
+      "legal": true
+    },
+    {
+      "from": "deployed",
+      "to": "planned",
+      "legal": false
+    },
+    {
+      "from": "deployed",
+      "to": "in_progress",
+      "legal": true
+    },
+    {
+      "from": "deployed",
+      "to": "implemented",
+      "legal": true
+    },
+    {
+      "from": "deployed",
+      "to": "observing",
+      "legal": true
+    },
+    {
+      "from": "deployed",
+      "to": "held",
+      "legal": true
+    },
+    {
+      "from": "deployed",
+      "to": "completed",
+      "legal": true
+    },
+    {
+      "from": "deployed",
+      "to": "cancelled",
+      "legal": true
+    },
+    {
+      "from": "observing",
+      "to": "planned",
+      "legal": false
+    },
+    {
+      "from": "observing",
+      "to": "in_progress",
+      "legal": true
+    },
+    {
+      "from": "observing",
+      "to": "implemented",
+      "legal": true
+    },
+    {
+      "from": "observing",
+      "to": "deployed",
+      "legal": true
+    },
+    {
+      "from": "observing",
+      "to": "held",
+      "legal": true
+    },
+    {
+      "from": "observing",
+      "to": "completed",
+      "legal": true
+    },
+    {
+      "from": "observing",
+      "to": "cancelled",
+      "legal": true
+    },
+    {
+      "from": "held",
+      "to": "planned",
+      "legal": false
+    },
+    {
+      "from": "held",
+      "to": "in_progress",
+      "legal": true
+    },
+    {
+      "from": "held",
+      "to": "implemented",
+      "legal": false
+    },
+    {
+      "from": "held",
+      "to": "deployed",
+      "legal": false
+    },
+    {
+      "from": "held",
+      "to": "observing",
+      "legal": false
+    },
+    {
+      "from": "held",
+      "to": "completed",
+      "legal": false
+    },
+    {
+      "from": "held",
+      "to": "cancelled",
+      "legal": true
+    },
+    {
+      "from": "completed",
+      "to": "planned",
+      "legal": false
+    },
+    {
+      "from": "completed",
+      "to": "in_progress",
+      "legal": false
+    },
+    {
+      "from": "completed",
+      "to": "implemented",
+      "legal": false
+    },
+    {
+      "from": "completed",
+      "to": "deployed",
+      "legal": false
+    },
+    {
+      "from": "completed",
+      "to": "observing",
+      "legal": false
+    },
+    {
+      "from": "completed",
+      "to": "held",
+      "legal": false
+    },
+    {
+      "from": "completed",
+      "to": "cancelled",
+      "legal": false
+    },
+    {
+      "from": "cancelled",
+      "to": "planned",
+      "legal": false
+    },
+    {
+      "from": "cancelled",
+      "to": "in_progress",
+      "legal": false
+    },
+    {
+      "from": "cancelled",
+      "to": "implemented",
+      "legal": false
+    },
+    {
+      "from": "cancelled",
+      "to": "deployed",
+      "legal": false
+    },
+    {
+      "from": "cancelled",
+      "to": "observing",
+      "legal": false
+    },
+    {
+      "from": "cancelled",
+      "to": "held",
+      "legal": false
+    },
+    {
+      "from": "cancelled",
+      "to": "completed",
+      "legal": false
+    }
+  ],
+  "cases": [
+    {
+      "name": "transition_planned_to_in_progress",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nMoved to in_progress for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_planned_to_implemented",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nMoved to implemented for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "transition_invalid",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "planned does not go to implemented"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_planned_to_deployed",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: deployed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nMoved to deployed for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "transition_invalid",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "planned does not go to deployed"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_planned_to_observing",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: observing\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nMoved to observing for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "transition_invalid",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "planned does not go to observing"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_planned_to_held",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nMoved to held for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_planned_to_completed",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nMoved to completed for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "transition_invalid",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "planned does not go to completed"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_planned_to_cancelled",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nMoved to cancelled for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_in_progress_to_planned",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to planned for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "back_to_planned",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "in_progress does not return to planned"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_in_progress_to_implemented",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to implemented for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_in_progress_to_deployed",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: deployed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to deployed for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_in_progress_to_observing",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: observing\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to observing for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_in_progress_to_held",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to held for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_in_progress_to_completed",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to completed for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_in_progress_to_cancelled",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to cancelled for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_implemented_to_planned",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to planned for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "back_to_planned",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "implemented does not return to planned"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_implemented_to_in_progress",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to in_progress for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_implemented_to_deployed",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: deployed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to deployed for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_implemented_to_observing",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: observing\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to observing for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_implemented_to_held",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to held for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_implemented_to_completed",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to completed for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_implemented_to_cancelled",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to cancelled for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_deployed_to_planned",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: deployed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to planned for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "back_to_planned",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "deployed does not return to planned"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_deployed_to_in_progress",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: deployed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to in_progress for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_deployed_to_implemented",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: deployed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to implemented for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_deployed_to_observing",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: deployed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: observing\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to observing for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_deployed_to_held",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: deployed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to held for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_deployed_to_completed",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: deployed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to completed for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_deployed_to_cancelled",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: deployed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to cancelled for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_observing_to_planned",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: observing\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to planned for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "back_to_planned",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "observing does not return to planned"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_observing_to_in_progress",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: observing\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to in_progress for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_observing_to_implemented",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: observing\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to implemented for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_observing_to_deployed",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: observing\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: deployed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to deployed for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_observing_to_held",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: observing\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to held for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_observing_to_completed",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: observing\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to completed for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_observing_to_cancelled",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: observing\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to cancelled for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_held_to_planned",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to planned for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "back_to_planned",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "held does not return to planned"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_held_to_in_progress",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to in_progress for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_held_to_implemented",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to implemented for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "transition_invalid",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "held does not go to implemented; a held slice that has not started goes only to in_progress"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_held_to_deployed",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: deployed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to deployed for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "transition_invalid",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "held does not go to deployed; a held slice that has not started goes only to in_progress"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_held_to_observing",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: observing\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to observing for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "transition_invalid",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "held does not go to observing; a held slice that has not started goes only to in_progress"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_held_to_completed",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to completed for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "transition_invalid",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "held does not go to completed; a held slice that has not started goes only to in_progress"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_held_to_cancelled",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to cancelled for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_completed_to_planned",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to planned for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a completed slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_completed_to_in_progress",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to in_progress for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a completed slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_completed_to_implemented",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to implemented for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a completed slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_completed_to_deployed",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: deployed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to deployed for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a completed slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_completed_to_observing",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: observing\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to observing for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a completed slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_completed_to_held",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to held for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a completed slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_completed_to_cancelled",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to cancelled for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a completed slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_cancelled_to_planned",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to planned for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a cancelled slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_cancelled_to_in_progress",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to in_progress for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a cancelled slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_cancelled_to_implemented",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to implemented for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a cancelled slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_cancelled_to_deployed",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: deployed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to deployed for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a cancelled slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_cancelled_to_observing",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: observing\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to observing for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a cancelled slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_cancelled_to_held",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to held for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a cancelled slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "transition_cancelled_to_completed",
+      "purpose": "slice state transition with an appended State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted for the synthetic test.\n\nMoved to completed for the synthetic test.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a cancelled slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "held_not_started_to_implemented",
+      "purpose": "a held slice that never started goes only to in_progress",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nHeld before starting.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nHeld before starting.\n\nImplemented.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {
+        "Projects/acme/plans/alpha/slices/a1.md": false
+      },
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "transition_invalid",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "held does not go to implemented; a held slice that has not started goes only to in_progress"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "held_started_to_implemented",
+      "purpose": "a held slice that started before may resume to any running state",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nHeld.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nHeld.\n\nImplemented.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {
+        "Projects/acme/plans/alpha/slices/a1.md": true
+      },
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "held_not_started_done_when_change_on_first_start",
+      "purpose": "a first start keeps the Done When",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nHeld.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nSomething else.\n\n## State Changes\n\nHeld.\n\nStarted.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {
+        "Projects/acme/plans/alpha/slices/a1.md": false
+      },
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "done_when_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a first start keeps the ## Done When an earlier write set"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "held_started_done_when_change",
+      "purpose": "a started held slice never changes its Done When",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nHeld.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: held\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nSomething else.\n\n## State Changes\n\nStarted.\n\nHeld.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {
+        "Projects/acme/plans/alpha/slices/a1.md": true
+      },
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "done_when_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "the ## Done When of a slice that has started never changes"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "done_when_changed_running",
+      "purpose": "a started slice never changes Done When",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nMoved goalposts.\n\n## State Changes\n\nStarted.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "done_when_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "the ## Done When of a slice that has started never changes"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "done_when_changed_planned_ok",
+      "purpose": "a planned slice may change Done When",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nRefined criteria.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "done_when_missing_on_start",
+      "purpose": "a start needs Done When written by an earlier write",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nNow written.\n\n## State Changes\n\nStarted.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "done_when_missing",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "planned to in_progress needs the criteria of ## Done When written by an earlier write; an empty section holds none"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "state_reason_missing_no_paragraph",
+      "purpose": "a state change appends its reason",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "state_reason_missing",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "planned to in_progress adds no paragraph to ## State Changes or removes an earlier one; a state change appends its reason there"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "state_reason_removed_same_state",
+      "purpose": "a write in the same state never removes a State Changes paragraph",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nProgress.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "state_reason_missing",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a in_progress write removes a paragraph from ## State Changes; reasons are appended"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "state_reason_rewritten_on_transition",
+      "purpose": "rewriting an existing State Changes entry",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: in_progress\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: implemented\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted differently.\n\nImplemented.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "state_reason_missing",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "in_progress to implemented adds no paragraph to ## State Changes or removes an earlier one; a state change appends its reason there"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "finished_changed_edit",
+      "purpose": "a finished slice keeps its content",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nCompleted.\n\nSee [[Notes/reference]] for background.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nCompleted.\n\nSee [[Notes/reference]] for more background.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a completed slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "finished_mechanical_rewrite_on_move",
+      "purpose": "exact inbound-link rewrite of a moved target is the sole exemption",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nCompleted.\n\nSee [[Notes/reference]] for background.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Notes/reference.md": null,
+        "Notes/renamed.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nCompleted.\n\nSee [[Notes/renamed]] for background.\n"
+        }
+      },
+      "successors": {},
+      "moves": {
+        "Notes/reference.md": "Notes/renamed.md"
+      },
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {
+          "Notes/reference.md": [
+            "deletion"
+          ]
+        }
+      }
+    },
+    {
+      "name": "finished_mechanical_rewrite_on_retire",
+      "purpose": "exact inbound-link rewrite of a retired target is exempt too",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nCompleted.\n\nSee [[Notes/reference]] for background.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Notes/reference.md": null,
+        "Notes/renamed.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nCompleted.\n\nSee [[Notes/renamed]] for background.\n"
+        }
+      },
+      "successors": {
+        "Notes/reference.md": "Notes/renamed.md"
+      },
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {
+          "Notes/reference.md": [
+            "deletion"
+          ]
+        }
+      }
+    },
+    {
+      "name": "finished_rewrite_plus_edit_refused",
+      "purpose": "a rewrite plus any other edit is not mechanical",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nCompleted.\n\nSee [[Notes/reference]] for background.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Notes/reference.md": null,
+        "Notes/renamed.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nCompleted with edits.\n\nSee [[Notes/renamed]] for background.\n"
+        }
+      },
+      "successors": {},
+      "moves": {
+        "Notes/reference.md": "Notes/renamed.md"
+      },
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a completed slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {
+          "Notes/reference.md": [
+            "deletion"
+          ]
+        }
+      }
+    },
+    {
+      "name": "finished_deleted",
+      "purpose": "a finished slice is never deleted",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nCompleted.\n\nSee [[Notes/reference]] for background.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": null
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a completed slice keeps its state, content and path"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {
+          "Projects/acme/plans/alpha/slices/a1.md": [
+            "deletion"
+          ]
+        }
+      }
+    },
+    {
+      "name": "finished_moved",
+      "purpose": "a finished slice is never moved",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nCompleted.\n\nSee [[Notes/reference]] for background.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": null,
+        "Projects/acme/plans/alpha/slices/a9.md": {
+          "text": "---\nstate: completed\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n\nCompleted.\n\nSee [[Notes/reference]] for background.\n"
+        }
+      },
+      "successors": {},
+      "moves": {
+        "Projects/acme/plans/alpha/slices/a1.md": "Projects/acme/plans/alpha/slices/a9.md"
+      },
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "finished_changed",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a completed slice keeps its state, content and path"
+          },
+          {
+            "code": "transition_invalid",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a9.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a slice is posted planned, not completed"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {
+          "Projects/acme/plans/alpha/slices/a1.md": [
+            "deletion"
+          ]
+        }
+      }
+    },
+    {
+      "name": "posted_not_planned",
+      "purpose": "a slice is posted planned",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: in_progress\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nGo.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "transition_invalid",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a2.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a slice is posted planned, not in_progress"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "slice_cycle_same_plan",
+      "purpose": "slice dependency cycle within one plan",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\ndepends_on:\n  - '[[Projects/acme/plans/alpha/slices/a1]]'\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\ndepends_on:\n  - '[[Projects/acme/plans/alpha/slices/a2]]'\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "dependency_cycle",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": "Projects/acme/plans/alpha/slices/a2.md",
+            "quantity": null,
+            "detail": "depends_on: [[Projects/acme/plans/alpha/slices/a2]] closes a cycle through the plans and their slices"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "dependency_self",
+      "purpose": "depends_on names itself",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\ndepends_on:\n  - '[[Projects/acme/plans/alpha/slices/a1]]'\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\ndepends_on:\n  - '[[Projects/acme/plans/alpha/slices/a1]]'\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "dependency_self",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "depends_on names the document itself"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "cross_plan_slice_cycle",
+      "purpose": "slice of alpha depends on a slice of beta while beta depends on alpha",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        },
+        "Projects/acme/plans/beta/beta.md": {
+          "text": "---\ndepends_on:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Beta\n\nThe Beta plan.\n"
+        },
+        "Projects/acme/plans/beta/slices/b1.md": {
+          "text": "---\nstate: planned\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\ndepends_on:\n  - '[[Projects/acme/plans/beta/slices/b1]]'\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "rank_inverts_dependency",
+            "effect": "block",
+            "path": "Projects/acme/TODO.md",
+            "line": null,
+            "field": null,
+            "constraint": "Projects/acme/plans/alpha/alpha.md Projects/acme/plans/beta/beta.md",
+            "quantity": null,
+            "detail": "[[Projects/acme/plans/alpha/alpha]] stands before [[Projects/acme/plans/beta/beta]], which it waits for"
+          },
+          {
+            "code": "dependency_cycle",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a1.md",
+            "line": null,
+            "field": null,
+            "constraint": "Projects/acme/plans/beta/slices/b1.md",
+            "quantity": null,
+            "detail": "depends_on: [[Projects/acme/plans/beta/slices/b1]] closes a cycle through the plans and their slices"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "plan_cycle",
+      "purpose": "two plans depend on each other",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        },
+        "Projects/acme/plans/beta/beta.md": {
+          "text": "---\ndepends_on:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Beta\n\nThe Beta plan.\n"
+        },
+        "Projects/acme/plans/beta/slices/b1.md": {
+          "text": "---\nstate: planned\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "---\ndepends_on:\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Alpha\n\nThe Alpha plan.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "rank_inverts_dependency",
+            "effect": "block",
+            "path": "Projects/acme/TODO.md",
+            "line": null,
+            "field": null,
+            "constraint": "Projects/acme/plans/alpha/alpha.md Projects/acme/plans/beta/beta.md",
+            "quantity": null,
+            "detail": "[[Projects/acme/plans/alpha/alpha]] stands before [[Projects/acme/plans/beta/beta]], which it waits for"
+          },
+          {
+            "code": "dependency_cycle",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/alpha.md",
+            "line": null,
+            "field": null,
+            "constraint": "Projects/acme/plans/beta/beta.md",
+            "quantity": null,
+            "detail": "depends_on: [[Projects/acme/plans/beta/beta]] closes a cycle through the plans and their slices"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "cross_plan_ok",
+      "purpose": "a later plan slice may depend on an earlier plan slice",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        },
+        "Projects/acme/plans/beta/beta.md": {
+          "text": "---\ndepends_on:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Beta\n\nThe Beta plan.\n"
+        },
+        "Projects/acme/plans/beta/slices/b1.md": {
+          "text": "---\nstate: planned\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/beta/slices/b1.md": {
+          "text": "---\nstate: planned\ndepends_on:\n  - '[[Projects/acme/plans/alpha/slices/a1]]'\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "plan_without_slices",
+      "purpose": "a plan is posted with at least one slice",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/plans/beta/beta.md": {
+          "text": "# Beta\n\nThe Beta plan.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "plan_without_slices",
+            "effect": "block",
+            "path": "Projects/acme/plans/beta/beta.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a plan is posted with at least one slice in slices/"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "order_missing",
+      "purpose": "an unfinished plan stands in the order",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/beta/beta.md": {
+          "text": "# Beta\n\nThe Beta plan.\n"
+        },
+        "Projects/acme/plans/beta/slices/b1.md": {
+          "text": "---\nstate: planned\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "order_missing",
+            "effect": "block",
+            "path": "Projects/acme/TODO.md",
+            "line": null,
+            "field": null,
+            "constraint": "Projects/acme/plans/beta/beta.md",
+            "quantity": null,
+            "detail": "the unfinished plan [[Projects/acme/plans/beta/beta]] stands in no order of Projects/acme/TODO.md"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "order_posted_last",
+      "purpose": "posting a plan last in the order",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/plans/beta/beta.md": {
+          "text": "# Beta\n\nThe Beta plan.\n"
+        },
+        "Projects/acme/plans/beta/slices/b1.md": {
+          "text": "---\nstate: planned\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": true,
+        "problems": [],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "new_plan_placement",
+      "purpose": "a new plan stands last in the order",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/beta/beta]]'\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/plans/beta/beta.md": {
+          "text": "# Beta\n\nThe Beta plan.\n"
+        },
+        "Projects/acme/plans/beta/slices/b1.md": {
+          "text": "---\nstate: planned\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "new_plan_placement",
+            "effect": "block",
+            "path": "Projects/acme/TODO.md",
+            "line": null,
+            "field": null,
+            "constraint": "Projects/acme/plans/beta/beta.md",
+            "quantity": null,
+            "detail": "[[Projects/acme/plans/beta/beta]], which the order did not hold before this change set, stands at the last place the rank rule allows: last when no entry depends on it, otherwise immediately before the first entry that depends on it"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "order_duplicated",
+      "purpose": "a plan listed twice",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "order_duplicated",
+            "effect": "block",
+            "path": "Projects/acme/TODO.md",
+            "line": null,
+            "field": null,
+            "constraint": "Projects/acme/plans/alpha/alpha.md",
+            "quantity": 2,
+            "detail": "order: [[Projects/acme/plans/alpha/alpha]] is listed 2 times; a plan stands once in the order"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "rank_inverts_dependency",
+      "purpose": "a plan before one it depends on",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        },
+        "Projects/acme/plans/beta/beta.md": {
+          "text": "---\ndepends_on:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Beta\n\nThe Beta plan.\n"
+        },
+        "Projects/acme/plans/beta/slices/b1.md": {
+          "text": "---\nstate: planned\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/beta/beta]]'\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "move_why_unchanged",
+            "effect": "block",
+            "path": "Projects/acme/TODO.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "a move in the order writes its reason anew in ## Order, which this change set leaves as it was or without a reason"
+          },
+          {
+            "code": "rank_inverts_dependency",
+            "effect": "block",
+            "path": "Projects/acme/TODO.md",
+            "line": null,
+            "field": null,
+            "constraint": "Projects/acme/plans/beta/beta.md Projects/acme/plans/alpha/alpha.md",
+            "quantity": null,
+            "detail": "[[Projects/acme/plans/beta/beta]] stands before [[Projects/acme/plans/alpha/alpha]], which it waits for"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "slice_without_plan",
+      "purpose": "a slice needs its plan",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/ghost/slices/g1.md": {
+          "text": "---\nstate: planned\n---\n# G1\n\nSlice G1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "slice_without_plan",
+            "effect": "block",
+            "path": "Projects/acme/plans/ghost/slices/g1.md",
+            "line": null,
+            "field": null,
+            "constraint": null,
+            "quantity": null,
+            "detail": "the slice has no plan at Projects/acme/plans/ghost/ghost.md"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "dependency_unsatisfied_on_start",
+      "purpose": "a first start waits for the dependencies of its plan",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        },
+        "Projects/acme/plans/beta/beta.md": {
+          "text": "---\ndepends_on:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Beta\n\nThe Beta plan.\n"
+        },
+        "Projects/acme/plans/beta/slices/b1.md": {
+          "text": "---\nstate: planned\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/beta/slices/b1.md": {
+          "text": "---\nstate: in_progress\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nStarted.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "dependency_unsatisfied",
+            "effect": "block",
+            "path": "Projects/acme/plans/beta/slices/b1.md",
+            "line": null,
+            "field": null,
+            "constraint": "Projects/acme/plans/alpha/alpha.md",
+            "quantity": null,
+            "detail": "[[Projects/acme/plans/alpha/alpha]] is not completed; a first start waits for it or names it in a paragraph added to ## State Changes"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "dependency_cancelled",
+      "purpose": "written work keeps no dependency on work cancelled before",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nCancelled.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\ndepends_on:\n  - '[[Projects/acme/plans/alpha/slices/a1]]'\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "dependency_cancelled",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a2.md",
+            "line": null,
+            "field": null,
+            "constraint": "Projects/acme/plans/alpha/slices/a1.md",
+            "quantity": null,
+            "detail": "depends_on: [[Projects/acme/plans/alpha/slices/a1]] was cancelled before this change set; unfinished work keeps no dependency on it"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "slice_in_cancelled_plan",
+      "purpose": "a cancelled plan is revived as a new plan",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder: []\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nCancelled.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "order_missing",
+            "effect": "block",
+            "path": "Projects/acme/TODO.md",
+            "line": null,
+            "field": null,
+            "constraint": "Projects/acme/plans/alpha/alpha.md",
+            "quantity": null,
+            "detail": "the unfinished plan [[Projects/acme/plans/alpha/alpha]] stands in no order of Projects/acme/TODO.md"
+          },
+          {
+            "code": "slice_in_cancelled_plan",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a2.md",
+            "line": null,
+            "field": null,
+            "constraint": "Projects/acme/plans/alpha/alpha.md",
+            "quantity": null,
+            "detail": "every slice of Projects/acme/plans/alpha/alpha.md was cancelled; a cancelled plan is revived as a new plan"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "follower_unhandled_on_cancel",
+      "purpose": "a cancellation settles its unfinished followers",
+      "base_files": {
+        "Notes/reference.md": {
+          "text": "# Reference\n\nA plain synthetic reference note.\n"
+        },
+        "PRINCIPAL.md": {
+          "text": "# Principal\n\nOperating principles for the synthetic test Vault.\n"
+        },
+        "Projects/acme/RULES.md": {
+          "text": "# Acme Rules\n\nRules of the synthetic acme project.\n"
+        },
+        "Projects/acme/TODO.md": {
+          "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
+        },
+        "Projects/acme/acme.md": {
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+        },
+        "Projects/acme/plans/alpha/alpha.md": {
+          "text": "# Alpha\n\nThe Alpha plan.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: planned\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        },
+        "Projects/acme/plans/alpha/slices/a2.md": {
+          "text": "---\nstate: planned\ndepends_on:\n  - '[[Projects/acme/plans/alpha/slices/a1]]'\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+        }
+      },
+      "changes": {
+        "Projects/acme/plans/alpha/slices/a1.md": {
+          "text": "---\nstate: cancelled\n---\n# A1\n\nSlice A1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nCancelled.\n"
+        }
+      },
+      "successors": {},
+      "moves": {},
+      "started": {},
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "follower_unhandled",
+            "effect": "block",
+            "path": "Projects/acme/plans/alpha/slices/a2.md",
+            "line": null,
+            "field": null,
+            "constraint": "Projects/acme/plans/alpha/slices/a1.md",
+            "quantity": null,
+            "detail": "[[Projects/acme/plans/alpha/slices/a1]] is cancelled in this change set; its unfinished follower is cancelled or rewritten in the same change set, never left depending on it"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    }
+  ],
+  "counts": {
+    "cases": 89,
+    "transitions": 56,
+    "legal_transitions": 29
+  }
+}

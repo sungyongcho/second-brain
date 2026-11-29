@@ -1,0 +1,28 @@
+[package]
+name = "sb-search"
+description = "Hybrid lexical, structural graph and optional vector search over the Vault index."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# Optional pure-Rust cosine scan over BLOB vectors in vectors.sqlite (no sqlite-vec C
+# extension) and the multilingual-e5-small encoder through fastembed (ONNX Runtime).
+embed = ["dep:fastembed"]
+
+[dependencies]
+sb-core.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+fastembed = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+sb-testkit.workspace = true

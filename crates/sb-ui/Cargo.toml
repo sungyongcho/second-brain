@@ -1,0 +1,34 @@
+[package]
+name = "sb-ui"
+description = "Optional native-only loopback viewer for proposals and status."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["server"]
+# The loopback HTTP viewer. Off, the crate keeps only the status report and HTML rendering.
+server = ["dep:axum", "dep:tokio"]
+
+[dependencies]
+sb-core.workspace = true
+sb-search.workspace = true
+rusqlite.workspace = true
+axum = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+tempfile.workspace = true
+sb-testkit.workspace = true
+
+[[test]]
+name = "ui"
+required-features = ["server"]

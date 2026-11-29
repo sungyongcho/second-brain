@@ -1,0 +1,204 @@
+# Architecture
+
+Second Brain is one executable. This note is the storage and process design that executable
+implements. Numbers below are constants or checks in the repository, not timings measured for
+this document. The session-start latency bounds live in [hooks.md](hooks.md).
+
+## Shape of the system
+
+There is no daemon and no network listener in the default path. `second-brain` is the CLI, the
+stdio MCP server, the session-start hook and, when the `ui` feature is on, the loopback viewer.
+Each MCP client starts its own `second-brain mcp` process. `second-brain hook session-start` is
+another process of the same binary. `second-brain ui` is a foreground process that binds a
+loopback address only while it runs. A build with `--no-default-features` omits the `ui`
+command; that is the container image.
+
+## Source of truth
+
+The Vault is a directory of Markdown files in a Git repository. A successful write is one Git
+commit, created with `commit-tree` and moved onto the branch with an expected-old-OID
+`update-ref` (`crates/sb-core/src/turn/mod.rs`, step 8). Every database is either a projection
+of those files or workflow state that Git does not hold. `index --rebuild` recreates the search
+projection from the files.
+
+## Storage
+
+A default build uses three SQLite files under the state directory. A fourth exists only when an
+`embed` build stores vectors. All four open in WAL mode (`PRAGMA journal_mode = WAL`), with
+foreign keys on. `crates/sb-core/src/storage/mod.rs` sets `synchronous` and the busy timeout per
+file. `crates/sb-core/tests/storage.rs` (`every_open_sets_pragmas_modes_and_meta`) checks the
+values below. `synchronous=FULL` is SQLite's `2`, `NORMAL` is `1`.
+
+Each file is created on first use. `state.sqlite` and `search.sqlite` appear on the first index,
+write or recovery (`Core::open_dbs`), `metrics.sqlite` on the first counted call, and
+`vectors.sqlite` only when an `embed` build runs `embed-pending`
+(`sb_search::vectors::open_store`, compiled only with that feature).
+
+| File | What it holds | If it is lost | `synchronous` | Busy timeout | Who writes it | In `backup` |
+|---|---|---|---|---|---|---|
+| `state.sqlite` | Proposals, the request ledger, followups, the `settled_commit` checkpoint | Pending proposals and followups are gone. `recover` inserts ledger rows again from `Request-Id` and `Input-Digest` trailers of Core commits still in history. It updates a proposal row only when that row is still there | `FULL` | 10 s | The writer: turns, `propose`, approval, `recover` | Yes. SQLite online backup of this file, plus a `git bundle` of the Vault |
+| `search.sqlite` | FTS5 (`notes_fts`, `chunks_fts`), the link graph, chunk text, the judge projection, `indexed_commit` | Rebuilt from the Vault by `index` or `index --rebuild`. Until then reads report `index_stale` | `NORMAL` | 10 s | The writer (`index`, step 10 of a turn, `recover`). A live read may refresh it after it takes the writer lock | No. `--verify-restore` rebuilds it |
+| `metrics.sqlite` | Per-day tool counts and per-path read and write counts. No query text and no note body | Counters start over. Calls keep working | `NORMAL` | 100 ms | CLI, MCP, the viewer and step 12 of a turn, each best-effort inside 100 ms | No |
+| `vectors.sqlite` | Little-endian `f32` BLOBs keyed by `(chunk_hash, embed_model)`. Present only with `embed` | Search uses BM25 and the graph and reports `vectors_used: false`. `embed-pending` fills it again | `NORMAL` | 5 s | `embed-pending` on an `embed` build | No |
+
+`metrics.sqlite` does not store a Vault id. The other three do.
+
+### Why not one file
+
+SQLite allows one writer per database file. The split is four separate files so that rule
+applies per file.
+
+- Only workflow state needs an `fsync` on every transaction. `state.sqlite` is `synchronous=FULL`.
+  Index, vector and counter writes are `NORMAL`, so they do not pay that `fsync`.
+  `crates/sb-core/src/sqlite.rs` states the same split: durable on every commit for state,
+  durable at checkpoints for the other three.
+- `index --rebuild` rewrites `search.sqlite` in place (`DELETE FROM notes`, a new `index_epoch`)
+  and does not update proposal rows. `index` does run `recover` first, and recovery may finish
+  an interrupted turn in `state.sqlite`. The rebuild itself leaves proposals alone.
+- Reads write too. Every CLI, MCP and viewer call adds to a counter, and a `pull` adds to a
+  per-path read count (`crates/sb-core/src/metrics.rs`). In one file, every read would be a
+  writer of the durable database: it would queue behind the write turn and pay its `fsync`. In
+  `metrics.sqlite` a counter write has 100 ms to open the file and write; past that it is
+  dropped and counted in `dropped_events`. Counting a read never waits on a write turn and
+  never delays one.
+- A writer of `metrics.sqlite` or `search.sqlite` does not take the lock of another file. A
+  counter write does not wait on an index transaction, and an index write does not wait on a
+  counter transaction. The session-start hook opens `search.sqlite` and `state.sqlite`
+  read-only and takes no writer lock, so it does not become a writer of either file.
+- `backup` copies the file that cannot be rebuilt: `state.sqlite`. The manifest lists
+  `search.sqlite`, `vectors.sqlite` and `metrics.sqlite` as excluded
+  (`crates/second-brain/src/backup.rs`).
+
+### Why SQLite
+
+One OS user, one machine, one binary. The library is bundled (`rusqlite` with `bundled`, SQLite
+3.51.3 or newer). There is no database process to install, open a port for, or keep running.
+A CLI command opens the files it needs and exits. The MCP server stays up for that client's
+session, on stdio, and the viewer stays up on loopback while it runs. Neither is a separate
+service to install.
+
+### Why vectors are BLOBs
+
+The vector lane does not load a SQLite vector extension. `vec_chunks.embedding` is a BLOB whose
+length is `embed_dim * 4`. The `embed` code encodes and decodes little-endian `f32` with
+`to_le_bytes` and `from_le_bytes` (`crates/sb-search/src/vectors.rs`). A query scores cosine
+similarity in Rust over the BLOBs of the eligible chunks, not inside SQL. The production model
+name and dimension are `multilingual-e5-small` and 384; those are constants in that file. The
+default build does not compile this module (`vectors_enabled` is false unless `embed` is on).
+
+Three reasons. SQLite stays stock: no loadable extension has to be built, shipped or registered
+on each connection. The query's filters run in SQL first, so the scan reads only the eligible
+chunks' BLOBs. And a plain table keyed by `(chunk_hash, embed_model)` lets the vectors of two
+models coexist and makes cleanup an ordinary `DELETE`. The cost is a scan that is linear in the
+eligible chunks, with no approximate index: it is sized for one person's Vault, not for millions
+of chunks.
+
+### What ties the files together
+
+The Vault id is a UUID written once at `<git-common-dir>/second-brain-vault-id`. Opening
+`state.sqlite`, `search.sqlite` or `vectors.sqlite` refuses `vault_mismatch` unless `meta`
+holds that id, and refuses `schema_version` unless `meta.schema_version` is `"1"`
+(`SCHEMA_VERSION` in `crates/sb-core/src/storage/mod.rs`). There is no upgrade of an older
+schema. `doctor` opens each of the four files that already exists, read-only, and reports
+whether that open succeeds. It also checks that every `request_ledger` row names a commit a ref
+can reach, which is the same history check as `backup --verify-restore`.
+
+### What the split costs
+
+Nothing wraps a Git commit and two database files in one transaction. The steps in
+`crates/sb-core/src/turn/mod.rs` are the consistency protocol.
+
+The commit point is step 8. `commit-tree` writes the commit, then `update-ref` moves the branch
+from the expected old OID. After that succeeds the turn returns `committed`, including when a
+later step fails. The `pending` list on the receipt names what is left for recovery. Order after
+the commit:
+
+1. Step 9 publishes the working tree by atomic exchange and advances `refs/second-brain/published`.
+2. Step 10 updates `search.sqlite` and sets `indexed_commit` to the new commit.
+3. Step 11 settles `state.sqlite` in one transaction (ledger row, proposal state, followups,
+   `settled_commit`) and advances `refs/second-brain/settled`.
+4. Step 12 increments `metrics.sqlite`. A failure here is dropped, not rolled back.
+
+`state.sqlite` is written earlier for a refusal (a followup) and for `propose` (the pending
+manifest). Those writes happen before step 8 and are not the commit point of a successful write.
+The ledger row for a committed request is inserted at step 11, after the Git commit.
+
+`recover` (turn step 2, and `second-brain recover`) finishes a crash. Under the writer lock it
+settles a publish journal left mid-swap, publishes Core commits that are not yet published,
+aligns the Git index, removes stray staging files whose bytes Git already has, brings
+`search.sqlite` to `HEAD`, then runs step 11 from the commit trailers. If `unfinished` is not
+empty, `recover` exits 1 with `"status": "incomplete"` and writes refuse `busy` until a later
+`recover` finishes.
+
+A lagging index is `index_stale`. The index-only view sets it when the commit `HEAD` names in
+the Git files differs from `meta.indexed_commit`. A live read tries the writer lock once,
+without waiting, and refreshes `search.sqlite` only when the lock is free and `HEAD` is settled
+(or only ordinary commits sit past a settled Core history). Otherwise it leaves the index and
+sets `index_stale`. Search copies that flag onto the response (`crates/sb-search/src/service.rs`).
+
+`search.sqlite` also has `index_epoch` and `index_generation`. Vector garbage collection refuses
+to delete BLOBs when either value changed during the scan, so an `index --rebuild` between the
+scan and the delete leaves vectors in place.
+
+## Write path
+
+A write, an approval, `index` and `recover` take an exclusive `flock` on
+`<git-common-dir>/second-brain-writer.lock` and wait up to 30 seconds (`WRITER_WAIT`). After
+that the command refuses `busy`.
+
+Under the lock the turn checks the SQLite floor and the Vault id, runs `recover`, replays a
+known `request_id` or refuses `request_conflict`, then refuses a dirty or unreadable target.
+It judges the change set (schema, wikilinks, size limits, the plan gate) and refuses
+`approval_required` for a gated change. The publication steps, the atomic exchange and the
+filesystems it was verified on are in [filesystem-support.md](filesystem-support.md). The commit,
+the index update and the settlement are the steps in the previous section.
+
+## Read path
+
+`hook session-start` uses the index-only view: read-only `search.sqlite` and `state.sqlite`,
+`HEAD` from the Git files, no `git` invocation, no Vault walk, no writer lock and no metrics
+write. The registration rules, the output formats and the latency gate are in
+[hooks.md](hooks.md).
+
+`search` ranks one eligible set on three axes and fuses them. Axis 1 is four BM25 lanes over
+FTS5 (notes, chunks, prefix, exact). Axis 2 is Personalized PageRank on the wikilink graph,
+seeded by the top lexical documents. Axis 3, only with `embed` and a query vector, is cosine
+over the eligible chunks' BLOBs. Fusion is weighted reciprocal rank,
+`score = sum of weight / (60 + rank)`, with the weights in `crates/sb-search/src/fuse.rs`.
+`pull` (and `read`) then reads the chosen document from disk, not from the index body. A
+revision that does not match the file refuses `stale`.
+
+Ranking is checked as an outcome, not only lane by lane. `crates/sb-search/tests/accuracy.rs`
+holds natural questions with the note that answers each: 30 must rank that note first, two
+questions with no answer must return nothing, and one paraphrase that the lexical lanes rank
+fourth stays in the file with that rank. Fused scores are rank-based, so they do not say how
+strong a match is, and there is no relevance floor: words shared with an unrelated note are
+enough for it to be returned.
+
+A live `health` or `context` may refresh `search.sqlite` under the rule in "What the split
+costs". It never writes `state.sqlite`.
+
+## Workspace layout
+
+Five crates. Dependencies point in one direction:
+
+`sb-core` ← `sb-search` ← `sb-ui` ← `second-brain`
+
+`second-brain` also depends on `sb-core` and `sb-search` directly. `sb-testkit` is a
+dev-dependency of the other crates and is not a dependency of the binary.
+
+`sb-core` does not depend on `sb-search` or `sb-ui`, so the crate that commits cannot call
+search or the viewer. `fastembed` is an optional dependency of `sb-search` behind the `embed`
+feature. `axum` and `tokio` are optional dependencies of `sb-ui` behind the `server` feature,
+which the binary's default `ui` feature turns on. Test support stays in `sb-testkit` and is not
+linked into `second-brain`.
+
+## Limits
+
+Atomic publication is verified on Linux ext4 and tmpfs. Other filesystems, including the macOS
+binding, are not verified by the suite. The tiers and the runtime probe are in
+[filesystem-support.md](filesystem-support.md). A failed probe refuses
+`unsupported_filesystem` unless the configuration opts into the non-atomic fallback.
+
+The schema check refuses a database whose `schema_version` is not `"1"`. This build does not
+migrate one.

@@ -1,0 +1,1121 @@
+//! `second-brain`: one local-first binary for Vault writes, search, MCP and CLI.
+//!
+//! Every command prints one JSON document, except the human-facing `status`,
+//! `proposals list` and `proposals show`, which print text unless `--json` is given. Success
+//! goes to stdout with exit code 0; a structured refusal goes to stdout with exit code 1; an
+//! error goes to stderr as `{"status": "error", "code": ..., "detail": ...}` with exit code 1.
+//!
+//! `approve`, `reject` and `ui` run the human-presence guard first: an interactive terminal on
+//! stdin and stdout and no coding-agent environment marker, else `human_presence_required`.
+//!
+//! `init-vault` runs before any configuration is loaded, and `hook session-start` prints
+//! nothing and exits 0 whenever it has no context to give.
+
+mod backup;
+mod doctor;
+mod hook;
+mod mcp;
+mod project;
+mod schema;
+mod starter;
+mod tools;
+
+use std::io::{BufRead, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
+
+use clap::{Parser, Subcommand};
+use sb_core::config::{Config, Environment};
+use sb_core::history;
+use sb_core::metrics::{Client, Metrics, Transport};
+use sb_core::proposals;
+use sb_core::session;
+use sb_core::turn::{ApprovedVia, Core, CoreOptions, Faults, Outcome, Refusal, RefusalCode};
+use sb_search::{Filters, PullRequest, SearchRequest};
+use serde_json::{Value as Json, json};
+
+use crate::tools::{Ctx, Failure, Output, to_json, with_status};
+
+#[derive(Parser)]
+#[command(
+    name = "second-brain",
+    version = concat!("release ", env!("CARGO_PKG_VERSION_MAJOR")),
+    about
+)]
+struct Cli {
+    /// The configuration file (default: $SECOND_BRAIN_CONFIG, else
+    /// $XDG_CONFIG_HOME/second-brain/config.toml).
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
+    /// The Vault directory (with no configuration file, every other setting is its default).
+    #[arg(long, global = true, value_name = "DIR")]
+    vault: Option<PathBuf>,
+    /// The state directory holding the SQLite databases.
+    #[arg(long, global = true, value_name = "DIR")]
+    state: Option<PathBuf>,
+    /// Print compact single-line JSON.
+    #[arg(long, global = true)]
+    json: bool,
+    /// The session id (default: $SECOND_BRAIN_SESSION, $CLAUDE_CODE_SESSION_ID, or the calling
+    /// process).
+    #[arg(long, global = true, value_name = "ID")]
+    session: Option<String>,
+    /// The calling client, counted in metrics.sqlite under a bounded label (claude-code, codex,
+    /// antigravity, devin, cursor, grok, opencode, cli, ui; anything else is unknown).
+    #[arg(long, global = true, value_name = "NAME")]
+    client: Option<String>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum ProposalsAction {
+    /// The pending proposals.
+    List {
+        /// Every proposal, decided ones included.
+        #[arg(long)]
+        all: bool,
+    },
+    /// One proposal's full unified diff (explicit changes and inbound link rewrites).
+    Show {
+        /// The proposal id or a unique prefix of it.
+        id: String,
+        /// Never color the diff.
+        #[arg(long)]
+        no_color: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProjectAction {
+    /// Every project owner: slug, status, repositories, running slices and notes.
+    List,
+    /// Scaffold `Projects/<slug>/{<slug>.md, RULES.md, TODO.md}` in one Core write.
+    Add {
+        slug: String,
+        /// The hub title (default: the slug's words capitalized).
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long, value_enum, default_value_t = project::NewStatus::Active)]
+        status: project::NewStatus,
+        /// An absolute Git root whose sessions this project owns (repeatable).
+        #[arg(long = "repo", value_name = "ABS-PATH")]
+        repos: Vec<PathBuf>,
+    },
+    /// End a project by setting its hub status.
+    Archive {
+        slug: String,
+        #[arg(long, value_enum, default_value_t = project::EndStatus::Completed)]
+        status: project::EndStatus,
+    },
+    /// Cancel a project and list inbound links; with --purge, propose deleting its files.
+    Delete {
+        slug: String,
+        /// Submit a deletion proposal for every file under `Projects/<slug>/`.
+        #[arg(long)]
+        purge: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum HookAction {
+    /// Index-only context for an agent session starting in a project repository.
+    SessionStart {
+        #[arg(long, value_enum, default_value_t = hook::HookFormat::Json)]
+        format: hook::HookFormat,
+    },
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Print build and runtime versions (bundled SQLite, optional features).
+    Version,
+    /// Create a Vault from the embedded English starter Vault (needs no configuration).
+    InitVault {
+        dest: PathBuf,
+        /// Also write a ready-to-use config.toml here (never overwrites a different file).
+        #[arg(long, value_name = "PATH")]
+        write_config: Option<PathBuf>,
+    },
+    /// Manage project owners.
+    Project {
+        #[command(subcommand)]
+        action: ProjectAction,
+    },
+    /// Client hooks.
+    Hook {
+        #[command(subcommand)]
+        action: HookAction,
+    },
+    /// Diagnose the runtime, the Vault, the state databases and the client configurations.
+    Doctor {
+        /// Also audit T3 Code provider profiles.
+        #[arg(long)]
+        t3: bool,
+        /// The T3 Code data directory (default: $HOME/.t3).
+        #[arg(long, value_name = "DIR")]
+        t3_root: Option<PathBuf>,
+    },
+    /// Validate the configuration, the Vault repository and the paths without changing them.
+    CheckConfig,
+    /// Snapshot state.sqlite and the Vault history; optionally prove the snapshot restores.
+    Backup {
+        /// The destination directory (default: <state_path>/backups).
+        #[arg(long, value_name = "DIR")]
+        dest: Option<PathBuf>,
+        /// Restore into a temporary directory and verify every artifact.
+        #[arg(long)]
+        verify_restore: bool,
+        /// Keep only the newest N managed snapshots.
+        #[arg(long, value_name = "N")]
+        retain: Option<usize>,
+    },
+    /// Bring search.sqlite up to the Vault, or rebuild it in place.
+    Index {
+        #[arg(long)]
+        rebuild: bool,
+    },
+    /// Commit a change set: a JSON request, or `-` to read it from stdin.
+    Write { request: String },
+    /// Submit a gated change set for the owner's review: a JSON request, or `-` for stdin.
+    Propose { request: String },
+    /// Withdraw a pending proposal this session submitted.
+    Withdraw { id: String, reason: String },
+    /// List pending proposals or show one proposal's diff.
+    Proposals {
+        #[command(subcommand)]
+        action: Option<ProposalsAction>,
+    },
+    /// Approve a pending proposal (interactive terminal only; asks for the proposal id).
+    Approve { id: String },
+    /// Reject a pending proposal (interactive terminal only).
+    Reject {
+        id: String,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Serve the native-only loopback viewer (interactive terminal only): on a per-launch
+    /// 127.x.y.z address on Linux, on 127.0.0.1 elsewhere. Absent from builds without the
+    /// `ui` feature (the container image).
+    #[cfg(feature = "ui")]
+    Ui {
+        /// The port (0 picks a free one).
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// A loopback address in 127.0.0.0/8 to bind instead of the per-launch one.
+        #[arg(long, value_name = "ADDR")]
+        bind: Option<String>,
+        /// Open the one-time link in the browser.
+        #[arg(long)]
+        open: bool,
+    },
+    /// Vault, index, governance, usage and health at a glance.
+    Status,
+    /// Write the MCP tool reference generated from the live registry.
+    McpDocs {
+        /// The file to write (default: print to stdout).
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+    },
+    /// The owners of the Vault, or one owner's working set.
+    Context {
+        owner: Option<String>,
+        /// Read the index only: no Git call, no stat walk, no writer lock.
+        #[arg(long)]
+        index_only: bool,
+    },
+    /// Errors and advisories, for the Vault or one owner.
+    Health { owner: Option<String> },
+    /// A document's commits, newest first, across moves and retirements.
+    History {
+        path: String,
+        #[arg(long, default_value_t = history::DEFAULT_LIMIT)]
+        limit: usize,
+    },
+    /// Finish an interrupted write turn.
+    Recover,
+    /// The rule documents and the role card for a path.
+    Rules { path: String },
+    /// Stage-1 hybrid search: compact previews, never full bodies.
+    Search {
+        /// The query (several words are joined with spaces).
+        #[arg(required = true, num_args = 1..)]
+        query: Vec<String>,
+        /// A path prefix, matched on whole segments.
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        area: Option<String>,
+        #[arg(long)]
+        role: Option<String>,
+        #[arg(long)]
+        tag: Option<String>,
+        #[arg(long, default_value_t = sb_search::search::DEFAULT_LIMIT)]
+        limit: usize,
+        /// Include finished slices and plans.
+        #[arg(long)]
+        include_finished: bool,
+    },
+    /// Stage-2 reader: a whole document, one section, or a line span.
+    #[command(alias = "read")]
+    Pull {
+        path: String,
+        /// Refuse as stale when the disk holds another revision.
+        #[arg(long)]
+        revision: Option<String>,
+        /// A heading breadcrumb such as "Server > Setup".
+        #[arg(long, conflicts_with = "lines")]
+        section: Option<String>,
+        /// A 1-based inclusive line span, `A:B`.
+        #[arg(long, value_name = "A:B", value_parser = parse_lines)]
+        lines: Option<(usize, usize)>,
+    },
+    /// Serve the tools over stdio (MCP, JSON-RPC 2.0).
+    Mcp {
+        #[arg(long, value_enum, default_value_t = mcp::Profile::Full)]
+        profile: mcp::Profile,
+    },
+    /// Encode indexed chunks that have no vector yet (`embed` builds only).
+    EmbedPending {
+        #[arg(long, default_value_t = 32)]
+        batch_size: usize,
+        /// Cap the encoder's threads.
+        #[arg(long)]
+        max_threads: Option<usize>,
+        /// Never download the model; fail when it is not cached.
+        #[arg(long)]
+        offline: bool,
+    },
+}
+
+fn parse_lines(text: &str) -> Result<(usize, usize), String> {
+    let (a, b) = text.split_once(':').unwrap_or((text, text));
+    let a: usize = a
+        .trim()
+        .parse()
+        .map_err(|_| format!("{text:?} is not A:B"))?;
+    let b: usize = b
+        .trim()
+        .parse()
+        .map_err(|_| format!("{text:?} is not A:B"))?;
+    Ok((a, b))
+}
+
+/// An absolute path without `.` or `..` segments, as the filesystem resolves it
+/// ([`sb_core::config::resolved`]): symlinked ancestors followed even where the path does not
+/// exist yet.
+fn absolute(path: &Path) -> Result<PathBuf, Failure> {
+    let joined = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| Failure::new("config", e))?
+            .join(path)
+    };
+    Ok(sb_core::config::resolved(&joined))
+}
+
+fn default_config_path() -> Option<PathBuf> {
+    let var = |k: &str| {
+        std::env::var_os(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(path) = var("SECOND_BRAIN_CONFIG") {
+        return Some(path);
+    }
+    if let Some(xdg) = var("XDG_CONFIG_HOME").filter(|p| p.is_absolute()) {
+        return Some(xdg.join("second-brain/config.toml"));
+    }
+    var("HOME")
+        .filter(|p| p.is_absolute())
+        .map(|h| h.join(".config/second-brain/config.toml"))
+}
+
+fn load_config(cli: &Cli) -> Result<Config, Failure> {
+    let env = Environment::from_process();
+    let vault = cli.vault.as_deref().map(absolute).transpose()?;
+    let state = cli.state.as_deref().map(absolute).transpose()?;
+    if let Some(path) = &cli.config {
+        return Ok(Config::load(path, &env)?.with_paths(vault.as_deref(), state.as_deref())?);
+    }
+    if let Some(vault) = &vault {
+        return Ok(Config::from_paths(vault, state.as_deref(), &env)?);
+    }
+    let path = default_config_path().ok_or_else(|| {
+        Failure::new(
+            "config",
+            "no configuration: pass --config <path> or --vault <dir>",
+        )
+    })?;
+    if !path.is_file() {
+        return Err(Failure::new(
+            "config",
+            format!(
+                "no configuration at {}: pass --config <path> or --vault <dir>",
+                path.display()
+            ),
+        ));
+    }
+    Ok(Config::load(&path, &env)?.with_paths(None, state.as_deref())?)
+}
+
+fn read_request(arg: &str) -> Result<String, Failure> {
+    if arg != "-" {
+        return Ok(arg.to_owned());
+    }
+    let mut text = String::new();
+    std::io::stdin()
+        .read_to_string(&mut text)
+        .map_err(|e| Failure::new("invalid_request", format!("cannot read stdin: {e}")))?;
+    Ok(text)
+}
+
+/// Text a command prints as is (`status`, `proposals list`, `proposals show`).
+enum Printed {
+    Output(Output),
+    Text(String),
+}
+
+impl From<Output> for Printed {
+    fn from(o: Output) -> Printed {
+        Printed::Output(o)
+    }
+}
+
+fn client_label(cli: &Cli, default: Client) -> Client {
+    cli.client
+        .as_deref()
+        .map(Client::normalize)
+        .unwrap_or(default)
+}
+
+fn ctx_of(cli: &Cli, config: &Config) -> Ctx {
+    let mut ctx = Ctx::new(config.clone(), cli.session.clone());
+    ctx.client = client_label(cli, Client::Cli);
+    ctx
+}
+
+fn real_env(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// The human-presence guard over the real terminal and environment.
+fn presence() -> Result<(), Box<Refusal>> {
+    proposals::check_human_presence(
+        &real_env,
+        std::io::stdin().is_terminal(),
+        std::io::stdout().is_terminal(),
+    )
+}
+
+fn color_wanted(no_color: bool) -> bool {
+    !no_color && std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
+}
+
+fn age(now: f64, at: f64) -> String {
+    let secs = (now - at).max(0.0) as u64;
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3_600 => format!("{}m", secs / 60),
+        3_600..86_400 => format!("{}h", secs / 3_600),
+        _ => format!("{}d", secs / 86_400),
+    }
+}
+
+fn list_text(list: &[proposals::Proposal]) -> String {
+    if list.is_empty() {
+        return "No proposal matches.\n".to_owned();
+    }
+    let now = session::now();
+    let mut out = String::new();
+    for p in list {
+        let kinds: std::collections::BTreeSet<&String> = p.approvals.values().flatten().collect();
+        out.push_str(&format!(
+            "{}  {:<9}  {:>4}  {}  [{}]\n    {}\n    {}\n",
+            p.request_id,
+            p.state,
+            age(now, p.created_at),
+            proposals::escape_controls(&p.session),
+            kinds.into_iter().cloned().collect::<Vec<_>>().join(", "),
+            proposals::escape_controls(&p.request_reason),
+            proposals::escape_controls(&p.paths.join(", ")),
+        ));
+    }
+    out
+}
+
+fn show_text(p: &proposals::Proposal, color: bool) -> String {
+    let mut out = format!(
+        "Proposal {}  ({})\nSession  {}\nReason   {}\n",
+        p.request_id,
+        p.state,
+        proposals::escape_controls(&p.session),
+        proposals::escape_controls(&p.request_reason)
+    );
+    for (path, kinds) in &p.approvals {
+        out.push_str(&format!(
+            "Approval {}: {}\n",
+            proposals::escape_controls(path),
+            kinds.join(", ")
+        ));
+    }
+    out.push('\n');
+    if let Some(m) = &p.manifest {
+        out.push_str(&m.render(color));
+    }
+    if p.state == "pending" {
+        out.push_str(&format!(
+            "Approve with `second-brain approve {}` in an interactive terminal, or reject with \
+             `second-brain reject {} --reason \"...\"`.\n",
+            p.request_id, p.request_id
+        ));
+    }
+    out
+}
+
+fn approve(config: &Config, id: &str) -> Result<Output, Failure> {
+    if let Err(refusal) = presence() {
+        return Ok(Output::Refused(refusal.to_json()));
+    }
+    let core = Core::open(CoreOptions::from_config(config)?)?;
+    let proposal = match proposals::get_proposal(&core, id)? {
+        Ok(p) => p,
+        Err(refusal) => return Ok(Output::Refused(refusal.to_json())),
+    };
+    let mut stderr = std::io::stderr();
+    let _ = write!(
+        stderr,
+        "{}\nType the proposal id (or its first {} characters, {}) to approve it: ",
+        show_text(&proposal, color_wanted(false)),
+        proposals::SHORT_ID_CHARS,
+        proposal.short_id,
+    );
+    let _ = stderr.flush();
+    let mut typed = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut typed)
+        .map_err(|e| Failure::new("io", e))?;
+    if !proposals::confirmation_matches(&typed, &proposal.request_id) {
+        let refusal = Refusal::new(
+            RefusalCode::HumanPresenceRequired,
+            "the typed confirmation does not match the proposal id; nothing was approved",
+        );
+        return Ok(Output::Refused(refusal.to_json()));
+    }
+    Ok(
+        match proposals::approve_proposal(&core, &proposal.request_id, ApprovedVia::Tty)? {
+            outcome @ Outcome::Committed(_) => Output::Done(outcome.to_json()),
+            outcome @ Outcome::Refused(_) => Output::Refused(outcome.to_json()),
+        },
+    )
+}
+
+fn reject(config: &Config, id: &str, reason: &str) -> Result<Output, Failure> {
+    if let Err(refusal) = presence() {
+        return Ok(Output::Refused(refusal.to_json()));
+    }
+    let core = Core::open(CoreOptions::from_config(config)?)?;
+    Ok(match proposals::reject_proposal(&core, id, reason)? {
+        Ok(p) => Output::Done(proposals::decision_json(&p)),
+        Err(refusal) => Output::Refused(refusal.to_json()),
+    })
+}
+
+fn run(cli: &Cli) -> Result<Printed, Failure> {
+    let config = load_config(cli)?;
+    let opts = || CoreOptions::from_config(&config).map_err(Failure::from);
+    match &cli.command {
+        Command::Version
+        | Command::Mcp { .. }
+        | Command::McpDocs { .. }
+        | Command::InitVault { .. }
+        | Command::Hook { .. }
+        | Command::Doctor { .. } => {
+            unreachable!("handled separately")
+        }
+        #[cfg(feature = "ui")]
+        Command::Ui { .. } => unreachable!("handled separately"),
+        Command::Project { action } => {
+            let ctx = ctx_of(cli, &config);
+            match action {
+                ProjectAction::List => {
+                    let rows = project::list(&ctx)?;
+                    if cli.json {
+                        Ok(Output::Done(json!({"status": "ok", "projects": rows})).into())
+                    } else {
+                        Ok(Printed::Text(project::list_text(&rows)))
+                    }
+                }
+                ProjectAction::Add {
+                    slug,
+                    title,
+                    status,
+                    repos,
+                } => Ok(project::add(&ctx, slug, title.as_deref(), *status, repos)?.into()),
+                ProjectAction::Archive { slug, status } => {
+                    Ok(project::archive(&ctx, slug, *status)?.into())
+                }
+                ProjectAction::Delete { slug, purge } => {
+                    Ok(project::delete(&ctx, slug, *purge)?.into())
+                }
+            }
+        }
+        Command::CheckConfig => {
+            let home = home_dir();
+            let (ok, report) = doctor::check_config(&config, config_shown(cli), home.as_deref());
+            Ok(if ok {
+                Output::Done(report)
+            } else {
+                Output::Refused(report)
+            }
+            .into())
+        }
+        Command::Backup {
+            dest,
+            verify_restore,
+            retain,
+        } => {
+            let dest = dest.as_deref().map(absolute).transpose()?;
+            Ok(backup::backup(
+                &config,
+                dest.as_deref(),
+                *verify_restore,
+                *retain,
+                session::now(),
+            )?
+            .into())
+        }
+        Command::Propose { request } => {
+            let request = tools::parse_request(
+                serde_json::from_str(&read_request(request)?)
+                    .map_err(|e| Failure::new("invalid_request", e))?,
+            )?;
+            Ok(tools::propose(&ctx_of(cli, &config), &request)?.into())
+        }
+        Command::Withdraw { id, reason } => {
+            Ok(tools::withdraw(&ctx_of(cli, &config), id, reason)?.into())
+        }
+        Command::Proposals { action } => {
+            let core = Core::open(opts()?)?;
+            match action {
+                None | Some(ProposalsAction::List { .. }) => {
+                    let all = matches!(action, Some(ProposalsAction::List { all: true }));
+                    let list = proposals::list_proposals(&core, !all)?;
+                    if cli.json {
+                        Ok(Output::Done(json!({"status": "ok", "proposals": list})).into())
+                    } else {
+                        Ok(Printed::Text(list_text(&list)))
+                    }
+                }
+                Some(ProposalsAction::Show { id, no_color }) => {
+                    match proposals::get_proposal(&core, id)? {
+                        Err(refusal) => Ok(Output::Refused(refusal.to_json()).into()),
+                        Ok(p) if cli.json => {
+                            Ok(Output::Done(with_status("ok", to_json(&p))).into())
+                        }
+                        Ok(p) => Ok(Printed::Text(show_text(&p, color_wanted(*no_color)))),
+                    }
+                }
+            }
+        }
+        Command::Approve { id } => Ok(approve(&config, id)?.into()),
+        Command::Reject { id, reason } => Ok(reject(&config, id, reason)?.into()),
+        Command::Status => {
+            let report = sb_ui::status::collect(&config, &opts()?, session::now())?;
+            if cli.json {
+                Ok(Output::Done(to_json(&report)).into())
+            } else {
+                Ok(Printed::Text(sb_ui::status::render_text(&report)))
+            }
+        }
+        Command::Index { rebuild } => {
+            let opts = opts()?;
+            let core = Core::open(opts.clone())?;
+            let printed: Result<Printed, Failure> = match core.index(*rebuild)? {
+                Err(refusal) => Ok(Output::Refused(refusal.to_json()).into()),
+                Ok(None) => {
+                    let view = sb_core::view::open_index_only(
+                        &opts.vault_path,
+                        &opts.state_path,
+                        opts.proc.clone(),
+                    )?;
+                    Ok(Printed::Output(Output::Done(json!({
+                        "status": "current",
+                        "rebuilt": false,
+                        "index_generation": view.index.index_generation,
+                        "indexed_commit": view.index.indexed_commit,
+                        "upserted": [],
+                        "removed": [],
+                    }))))
+                }
+                Ok(Some(report)) => Ok(Printed::Output(Output::Done(json!({
+                    "status": "indexed",
+                    "rebuilt": report.rebuilt,
+                    "index_generation": report.generation,
+                    "indexed_commit": report.indexed_commit,
+                    "upserted": report.upserted,
+                    "removed": report.removed,
+                })))),
+            };
+            printed.map(|p| with_clean(p, &opts))
+        }
+        Command::Write { request } => {
+            let request = tools::parse_request(
+                serde_json::from_str(&read_request(request)?)
+                    .map_err(|e| Failure::new("invalid_request", e))?,
+            )?;
+            Ok(tools::write(&ctx_of(cli, &config), &request)?.into())
+        }
+        Command::Recover => {
+            let core = Core::open(opts()?)?;
+            match core.recover(&Faults::default())? {
+                Err(refusal) => Ok(Output::Refused(refusal.to_json()).into()),
+                // Work left in `unfinished` keeps every write refusing `busy`: not a success.
+                Ok(report) if !report.unfinished.is_empty() => {
+                    let mut value = with_status("incomplete", to_json(report));
+                    value["next_step"] = json!(
+                        "Recovery could not finish, and writes refuse `busy` until it does; fix \
+                         what `unfinished` names, then run `second-brain recover` again."
+                    );
+                    Ok(Output::Refused(value).into())
+                }
+                Ok(report) => Ok(Output::Done(with_status("recovered", to_json(report))).into()),
+            }
+        }
+        Command::EmbedPending {
+            batch_size,
+            max_threads,
+            offline,
+        } => Ok(embed_pending(&config, *batch_size, *max_threads, *offline)?.into()),
+        command => Ok(read_tool(&ctx_of(cli, &config), command)?.into()),
+    }
+}
+
+/// The read tools the CLI and the MCP server share.
+fn read_tool(ctx: &Ctx, command: &Command) -> Result<Output, Failure> {
+    match command {
+        Command::Context { owner, index_only } => {
+            tools::context(ctx, owner.as_deref(), *index_only)
+        }
+        Command::Health { owner } => tools::health(ctx, owner.as_deref()),
+        Command::History { path, limit } => tools::history(ctx, path, *limit),
+        Command::Rules { path } => tools::rules(ctx, path),
+        Command::Search {
+            query,
+            scope,
+            area,
+            role,
+            tag,
+            limit,
+            include_finished,
+        } => tools::search(
+            ctx,
+            &SearchRequest {
+                query: query.join(" "),
+                filters: Filters {
+                    scope: scope.clone(),
+                    area: area.clone(),
+                    role: role.clone(),
+                    tag: tag.clone(),
+                    include_finished: *include_finished,
+                },
+                limit: *limit,
+            },
+        ),
+        Command::Pull {
+            path,
+            revision,
+            section,
+            lines,
+        } => tools::pull(
+            ctx,
+            &PullRequest {
+                path: path.clone(),
+                revision: revision.clone(),
+                section: section.clone(),
+                lines: *lines,
+            },
+        ),
+        _ => unreachable!("not a read tool"),
+    }
+}
+
+#[cfg(feature = "embed")]
+fn embed_pending(
+    config: &Config,
+    batch_size: usize,
+    max_threads: Option<usize>,
+    offline: bool,
+) -> Result<Output, Failure> {
+    use sb_search::vectors::{self, FastEmbedder};
+    let vector_failure = |e: vectors::VectorError| Failure::new(e.code(), e);
+    let (_, common) = sb_core::view::fs_git_dirs(&config.vault_path)
+        .ok_or_else(|| Failure::new("index_not_ready", "the Vault has no Git directory"))?;
+    let vault_id = sb_core::view::stored_vault_id(&common).ok_or_else(|| {
+        Failure::new(
+            "index_not_ready",
+            "the index of this Vault has not been built; run `second-brain index`",
+        )
+    })?;
+    let storage = sb_core::storage::Storage {
+        state_path: config.state_path.clone(),
+        vault_id,
+    };
+    let embedder = FastEmbedder::load(
+        &vectors::model_dir(&config.state_path),
+        offline,
+        max_threads,
+    )
+    .map_err(vector_failure)?;
+    let report = vectors::embed_pending(&storage, &embedder, batch_size).map_err(vector_failure)?;
+    Ok(Output::Done(with_status("ok", to_json(report))))
+}
+
+#[cfg(not(feature = "embed"))]
+fn embed_pending(
+    _config: &Config,
+    _batch_size: usize,
+    _max_threads: Option<usize>,
+    _offline: bool,
+) -> Result<Output, Failure> {
+    Err(Failure::new(
+        "feature_disabled",
+        "this build has no vector lane; rebuild second-brain with `--features embed`",
+    ))
+}
+
+/// JSON text with DEL, the C1 controls and the bidirectional overrides written as `\uXXXX`
+/// escapes (serde_json escapes only C0), so no untrusted string can drive the terminal.
+fn terminal_safe_json(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{7f}' | '\u{80}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                format!("\\u{:04x}", c as u32)
+            }
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+fn print(value: &Json, compact: bool, to_stderr: bool) {
+    let text = terminal_safe_json(&if compact {
+        value.to_string()
+    } else {
+        serde_json::to_string_pretty(value).expect("JSON prints")
+    });
+    if to_stderr {
+        eprintln!("{text}");
+    } else {
+        println!("{text}");
+    }
+}
+
+fn version() -> ExitCode {
+    if let Err(err) = sb_core::sqlite::check_sqlite_floor() {
+        eprintln!("error: {err}");
+        return ExitCode::FAILURE;
+    }
+    let (number, text) = sb_core::sqlite::sqlite_version();
+    println!("second-brain release {}", env!("CARGO_PKG_VERSION_MAJOR"));
+    println!("sqlite {text} ({number})");
+    println!(
+        "vectors {}",
+        if sb_search::vectors_enabled() {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
+    println!(
+        "ui bind {}",
+        if !cfg!(feature = "ui") {
+            "none (built without the viewer)"
+        } else if cfg!(target_os = "linux") {
+            "127.0.0.0/8 (a per-launch address)"
+        } else {
+            "127.0.0.1"
+        }
+    );
+    ExitCode::SUCCESS
+}
+
+/// The telemetry name of a command; `None` for commands that are not counted here (before
+/// configuration, or counted by their own server).
+fn tool_name(command: &Command) -> Option<&'static str> {
+    Some(match command {
+        Command::Version
+        | Command::Mcp { .. }
+        | Command::McpDocs { .. }
+        | Command::InitVault { .. }
+        | Command::Hook { .. }
+        | Command::Doctor { .. }
+        | Command::CheckConfig => {
+            return None;
+        }
+        #[cfg(feature = "ui")]
+        Command::Ui { .. } => return None,
+        Command::Project { .. } => "project",
+        Command::Backup { .. } => "backup",
+        // The index-only path stays free of any write.
+        Command::Context {
+            index_only: true, ..
+        } => return None,
+        Command::Index { .. } => "index",
+        Command::Write { .. } => "write",
+        Command::Propose { .. } => "propose",
+        Command::Withdraw { .. } => "withdraw",
+        Command::Proposals { .. } => "proposals",
+        Command::Approve { .. } => "approve",
+        Command::Reject { .. } => "reject",
+        Command::Status => "status",
+        Command::Context { .. } => "context",
+        Command::Health { .. } => "health",
+        Command::History { .. } => "history",
+        Command::Recover => "recover",
+        Command::Rules { .. } => "rules",
+        Command::Search { .. } => "search",
+        Command::Pull { .. } => "pull",
+        Command::EmbedPending { .. } => "embed-pending",
+    })
+}
+
+fn mcp_docs(output: Option<&Path>) -> ExitCode {
+    let text = mcp::docs();
+    match output {
+        None => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Some(path) => match std::fs::write(path, text) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                print(
+                    &Failure::new("io", format!("{}: {e}", path.display())).to_json(),
+                    true,
+                    true,
+                );
+                ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+#[cfg(feature = "ui")]
+fn ui(cli: &Cli, bind: Option<&str>, port: u16, open: bool) -> ExitCode {
+    if let Err(refusal) = presence() {
+        print(&refusal.to_json(), cli.json, false);
+        return ExitCode::FAILURE;
+    }
+    let config = match load_config(cli) {
+        Ok(c) => c,
+        Err(failure) => {
+            print(&failure.to_json(), cli.json, true);
+            return ExitCode::FAILURE;
+        }
+    };
+    match sb_ui::run(config, bind, port, open, &mut std::io::stdout()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            print(&Failure::new("ui", e).to_json(), cli.json, true);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `$HOME`, when it is an absolute path.
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+/// The configuration file a command reads, or `None` for `--vault` alone; the doctor report
+/// redacts the home directory.
+fn config_shown(cli: &Cli) -> Option<String> {
+    let path = match &cli.config {
+        Some(path) => Some(path.clone()),
+        None if cli.vault.is_some() => None,
+        None => default_config_path(),
+    }?;
+    Some(path.display().to_string())
+}
+
+/// Adds `clean` to an `index` answer: no document is rejected and no persisted finding blocks.
+fn with_clean(printed: Printed, opts: &CoreOptions) -> Printed {
+    let Printed::Output(Output::Done(mut value)) = printed else {
+        return printed;
+    };
+    let clean =
+        sb_core::view::open_index_only(&opts.vault_path, &opts.state_path, opts.proc.clone())
+            .ok()
+            .and_then(|view| {
+                let rejected = view.survey().ok()?["rejected"]
+                    .as_object()
+                    .map_or(0, |m| m.len());
+                let blocking: i64 = view
+                    .search()
+                    .ok()?
+                    .query_row(
+                        "SELECT count(*) FROM note_findings WHERE severity IN ('reject', 'block')",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .ok()?;
+                Some(rejected == 0 && blocking == 0)
+            })
+            .unwrap_or(false);
+    value["clean"] = json!(clean);
+    Printed::Output(Output::Done(value))
+}
+
+fn init_vault(cli: &Cli, dest: &Path, write_config: Option<&Path>) -> ExitCode {
+    let result = (|| {
+        let dest = absolute(dest)?;
+        let config = write_config.map(absolute).transpose()?;
+        let state = cli.state.as_deref().map(absolute).transpose()?;
+        starter::init_vault(&dest, config.as_deref(), state.as_deref())
+    })();
+    finish(cli, result.map(Printed::Output))
+}
+
+fn hook_session_start(cli: &Cli, format: hook::HookFormat) -> ExitCode {
+    let Ok(config) = load_config(cli) else {
+        return ExitCode::SUCCESS;
+    };
+    let Ok(cwd) = std::env::current_dir() else {
+        return ExitCode::SUCCESS;
+    };
+    let out = hook::session_start(&config, &cwd, cli.session.as_deref(), format);
+    if !out.is_empty() {
+        let mut stdout = std::io::stdout().lock();
+        let _ = stdout.write_all(out.as_bytes());
+        let _ = stdout.flush();
+    }
+    ExitCode::SUCCESS
+}
+
+fn doctor_command(cli: &Cli, t3: bool, t3_root: Option<&Path>) -> ExitCode {
+    let home = home_dir();
+    let root = t3.then(|| {
+        t3_root
+            .map(Path::to_owned)
+            .or_else(|| home.as_ref().map(|h| h.join(".t3")))
+            .unwrap_or_else(|| PathBuf::from(".t3"))
+    });
+    let report = doctor::report(
+        load_config(cli),
+        config_shown(cli),
+        home.as_deref(),
+        root.as_deref(),
+    );
+    let failed = report["status"] == "fail";
+    let printed = if cli.json {
+        print(&report, true, false);
+        None
+    } else {
+        Some(doctor::render_text(&report))
+    };
+    if let Some(text) = printed {
+        print!("{text}");
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Prints a command's result and picks its exit code.
+fn finish(cli: &Cli, result: Result<Printed, Failure>) -> ExitCode {
+    match result {
+        Ok(Printed::Text(text)) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Ok(Printed::Output(Output::Done(value))) => {
+            print(&value, cli.json, false);
+            ExitCode::SUCCESS
+        }
+        Ok(Printed::Output(Output::Refused(value))) => {
+            print(&value, cli.json, false);
+            ExitCode::FAILURE
+        }
+        Err(failure) => {
+            print(&failure.to_json(), cli.json, true);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match &cli.command {
+        Command::Version => return version(),
+        Command::InitVault { dest, write_config } => {
+            return init_vault(&cli, dest, write_config.as_deref());
+        }
+        Command::Hook {
+            action: HookAction::SessionStart { format },
+        } => return hook_session_start(&cli, *format),
+        Command::Doctor { t3, t3_root } => return doctor_command(&cli, *t3, t3_root.as_deref()),
+        Command::McpDocs { output } => return mcp_docs(output.as_deref()),
+        #[cfg(feature = "ui")]
+        Command::Ui { port, bind, open } => return ui(&cli, bind.as_deref(), *port, *open),
+        Command::Mcp { profile } => {
+            return match load_config(&cli) {
+                Ok(config) => {
+                    let mut ctx = Ctx::new(config, cli.session.clone());
+                    ctx.transport = Transport::McpStdio;
+                    ctx.client = client_label(&cli, Client::Unknown);
+                    mcp::run(ctx, *profile, cli.client.is_some());
+                    ExitCode::SUCCESS
+                }
+                Err(failure) => {
+                    print(&failure.to_json(), true, true);
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        _ => {}
+    }
+    let began = Instant::now();
+    let result = run(&cli);
+    let ok = matches!(
+        result,
+        Ok(Printed::Text(_)) | Ok(Printed::Output(Output::Done(_)))
+    );
+    if let Some(tool) = tool_name(&cli.command)
+        && let Ok(config) = load_config(&cli)
+        && let Some(metrics) = Metrics::for_vault(&config.state_path, &config.vault_path)
+    {
+        metrics.record_call(
+            Transport::Cli,
+            client_label(&cli, Client::Cli),
+            tool,
+            ok,
+            began.elapsed(),
+        );
+    }
+    finish(&cli, result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_output_escapes_terminal_controls() {
+        let value = serde_json::json!({"reason": "a\u{1b}[2J\u{7}\u{7f}\u{9b}\u{202e}z"});
+        let text = terminal_safe_json(&value.to_string());
+        assert!(!text.chars().any(|c| c.is_control()), "{text}");
+        assert!(!text.contains('\u{202e}'));
+        let back: Json = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            back, value,
+            "the escapes are valid JSON for the same string"
+        );
+    }
+}

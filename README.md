@@ -1,0 +1,263 @@
+# Second Brain
+
+[![CI](https://github.com/sungyongcho/second-brain/actions/workflows/ci.yml/badge.svg)](https://github.com/sungyongcho/second-brain/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**My take on a second brain: local-first, governed memory for coding agents.** One Rust binary,
+`second-brain`, keeps an agent-readable knowledge base as plain Markdown in a Git repository,
+indexes it in SQLite for hybrid search, and serves it to every agent you use through one stdio
+MCP server, a CLI and a session hook. Agents can read and write routine notes; rule changes and
+deletions wait for a human to approve the exact diff.
+
+![Demo: init-vault, project add, search, pull, an agent's refused rule edit, propose, terminal approval and the resulting Git commit](docs/images/demo.gif)
+
+> Status: Release 1. Interfaces may change between releases, and there is no in-place schema
+> upgrade from one release to the next (see [SECURITY.md](SECURITY.md#schema-changes)).
+
+## Why agent memory rots
+
+Give coding agents a shared notes folder and it works for a week. Then it decays, in the same
+ways every time:
+
+| How memory rots in practice | What Second Brain does about it |
+|---|---|
+| **Junk-drawer drift.** Every session appends another `notes-final-2.md`. Duplicates, stale facts and 40 KB walls of text pile up until nothing can be trusted. | Every write goes through a **document judge**: a fixed Vault schema (areas, roles, frontmatter), wikilink checks, an 8,000-character soft limit that advises splitting and a 16,000-character hard limit that refuses growth. `health` reports stale verification, stale slices, orphans and broken anchors. |
+| **Concurrent write collisions.** Two agents and an Obsidian window save the same file; one edit silently wins. | One **writer lock**, revision-checked change sets and atomic file exchange (`renameat2(RENAME_EXCHANGE)` / `renamex_np(RENAME_SWAP)`). If a person saves while Core is publishing, the person's bytes stay and Core's are kept as a held save. Every turn is one Git commit; `recover` finishes an interrupted turn. |
+| **Tool silos.** Claude Code, Codex, Cursor, Devin and Antigravity each keep a private memory that the others never see. | **One Vault, one stdio MCP server** with nine tools, plus a CLI and a session-start hook. Any MCP client reads and writes the same Markdown and Git history. |
+| **Context bloat.** "Just load the whole memory" burns the context window on irrelevant notes. | **Two-stage retrieval**: `search_vault` returns compact previews (path, revision, best section, route), `pull_note` reads one section or line span. Search fuses three axes: BM25 lanes, structural graph Personalized PageRank over wikilinks, and optional pure-Rust cosine over local embeddings. |
+| **Silent, black-box neglect.** Nobody notices that an agent rewrote the rules, or that half the notes were never read. | **Human-gated governance**: rule edits, log edits and deletions become proposals with a full unified diff, approved only at an interactive terminal or in the loopback viewer, and committed with `Approved:` and `Proposal-Id:` trailers. **Local observability** (`metrics.sqlite`, `status`, `/status`) shows activity per client and tool, top-read and never-read notes, without storing queries or note text. |
+
+All of it ships as a **single ~14 MB binary** with bundled SQLite. The default build makes no
+network request and downloads no model; it needs only `git` 2.38 or newer.
+
+## Quick start
+
+### 1. Install
+
+Download the binary for Linux x86_64 (static) or macOS on Apple Silicon. It needs `git` 2.38 or
+newer and nothing else.
+
+```sh
+mkdir -p ~/.local/bin    # or any directory on your PATH
+curl -fsSL https://github.com/sungyongcho/second-brain/releases/latest/download/second-brain-linux-x86_64.tar.gz \
+  | tar -xz -C ~/.local/bin second-brain    # macOS: second-brain-macos-arm64.tar.gz
+```
+
+Or compile it from source with Rust 1.89 or newer:
+
+```sh
+cargo install --git https://github.com/sungyongcho/second-brain --locked second-brain
+```
+
+From a checkout, `cargo install --path crates/second-brain --locked` installs the same binary.
+
+### 2. Create a Vault
+
+```sh
+second-brain init-vault ~/vault --write-config ~/.config/second-brain/config.toml
+second-brain index
+second-brain project add my-app --repo ~/src/my-app    # a Git repository of yours
+second-brain search slow search queries
+second-brain doctor
+```
+
+`init-vault` extracts the English starter Vault embedded in the binary
+([examples/starter-vault/](examples/starter-vault/)), makes it a Git repository with one commit
+and writes a configuration. On that Vault, `search slow search queries` lists
+`Projects/acme-api/logs/2026-03-12-slow-search-queries.md` first.
+
+### 3. Connect your agent
+
+Run the line for each client you use:
+
+```sh
+claude mcp add --scope user second-brain -- second-brain mcp --client claude-code
+codex mcp add second-brain -- second-brain mcp --client codex
+devin mcp add --scope user second-brain -- second-brain mcp --client devin
+agy mcp add second-brain -- second-brain mcp --client antigravity
+opencode mcp add --global second-brain -- second-brain mcp --client opencode
+```
+
+Cursor takes a configuration file. Its entry, the files these commands write and the
+session-start hook are in [docs/setup-agents.md](docs/setup-agents.md) and
+[docs/hooks.md](docs/hooks.md). `second-brain doctor` then lists each client as `configured`.
+
+Or paste this into a coding agent and let it do the three steps:
+
+```text
+Set up Second Brain (https://github.com/sungyongcho/second-brain) and connect yourself to it.
+
+1. Install the binary for this platform from the latest release of that repository (Linux
+   x86_64 or macOS on Apple Silicon; git 2.38 or newer is required), or build it:
+   cargo install --git https://github.com/sungyongcho/second-brain --locked second-brain
+2. Create a Vault and register the repository you are working in:
+   second-brain init-vault ~/vault --write-config ~/.config/second-brain/config.toml
+   second-brain index
+   second-brain project add <short-name> --repo "$PWD"
+3. Register the MCP server `second-brain mcp --client <your client name>` in your own
+   configuration, following docs/setup-agents.md of that repository.
+4. Run `second-brain doctor` and tell me which clients it reports as configured.
+```
+
+### Docker (CLI and stdio MCP only)
+
+```sh
+docker build -t second-brain https://github.com/sungyongcho/second-brain.git
+docker volume create sb-data
+docker run --rm -v sb-data:/data second-brain init-vault /data/vault
+docker run --rm -v sb-data:/data second-brain index
+docker run --rm -i -v sb-data:/data second-brain mcp      # point your MCP client at this
+```
+
+The image has no viewer and exposes no port; see [docs/cli.md](docs/cli.md#container).
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph Agents
+        CC[Claude Code]
+        CX[Codex]
+        CU[Cursor / Devin / Antigravity]
+    end
+    H[You]
+    subgraph SB["second-brain (one binary)"]
+        MCP["stdio MCP server<br/>9 tools"]
+        CLI[CLI]
+        HOOK["hook session-start<br/>index-only"]
+        UI["ui<br/>loopback only"]
+        CORE["Core<br/>judge · writer lock · atomic Git turn"]
+        SEARCH["Hybrid search<br/>BM25 + graph PPR + optional cosine"]
+    end
+    subgraph Disk["Your disk"]
+        VAULT[("Vault<br/>Markdown + Git<br/>source of truth")]
+        STATE[("state.sqlite<br/>proposals · ledger")]
+        IDX[("search.sqlite<br/>FTS5 · graph")]
+        VEC[("vectors.sqlite<br/>embed only")]
+        MET[("metrics.sqlite<br/>aggregate counts")]
+    end
+    CC & CX & CU -->|JSON-RPC over stdio| MCP
+    CC & CX & CU -.->|session start| HOOK
+    H -->|approve at a TTY| CLI
+    H -->|review diffs| UI
+    MCP & CLI & UI --> CORE
+    MCP & CLI --> SEARCH
+    CORE -->|one commit per turn| VAULT
+    CORE --> STATE
+    CORE --> IDX
+    SEARCH --> IDX
+    SEARCH --> VEC
+    HOOK --> IDX
+    MCP & CLI & UI --> MET
+```
+
+- **Markdown + Git is the single source of truth.** Every database is derived from the Vault or
+  holds workflow state; `index --rebuild` recreates the search index from the files.
+- **Three SQLite files in WAL mode, and a fourth with `embed`,** split by what losing each one
+  costs. `state.sqlite` (proposals, request ledger, followups) cannot be rebuilt: it alone uses
+  `synchronous=FULL` and is the file `backup` copies. `search.sqlite` (FTS5 and the link graph)
+  is rebuilt from the Vault. `metrics.sqlite` holds best-effort counters: every CLI, MCP and
+  viewer call writes one, so they stay out of the durable file. `vectors.sqlite` (`embed` only)
+  holds little-endian `f32` BLOBs scanned in pure Rust. No transaction spans the files: the Git
+  commit is the point a write has landed, and `recover` finishes the index and the ledger after
+  a crash. The reasons and the costs are in [docs/architecture.md](docs/architecture.md).
+- **Accuracy is tested as an outcome.** CI runs a known-answer set over the synthetic test Vault
+  (`crates/sb-search/tests/accuracy.rs`): 30 natural questions must each rank the note that
+  answers them first, and questions with no answer must return nothing. One paraphrase that
+  shares almost no word with its note ranks fourth in the default lexical build and is kept in
+  the set as the measure of that limit; the optional vector lane exists for such questions.
+  Search has no relevance floor yet, so a question whose words overlap an unrelated note can
+  still return it.
+- **Index-only hooks.** `hook session-start` reads only `search.sqlite` and `state.sqlite`,
+  read-only: no Git, no Vault walk, no lock.
+  On a synthetic 500-note Vault the release binary answers in under 10 ms (warm p95). CI holds
+  the release build to a warm p95 under 30 ms and a cold p95 under 50 ms. See
+  [docs/hooks.md](docs/hooks.md).
+
+## Screenshots
+
+The loopback viewer (`second-brain ui`) shows each pending proposal's full diff with Approve and
+Reject, and a local status overview. These were captured from the synthetic
+[starter Vault](examples/starter-vault/) after the one-time bootstrap link had been exchanged for
+a session cookie, so the address bar carries no token.
+
+| Proposals (light) | Proposals (dark) |
+|---|---|
+| ![Pending proposals with a unified diff, light theme](docs/images/ui-proposals-light.png) | ![Pending proposals with a unified diff, dark theme](docs/images/ui-proposals-dark.png) |
+
+![Status overview: Vault head, recent commits and per-client activity, dark theme](docs/images/ui-status-dark.png)
+
+## Documentation
+
+- [docs/architecture.md](docs/architecture.md): why the SQLite files are split, and the write path.
+- [docs/cli.md](docs/cli.md): commands, exit codes, request ids, backup, search and the container
+  image.
+- [docs/governance.md](docs/governance.md): what needs approval, and the loopback viewer.
+- [docs/setup-agents.md](docs/setup-agents.md): connect Claude Code, Codex, Cursor, Devin,
+  Antigravity and other MCP clients.
+- [docs/mcp-tools.md](docs/mcp-tools.md): the nine MCP tools and their input schemas, generated
+  from the live registry.
+- [docs/hooks.md](docs/hooks.md): the index-only session-start hook.
+- [docs/filesystem-support.md](docs/filesystem-support.md): atomic publication primitives and
+  the filesystems they were verified on.
+- [docs/images/](docs/images/): screenshots and the demo recording.
+- [docs/releases/r1.md](docs/releases/r1.md): what Release 1 contains and its known limits.
+- [SECURITY.md](SECURITY.md): trust model, approval guard, viewer hardening and network use.
+- [CONTRIBUTING.md](CONTRIBUTING.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Requirements
+
+- Verified on Linux x86_64 and on macOS on Apple Silicon. Other platforms are untested.
+- `git` **2.38** or newer on `PATH` at runtime.
+- To build from source: Rust **1.89** or newer (the minimum supported Rust version, set by the
+  `rusqlite` dependency).
+- SQLite is bundled and must be **3.51.3** or newer; the build links SQLite through
+  `rusqlite` with the `bundled` feature and every database open checks the version.
+
+The default build is pure Rust plus bundled SQLite: no network access and no model downloads at
+build or run time. The optional `embed` feature adds a vector lane: vectors are little-endian
+`f32` BLOBs in `vectors.sqlite`, scanned in pure Rust, and the `multilingual-e5-small` encoder runs
+through `fastembed` (ONNX Runtime binaries are fetched at build time on Linux glibc x86_64/aarch64
+and Apple Silicon macOS). With `embed = true` in `config.toml`, interactive searches load the
+query encoder (roughly 300–600 MB RSS, against about 25 MB without it); when the model or its
+vectors are missing, search falls back to BM25 + graph ranking and reports `"vectors_used":
+false`.
+
+## Governance
+
+Routine notes, hubs, todos, plans, slices, accounts and new dated logs commit directly. Rule edits,
+edits of existing logs and deletions refuse `approval_required` until the owner approves the exact
+diff at an interactive terminal or in the loopback viewer. With `gate_all_writes = true`, every
+write needs approval. The kinds of change, the viewer and the presence guard are in
+[docs/governance.md](docs/governance.md) and [SECURITY.md](SECURITY.md).
+
+## Development
+
+Build and test commands are in [CONTRIBUTING.md](CONTRIBUTING.md). Tests run under a
+temporary `HOME` and never touch a real Vault. CI runs the same checks.
+
+## Security
+
+Second Brain trusts the OS user that runs it and guards against accidental agent self-approval,
+not against a hostile process with the same permissions. Report vulnerabilities privately as
+described in [SECURITY.md](SECURITY.md).
+
+## References
+
+Second Brain was influenced by:
+
+- [Obsidian](https://obsidian.md): the Vault, a folder of plain Markdown notes joined by
+  wikilinks.
+- Andrej Karpathy, [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f):
+  a persistent wiki that an LLM writes and maintains, in place of rediscovering knowledge from
+  raw documents on every question.
+- Yi Lu et al.,
+  [Dr-DCI: Scaling Direct Corpus Interaction via Dynamic Workspace Expansion](https://arxiv.org/abs/2606.14885),
+  arXiv:2606.14885, 2026 ([PDF](https://arxiv.org/pdf/2606.14885),
+  [code](https://github.com/EigenTom/DR-DCI)): retrieval as an action an agent calls to pull
+  documents into its workspace.
+
+## License
+
+[MIT](LICENSE). Copyright Sungyong Cho. Bundled and dependency licenses are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

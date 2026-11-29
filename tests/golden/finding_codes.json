@@ -1,0 +1,486 @@
+{
+  "schema": 1,
+  "about": {
+    "inputs": "synthetic only"
+  },
+  "effects": {
+    "reject": "the document is unreadable as a document; it is never indexed and any write naming it is refused",
+    "block": "a write that adds or worsens it is refused; a pre-existing one on a written document is reported as existing",
+    "report": "never refuses; reported on written documents only"
+  },
+  "judge_codes": [
+    {
+      "code": "path_syntax",
+      "effect": "reject",
+      "question": false,
+      "order": 0
+    },
+    {
+      "code": "outside_layout",
+      "effect": "reject",
+      "question": false,
+      "order": 1
+    },
+    {
+      "code": "unreadable",
+      "effect": "reject",
+      "question": false,
+      "order": 2
+    },
+    {
+      "code": "text_invalid",
+      "effect": "reject",
+      "question": false,
+      "order": 3
+    },
+    {
+      "code": "frontmatter_invalid",
+      "effect": "reject",
+      "question": false,
+      "order": 4
+    },
+    {
+      "code": "structure_form",
+      "effect": "reject",
+      "question": false,
+      "order": 5
+    },
+    {
+      "code": "nesting_too_deep",
+      "effect": "reject",
+      "question": false,
+      "order": 6
+    },
+    {
+      "code": "body_unparsed",
+      "effect": "reject",
+      "question": false,
+      "order": 7
+    },
+    {
+      "code": "not_writable",
+      "effect": "reject",
+      "question": false,
+      "order": 8
+    },
+    {
+      "code": "title_missing",
+      "effect": "block",
+      "question": false,
+      "order": 9
+    },
+    {
+      "code": "lead_missing",
+      "effect": "block",
+      "question": false,
+      "order": 10
+    },
+    {
+      "code": "lead_too_long",
+      "effect": "block",
+      "question": false,
+      "order": 11
+    },
+    {
+      "code": "field_missing",
+      "effect": "block",
+      "question": false,
+      "order": 12
+    },
+    {
+      "code": "field_invalid",
+      "effect": "block",
+      "question": false,
+      "order": 13
+    },
+    {
+      "code": "field_misplaced",
+      "effect": "block",
+      "question": false,
+      "order": 14
+    },
+    {
+      "code": "target_role",
+      "effect": "block",
+      "question": false,
+      "order": 15
+    },
+    {
+      "code": "repository_not_absolute",
+      "effect": "block",
+      "question": false,
+      "order": 16
+    },
+    {
+      "code": "repository_held",
+      "effect": "block",
+      "question": false,
+      "order": 17
+    },
+    {
+      "code": "section_missing",
+      "effect": "block",
+      "question": false,
+      "order": 18
+    },
+    {
+      "code": "size_exceeded",
+      "effect": "block",
+      "question": false,
+      "order": 19
+    },
+    {
+      "code": "auth_account_unresolved",
+      "effect": "block",
+      "question": true,
+      "order": 20
+    },
+    {
+      "code": "possible_duplicate",
+      "effect": "block",
+      "question": true,
+      "order": 21
+    },
+    {
+      "code": "link_unresolved",
+      "effect": "block",
+      "question": false,
+      "order": 22
+    },
+    {
+      "code": "link_unrewritable",
+      "effect": "block",
+      "question": false,
+      "order": 23
+    },
+    {
+      "code": "successor_missing",
+      "effect": "block",
+      "question": false,
+      "order": 24
+    },
+    {
+      "code": "retirement_not_allowed",
+      "effect": "block",
+      "question": false,
+      "order": 25
+    },
+    {
+      "code": "markdown_link",
+      "effect": "report",
+      "question": false,
+      "order": 26
+    },
+    {
+      "code": "path_case_collision",
+      "effect": "block",
+      "question": false,
+      "order": 27
+    }
+  ],
+  "plan_gate_codes": [
+    {
+      "code": "transition_invalid",
+      "effect": "block",
+      "order": 0
+    },
+    {
+      "code": "back_to_planned",
+      "effect": "block",
+      "order": 1
+    },
+    {
+      "code": "state_reason_missing",
+      "effect": "block",
+      "order": 2
+    },
+    {
+      "code": "finished_changed",
+      "effect": "block",
+      "order": 3
+    },
+    {
+      "code": "done_when_missing",
+      "effect": "block",
+      "order": 4
+    },
+    {
+      "code": "done_when_changed",
+      "effect": "block",
+      "order": 5
+    },
+    {
+      "code": "dependency_self",
+      "effect": "block",
+      "order": 6
+    },
+    {
+      "code": "dependency_cycle",
+      "effect": "block",
+      "order": 7
+    },
+    {
+      "code": "order_missing",
+      "effect": "block",
+      "order": 8
+    },
+    {
+      "code": "order_duplicated",
+      "effect": "block",
+      "order": 9
+    },
+    {
+      "code": "rank_inverts_dependency",
+      "effect": "block",
+      "order": 10
+    },
+    {
+      "code": "plan_without_slices",
+      "effect": "block",
+      "order": 11
+    },
+    {
+      "code": "slice_without_plan",
+      "effect": "block",
+      "order": 12
+    },
+    {
+      "code": "dependency_unsatisfied",
+      "effect": "block",
+      "order": 13
+    },
+    {
+      "code": "dependency_cancelled",
+      "effect": "block",
+      "order": 14
+    },
+    {
+      "code": "new_plan_placement",
+      "effect": "block",
+      "order": 15
+    },
+    {
+      "code": "follower_unhandled",
+      "effect": "block",
+      "order": 16
+    },
+    {
+      "code": "move_why_unchanged",
+      "effect": "block",
+      "order": 17
+    },
+    {
+      "code": "slice_in_cancelled_plan",
+      "effect": "block",
+      "order": 18
+    }
+  ],
+  "field_names": [
+    "status",
+    "repositories",
+    "order",
+    "depends_on",
+    "state",
+    "login_method",
+    "auth_account",
+    "distinct_from",
+    "verified"
+  ],
+  "slice_states": [
+    "planned",
+    "in_progress",
+    "implemented",
+    "deployed",
+    "observing",
+    "held",
+    "completed",
+    "cancelled"
+  ],
+  "finished_states": [
+    "cancelled",
+    "completed"
+  ],
+  "running_states": [
+    "deployed",
+    "implemented",
+    "in_progress",
+    "observing"
+  ],
+  "approval_kinds": [
+    "posting",
+    "revival",
+    "hold",
+    "order_move",
+    "cancellation",
+    "deletion",
+    "rule_change",
+    "log_change"
+  ],
+  "lead_max_chars": 300,
+  "roles": [
+    {
+      "role": "hub",
+      "fields": [
+        {
+          "name": "status",
+          "required": false,
+          "target": null,
+          "same_owner": false
+        },
+        {
+          "name": "repositories",
+          "required": false,
+          "target": null,
+          "same_owner": false
+        }
+      ],
+      "sections": [],
+      "sections_after_planning": [],
+      "optional_sections": [],
+      "approvals": []
+    },
+    {
+      "role": "rules",
+      "fields": [],
+      "sections": [],
+      "sections_after_planning": [],
+      "optional_sections": [],
+      "approvals": [
+        "rule_change"
+      ]
+    },
+    {
+      "role": "todo",
+      "fields": [
+        {
+          "name": "order",
+          "required": false,
+          "target": "plan",
+          "same_owner": true
+        }
+      ],
+      "sections": [],
+      "sections_after_planning": [],
+      "optional_sections": [
+        "Order"
+      ],
+      "approvals": [
+        "order_move"
+      ]
+    },
+    {
+      "role": "plan",
+      "fields": [
+        {
+          "name": "depends_on",
+          "required": false,
+          "target": "plan",
+          "same_owner": true
+        }
+      ],
+      "sections": [],
+      "sections_after_planning": [],
+      "optional_sections": [],
+      "approvals": [
+        "posting",
+        "revival",
+        "deletion"
+      ]
+    },
+    {
+      "role": "slice",
+      "fields": [
+        {
+          "name": "state",
+          "required": true,
+          "target": null,
+          "same_owner": false
+        },
+        {
+          "name": "depends_on",
+          "required": false,
+          "target": "slice",
+          "same_owner": true
+        }
+      ],
+      "sections": [
+        "Scope",
+        "Done When"
+      ],
+      "sections_after_planning": [
+        "State Changes"
+      ],
+      "optional_sections": [],
+      "approvals": [
+        "revival",
+        "hold",
+        "cancellation",
+        "deletion"
+      ]
+    },
+    {
+      "role": "log",
+      "fields": [],
+      "sections": [
+        "Outcome"
+      ],
+      "sections_after_planning": [],
+      "optional_sections": [],
+      "approvals": [
+        "log_change"
+      ]
+    },
+    {
+      "role": "account",
+      "fields": [
+        {
+          "name": "login_method",
+          "required": false,
+          "target": null,
+          "same_owner": false
+        },
+        {
+          "name": "auth_account",
+          "required": false,
+          "target": "account",
+          "same_owner": false
+        },
+        {
+          "name": "distinct_from",
+          "required": false,
+          "target": "account",
+          "same_owner": false
+        },
+        {
+          "name": "verified",
+          "required": false,
+          "target": null,
+          "same_owner": false
+        }
+      ],
+      "sections": [],
+      "sections_after_planning": [],
+      "optional_sections": [],
+      "approvals": []
+    },
+    {
+      "role": "note",
+      "fields": [
+        {
+          "name": "verified",
+          "required": false,
+          "target": null,
+          "same_owner": false
+        }
+      ],
+      "sections": [],
+      "sections_after_planning": [],
+      "optional_sections": [],
+      "approvals": []
+    }
+  ],
+  "counts": {
+    "judge_codes": 28,
+    "plan_gate_codes": 19
+  }
+}

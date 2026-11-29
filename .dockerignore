@@ -1,0 +1,18 @@
+# Keep the build context to sources only.
+.git
+.github
+target/
+dist/
+docs/images/
+.env
+.env.*
+config.toml
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.db
+*.bundle
+*.pem
+*.key
+tests/
+.DS_Store

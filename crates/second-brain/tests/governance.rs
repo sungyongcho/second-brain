@@ -1,0 +1,598 @@
+//! Governance, observability and the full MCP registry through the compiled binary, under an
+//! isolated `HOME`: `propose`, `proposals`, `withdraw`, the human-presence guard of `approve`,
+//! `reject` and `ui`, `status`, `metrics.sqlite` privacy, the nine-tool `full` profile and the
+//! `docs/mcp-tools.md` drift pin.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use sb_core::vault::revision;
+use sb_testkit::{TempVault, corpus_dir, workspace_root};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const BIN: &str = env!("CARGO_BIN_EXE_second-brain");
+
+struct Env {
+    vault: TempVault,
+    state: TempDir,
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dest = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            fs::create_dir_all(&dest).unwrap();
+            copy_tree(&entry.path(), &dest);
+        } else {
+            fs::copy(entry.path(), &dest).unwrap();
+        }
+    }
+}
+
+impl Env {
+    fn indexed() -> Env {
+        let src = tempfile::tempdir().unwrap();
+        copy_tree(&corpus_dir(), src.path());
+        fs::remove_file(src.path().join("manifest.json")).unwrap();
+        let env = Env {
+            vault: TempVault::materialize(src.path()),
+            state: tempfile::tempdir().unwrap(),
+        };
+        ok(&env.run(&["index"]));
+        env
+    }
+
+    fn root(&self) -> PathBuf {
+        fs::canonicalize(self.vault.path()).unwrap()
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        self.state.path().join("state")
+    }
+
+    fn base(&self) -> Command {
+        let mut cmd = self.vault.env().command(BIN);
+        cmd.arg("--vault")
+            .arg(self.root())
+            .arg("--state")
+            .arg(self.state_dir())
+            .arg("--session")
+            .arg("gov-test");
+        cmd
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = self.base();
+        cmd.arg("--json");
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command().args(args).output().unwrap()
+    }
+
+    fn run_text(&self, args: &[&str]) -> Output {
+        self.base().args(args).output().unwrap()
+    }
+
+    fn rev(&self, path: &str) -> String {
+        revision(&fs::read(self.root().join(path)).unwrap())
+    }
+
+    fn metrics(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.state_dir().join("metrics.sqlite")).unwrap()
+    }
+
+    fn mcp(&self, args: &[&str], lines: &[String]) -> (Vec<Value>, Output) {
+        let mut child = self
+            .command()
+            .arg("mcp")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut stdin = child.stdin.take().unwrap();
+            for line in lines {
+                writeln!(stdin, "{line}").unwrap();
+            }
+        }
+        let out = child.wait_with_output().unwrap();
+        let responses = out
+            .stdout
+            .split(|b| *b == b'\n')
+            .filter(|l| !l.is_empty())
+            .map(|l| serde_json::from_slice(l).unwrap())
+            .collect();
+        (responses, out)
+    }
+}
+
+fn stdout(out: &Output) -> Value {
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "stdout is not JSON ({e}): {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    })
+}
+
+fn ok(out: &Output) -> Value {
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout(out)
+}
+
+fn refused(out: &Output) -> Value {
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let value = stdout(out);
+    assert_eq!(value["status"], "refused", "{value}");
+    value
+}
+
+const LONE: &str = "Notes/foo-bar-identifier.md";
+
+fn deletion(env: &Env, id: &str) -> Value {
+    json!({
+        "request_id": id,
+        "reason": "Remove the identifier note",
+        "changes": [{"kind": "delete", "path": LONE, "revision": env.rev(LONE)}]
+    })
+}
+
+#[test]
+fn propose_list_show_and_withdraw_on_the_command_line() {
+    let env = Env::indexed();
+    // A gated write is refused; propose stores it.
+    let refusal = refused(&env.run(&["write", &deletion(&env, "req-cli").to_string()]));
+    assert_eq!(refusal["code"], "approval_required");
+    let proposed = ok(&env.run(&["propose", &deletion(&env, "req-cli").to_string()]));
+    assert_eq!(proposed["status"], "proposed");
+    assert_eq!(
+        proposed["next_step"],
+        "Ask the human owner to review `second-brain proposals show req-cli` and approve in an \
+         interactive terminal or `second-brain ui`."
+    );
+    // A routine change set needs no proposal.
+    let routine = json!({
+        "request_id": "req-routine",
+        "reason": "Add a note",
+        "changes": [{"kind": "put", "path": "Notes/fresh.md", "revision": null,
+                     "text": "# Fresh\n\nA fresh note.\n"}]
+    });
+    let refusal = refused(&env.run(&["propose", &routine.to_string()]));
+    assert_eq!(refusal["code"], "approval_not_needed");
+    assert_eq!(refusal["next_step"], "Use write directly.");
+
+    let listed = ok(&env.run(&["proposals", "list"]));
+    assert_eq!(listed["proposals"][0]["request_id"], "req-cli");
+    assert_eq!(listed["proposals"][0]["approvals"][LONE][0], "deletion");
+    let text = env.run_text(&["proposals"]);
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        text.contains("req-cli") && text.contains("deletion"),
+        "{text}"
+    );
+
+    let shown = env.run_text(&["proposals", "show", "req-c", "--no-color"]);
+    assert!(shown.status.success());
+    let shown = String::from_utf8(shown.stdout).unwrap();
+    assert!(shown.contains(&format!("--- a/{LONE}")), "{shown}");
+    assert!(shown.contains("+++ /dev/null"));
+    assert!(!shown.contains('\x1b'), "no color");
+    let json_show = ok(&env.run(&["proposals", "show", "req-cli"]));
+    assert_eq!(json_show["manifest"]["version"], 1);
+
+    // Another session cannot withdraw the proposal.
+    let foreign = env
+        .vault
+        .env()
+        .command(BIN)
+        .arg("--vault")
+        .arg(env.root())
+        .arg("--state")
+        .arg(env.state_dir())
+        .args([
+            "--session",
+            "someone-else",
+            "--json",
+            "withdraw",
+            "req-cli",
+            "Not mine",
+        ])
+        .output()
+        .unwrap();
+    let foreign = refused(&foreign);
+    assert_eq!(foreign["code"], "stale");
+    assert!(
+        foreign["detail"]
+            .as_str()
+            .unwrap()
+            .contains("another session"),
+        "{foreign}"
+    );
+    let withdrawn = ok(&env.run(&["withdraw", "req-cli", "Changed my mind"]));
+    assert_eq!(withdrawn["status"], "withdrawn");
+    assert_eq!(withdrawn["withdrawn_by"], "proposer");
+    let none = ok(&env.run(&["proposals", "list"]));
+    assert_eq!(none["proposals"], json!([]));
+}
+
+#[test]
+fn approve_reject_and_ui_require_a_human_at_a_terminal() {
+    let env = Env::indexed();
+    ok(&env.run(&["propose", &deletion(&env, "req-human").to_string()]));
+    // Spawned by a test, stdin and stdout are pipes: no terminal.
+    let mut commands = vec![
+        vec!["approve", "req-human"],
+        vec!["reject", "req-human", "--reason", "No"],
+    ];
+    if cfg!(feature = "ui") {
+        commands.push(vec!["ui"]);
+    }
+    for args in commands {
+        let out = env.run(&args);
+        let refusal = refused(&out);
+        assert_eq!(refusal["code"], "human_presence_required", "{args:?}");
+    }
+    // An agent marker is named in the refusal.
+    for marker in ["CLAUDECODE", "CODEX_SESSION", "T3_AGENT", "CI"] {
+        let out = env
+            .command()
+            .env(marker, "1")
+            .args(["approve", "req-human"])
+            .output()
+            .unwrap();
+        let refusal = refused(&out);
+        assert_eq!(refusal["code"], "human_presence_required");
+        assert!(
+            refusal["detail"].as_str().unwrap().contains(marker),
+            "{refusal}"
+        );
+    }
+    // Nothing was decided.
+    let listed = ok(&env.run(&["proposals", "list"]));
+    assert_eq!(listed["proposals"][0]["state"], "pending");
+    assert!(env.root().join(LONE).exists());
+}
+
+/// `status`, `health` and `context` count open followups by one liveness rule: a refusal left by
+/// a process that has exited is not open work, a persistent session's refusal is.
+#[cfg(unix)]
+#[test]
+fn status_health_and_context_agree_on_live_followups() {
+    let env = Env::indexed();
+    // A refusal from a short-lived shell: without --session the followup belongs to the shell's
+    // process, which is gone once the shell exits (the trailing `exit` keeps sh from exec'ing).
+    let out = env
+        .vault
+        .env()
+        .command("sh")
+        .arg("-c")
+        .arg("\"$0\" --vault \"$1\" --state \"$2\" --json write \"$3\"; rc=$?; exit $rc")
+        .arg(BIN)
+        .arg(env.root())
+        .arg(env.state_dir())
+        .arg(deletion(&env, "req-gone").to_string())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let counts = |env: &Env| {
+        let status = ok(&env.run(&["status"]))["open_followups"]
+            .as_i64()
+            .unwrap();
+        let health = ok(&env.run(&["health"]))["advisories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["kind"] == "open_followups")
+            .count() as i64;
+        let context = ok(&env.run(&["context"]))["open_followups"]["total"]
+            .as_i64()
+            .unwrap();
+        (status, health, context)
+    };
+    // Linux reads the shell's start time from /proc, so the exited shell's followup is not open
+    // work. macOS has no /proc: the shell's identity is `ttl:<uuid>`, which only
+    // `followup_ttl_days` reaps (sb_core::session), so that followup stays open in all three
+    // until it ages out.
+    let exited = if cfg!(target_os = "linux") { 0 } else { 1 };
+    assert_eq!(counts(&env), (exited, exited, exited));
+    // A persistent session's refusal stays open in all three.
+    refused(&env.run(&["write", &deletion(&env, "req-kept").to_string()]));
+    assert_eq!(counts(&env), (exited + 1, exited + 1, exited + 1));
+}
+
+#[test]
+fn status_reports_in_json_and_text() {
+    let env = Env::indexed();
+    ok(&env.run(&["propose", &deletion(&env, "req-status").to_string()]));
+    ok(&env.run(&["pull", "Notes/search-glossary.md"]));
+    let report = ok(&env.run(&["status"]));
+    assert_eq!(report["status"], "ok");
+    assert!(
+        report["versions"]["sqlite"]
+            .as_str()
+            .unwrap()
+            .starts_with('3')
+    );
+    assert!(!report["versions"]["git"].as_str().unwrap().is_empty());
+    assert_eq!(report["vault"]["settled_at_head"], true);
+    assert_eq!(report["index"]["index_ready"], true);
+    assert!(report["graph"]["nodes"].as_u64().unwrap() > 0);
+    for key in ["edges", "orphan_notes", "broken_links"] {
+        assert!(report["graph"][key].is_u64(), "{key}");
+    }
+    assert_eq!(report["pending_proposals"][0]["request_id"], "req-status");
+    assert!(report["open_followups"].as_i64().unwrap() >= 1);
+    assert!(report["usage"]["calls_7d"].as_i64().unwrap() >= 2);
+    assert_eq!(
+        report["usage"]["top_read"][0]["path"],
+        "Notes/search-glossary.md"
+    );
+    assert!(!report["recent_commits"].as_array().unwrap().is_empty());
+    assert_eq!(report["health"]["available"], true);
+    assert!(report["health"]["errors"].is_u64());
+    let text = env.run_text(&["status"]);
+    assert!(
+        text.status.success(),
+        "{}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    let text = String::from_utf8(text.stdout).unwrap();
+    for needle in [
+        "Vault",
+        "Index",
+        "Graph",
+        "Governance",
+        "1 pending proposals",
+        "Health",
+        "Usage",
+        "Recent commits",
+    ] {
+        assert!(text.contains(needle), "{needle} missing:\n{text}");
+    }
+}
+
+#[test]
+fn metrics_never_store_queries_or_bodies() {
+    let env = Env::indexed();
+    let query = "zebracorn quasar lattice";
+    ok(&env.run(&["--client", "Codex CLI", "search", query]));
+    let pulled = ok(&env.run(&["pull", "Notes/search-glossary.md"]));
+    let body = pulled["text"].as_str().unwrap().to_owned();
+    let conn = env.metrics();
+    let mut cells = Vec::new();
+    for table in ["meta", "usage_stats", "note_stats"] {
+        let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let columns = stmt.column_count();
+        let mut rows = stmt.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            for i in 0..columns {
+                if let Ok(text) = row.get::<_, String>(i) {
+                    cells.push(text);
+                }
+            }
+        }
+    }
+    let all = cells.join("\n");
+    assert!(
+        !all.contains("zebracorn") && !all.contains("quasar"),
+        "{all}"
+    );
+    let first_line = body.lines().find(|l| l.len() > 30).expect("a body line");
+    assert!(!all.contains(first_line), "a body line leaked");
+    let tools: Vec<(String, String, String)> = conn
+        .prepare("SELECT transport, client, tool FROM usage_stats ORDER BY tool")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        tools.contains(&("cli".into(), "codex".into(), "search".into())),
+        "{tools:?}"
+    );
+    assert!(
+        tools.contains(&("cli".into(), "cli".into(), "pull".into())),
+        "{tools:?}"
+    );
+    let reads: i64 = conn
+        .query_row(
+            "SELECT read_count FROM note_stats WHERE path = 'Notes/search-glossary.md'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(reads, 1);
+}
+
+fn rpc(id: u64, method: &str, params: Value) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string()
+}
+
+fn call(id: u64, tool: &str, arguments: Value) -> String {
+    rpc(
+        id,
+        "tools/call",
+        json!({"name": tool, "arguments": arguments}),
+    )
+}
+
+fn payload(response: &Value) -> (Value, bool) {
+    let result = &response["result"];
+    (
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap(),
+        result["isError"].as_bool().unwrap(),
+    )
+}
+
+#[test]
+fn the_full_profile_serves_nine_tools_and_round_trips_writes() {
+    let env = Env::indexed();
+    let note = json!({
+        "request_id": "mcp-note",
+        "reason": "Add a note over MCP",
+        "changes": [{"kind": "put", "path": "Notes/over-mcp.md", "revision": null,
+                     "text": "# Over MCP\n\nA note written through the stdio server.\n"}]
+    });
+    let (responses, out) = env.mcp(
+        &[],
+        &[
+            rpc(
+                1,
+                "initialize",
+                json!({"protocolVersion": "2025-06-18", "capabilities": {},
+                       "clientInfo": {"name": "claude-code", "version": "1"}}),
+            ),
+            rpc(2, "tools/list", json!({})),
+            call(3, "write", note),
+            call(4, "write", deletion(&env, "mcp-del")),
+            call(5, "propose", deletion(&env, "mcp-del")),
+            call(
+                6,
+                "withdraw",
+                json!({"request_id": "mcp-del", "reason": "Not now"}),
+            ),
+            call(
+                7,
+                "withdraw",
+                json!({"request_id": "mcp-del", "reason": "Again"}),
+            ),
+            call(8, "propose", json!({"request_id": "x"})),
+        ],
+    );
+    assert!(out.status.success());
+    assert!(
+        out.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let names: Vec<&str> = responses[1]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "search_vault",
+            "pull_note",
+            "context",
+            "rules",
+            "history",
+            "health",
+            "write",
+            "propose",
+            "withdraw"
+        ]
+    );
+    let (written, err) = payload(&responses[2]);
+    assert!(!err, "{written}");
+    assert_eq!(written["status"], "committed");
+    let (gated, err) = payload(&responses[3]);
+    assert!(err);
+    assert_eq!(gated["code"], "approval_required");
+    let (proposed, err) = payload(&responses[4]);
+    assert!(!err, "{proposed}");
+    assert_eq!(proposed["status"], "proposed");
+    let (withdrawn, err) = payload(&responses[5]);
+    assert!(!err, "{withdrawn}");
+    assert_eq!(withdrawn["status"], "withdrawn");
+    let (again, err) = payload(&responses[6]);
+    assert!(err);
+    assert_eq!(again["code"], "stale");
+    let (bad, err) = payload(&responses[7]);
+    assert!(err);
+    assert_eq!(bad["code"], "invalid_request");
+    assert!(env.root().join("Notes/over-mcp.md").exists());
+    // Each call is counted under the client's normalized label.
+    let counted: i64 = env
+        .metrics()
+        .query_row(
+            "SELECT sum(ok_count + err_count) FROM usage_stats \
+             WHERE transport = 'mcp_stdio' AND client = 'claude-code'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(counted, 6);
+    // The read-only profile lists six tools.
+    let (responses, _) = env.mcp(
+        &["--profile", "read-only"],
+        &[rpc(1, "tools/list", json!({}))],
+    );
+    assert_eq!(responses[0]["result"]["tools"].as_array().unwrap().len(), 6);
+}
+
+#[test]
+fn docs_mcp_tools_md_matches_the_live_registry() {
+    let out = Command::new(BIN).arg("mcp-docs").output().unwrap();
+    assert!(out.status.success());
+    let live = String::from_utf8(out.stdout).unwrap();
+    let pinned = fs::read_to_string(workspace_root().join("docs/mcp-tools.md")).unwrap();
+    assert!(
+        live == pinned,
+        "docs/mcp-tools.md drifted from the registry; run \
+         `cargo run -p second-brain -- mcp-docs --output docs/mcp-tools.md`"
+    );
+    assert!(live.contains("all 9 tools"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tools.md");
+    let out = Command::new(BIN)
+        .arg("mcp-docs")
+        .arg("--output")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(fs::read_to_string(path).unwrap(), pinned);
+}
+
+/// Every accepted request id is a URL path segment the viewer can post to: `.` and `..`, which
+/// every URL parser collapses (`/proposals/../approve` is `/approve`), are refused up front.
+#[test]
+fn dot_segment_request_ids_are_refused() {
+    let env = Env::indexed();
+    for id in [".", ".."] {
+        for command in ["propose", "write"] {
+            let out = env.run(&[command, &deletion(&env, id).to_string()]);
+            assert_eq!(out.status.code(), Some(1), "{command} {id}");
+            let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+            assert_eq!(err["code"], "invalid_request", "{command} {id}: {err}");
+        }
+    }
+    assert!(
+        ok(&env.run(&["proposals", "list"]))["proposals"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    // Ids that merely contain dots stay valid.
+    let proposed = ok(&env.run(&["propose", &deletion(&env, "...").to_string()]));
+    assert_eq!(proposed["status"], "proposed");
+}

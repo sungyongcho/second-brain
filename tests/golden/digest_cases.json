@@ -1,0 +1,254 @@
+{
+  "schema": 1,
+  "about": {
+    "inputs": "synthetic only"
+  },
+  "rules": {
+    "algorithm": "sha256 hex of UTF-8 canonical JSON",
+    "object": "{\"reason\", \"sources\", \"observed\", \"changes\"}; request_id and session excluded",
+    "change_kind": "the kind of the change in lower case: put, move or delete; added as \"kind\"",
+    "successor": "omitted from a delete when null, kept when set",
+    "serialization": "keys sorted recursively, separators \",\" and \":\", non-ASCII written raw (no \\u escapes), string escapes \\\" \\\\ \\n \\r \\t \\b \\f and \\u00XX for the other C0 controls",
+    "observed_null": "observed is always present, null when absent"
+  },
+  "vectors": [
+    {
+      "name": "put_create",
+      "request": {
+        "request_id": "req-1",
+        "session": "session-a",
+        "reason": "Document SQLite floor",
+        "sources": [],
+        "observed": null,
+        "changes": [
+          {
+            "kind": "put",
+            "path": "Notes/sqlite.md",
+            "revision": null,
+            "text": "# SQLite\n\nFloor.\n"
+          }
+        ]
+      },
+      "canonical_json": "{\"changes\":[{\"kind\":\"put\",\"path\":\"Notes/sqlite.md\",\"revision\":null,\"text\":\"# SQLite\\n\\nFloor.\\n\"}],\"observed\":null,\"reason\":\"Document SQLite floor\",\"sources\":[]}",
+      "input_digest": "27d8bb37f46d3dab7b34393c0e699412ef10f12abe03b566860d58d4beb627a5"
+    },
+    {
+      "name": "put_create_other_request_id",
+      "request": {
+        "request_id": "req-2",
+        "session": "session-b",
+        "reason": "Document SQLite floor",
+        "sources": [],
+        "observed": null,
+        "changes": [
+          {
+            "kind": "put",
+            "path": "Notes/sqlite.md",
+            "revision": null,
+            "text": "# SQLite\n\nFloor.\n"
+          }
+        ]
+      },
+      "canonical_json": "{\"changes\":[{\"kind\":\"put\",\"path\":\"Notes/sqlite.md\",\"revision\":null,\"text\":\"# SQLite\\n\\nFloor.\\n\"}],\"observed\":null,\"reason\":\"Document SQLite floor\",\"sources\":[]}",
+      "input_digest": "27d8bb37f46d3dab7b34393c0e699412ef10f12abe03b566860d58d4beb627a5"
+    },
+    {
+      "name": "put_update_with_sources_observed",
+      "request": {
+        "request_id": "req-1",
+        "session": "session-a",
+        "reason": "Update note",
+        "sources": [
+          "Projects/acme/acme.md",
+          "https://example.com/x"
+        ],
+        "observed": "2026-11-28",
+        "changes": [
+          {
+            "kind": "put",
+            "path": "Notes/sqlite.md",
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "text": "# SQLite\n\nFloor 3.51.3.\n"
+          }
+        ]
+      },
+      "canonical_json": "{\"changes\":[{\"kind\":\"put\",\"path\":\"Notes/sqlite.md\",\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"text\":\"# SQLite\\n\\nFloor 3.51.3.\\n\"}],\"observed\":\"2026-11-28\",\"reason\":\"Update note\",\"sources\":[\"Projects/acme/acme.md\",\"https://example.com/x\"]}",
+      "input_digest": "8e3a9e08cfd0441b8d250397e3c6187b2bc92540b560c163fd2b4c50252bbbf8"
+    },
+    {
+      "name": "move",
+      "request": {
+        "request_id": "req-1",
+        "session": "session-a",
+        "reason": "Rename note",
+        "sources": [],
+        "observed": null,
+        "changes": [
+          {
+            "kind": "move",
+            "path": "Notes/a.md",
+            "to": "Notes/b.md",
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      },
+      "canonical_json": "{\"changes\":[{\"kind\":\"move\",\"path\":\"Notes/a.md\",\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"to\":\"Notes/b.md\"}],\"observed\":null,\"reason\":\"Rename note\",\"sources\":[]}",
+      "input_digest": "1c3f97212b47bcf8ae928fb215522318a470d2d359f59fee843ab9d55d93f2c8"
+    },
+    {
+      "name": "delete_without_successor",
+      "request": {
+        "request_id": "req-1",
+        "session": "session-a",
+        "reason": "Remove note",
+        "sources": [],
+        "observed": null,
+        "changes": [
+          {
+            "kind": "delete",
+            "path": "Notes/a.md",
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "successor": null
+          }
+        ]
+      },
+      "canonical_json": "{\"changes\":[{\"kind\":\"delete\",\"path\":\"Notes/a.md\",\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}],\"observed\":null,\"reason\":\"Remove note\",\"sources\":[]}",
+      "input_digest": "e35e88b8ae4efac802209623c00ebc4743ad6cff710bd126089c321b173013c6"
+    },
+    {
+      "name": "delete_with_successor",
+      "request": {
+        "request_id": "req-1",
+        "session": "session-a",
+        "reason": "Retire note",
+        "sources": [],
+        "observed": null,
+        "changes": [
+          {
+            "kind": "delete",
+            "path": "Notes/a.md",
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "successor": "Notes/b.md"
+          }
+        ]
+      },
+      "canonical_json": "{\"changes\":[{\"kind\":\"delete\",\"path\":\"Notes/a.md\",\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"successor\":\"Notes/b.md\"}],\"observed\":null,\"reason\":\"Retire note\",\"sources\":[]}",
+      "input_digest": "aef8a0e9ba053055c5e8291df853eb5b8477ff82ec3fd8dc5f6358f5ad90d383"
+    },
+    {
+      "name": "multi_change_order_matters",
+      "request": {
+        "request_id": "req-1",
+        "session": "session-a",
+        "reason": "Two changes",
+        "sources": [],
+        "observed": null,
+        "changes": [
+          {
+            "kind": "put",
+            "path": "Notes/x.md",
+            "revision": null,
+            "text": "# X\n\nx.\n"
+          },
+          {
+            "kind": "put",
+            "path": "Notes/y.md",
+            "revision": null,
+            "text": "# Y\n\ny.\n"
+          }
+        ]
+      },
+      "canonical_json": "{\"changes\":[{\"kind\":\"put\",\"path\":\"Notes/x.md\",\"revision\":null,\"text\":\"# X\\n\\nx.\\n\"},{\"kind\":\"put\",\"path\":\"Notes/y.md\",\"revision\":null,\"text\":\"# Y\\n\\ny.\\n\"}],\"observed\":null,\"reason\":\"Two changes\",\"sources\":[]}",
+      "input_digest": "b93b94a1cd696280414280333fe897ebdb7bfc971641e0b72bb1f56f5bb5c700"
+    },
+    {
+      "name": "multi_change_order_swapped",
+      "request": {
+        "request_id": "req-1",
+        "session": "session-a",
+        "reason": "Two changes",
+        "sources": [],
+        "observed": null,
+        "changes": [
+          {
+            "kind": "put",
+            "path": "Notes/y.md",
+            "revision": null,
+            "text": "# Y\n\ny.\n"
+          },
+          {
+            "kind": "put",
+            "path": "Notes/x.md",
+            "revision": null,
+            "text": "# X\n\nx.\n"
+          }
+        ]
+      },
+      "canonical_json": "{\"changes\":[{\"kind\":\"put\",\"path\":\"Notes/y.md\",\"revision\":null,\"text\":\"# Y\\n\\ny.\\n\"},{\"kind\":\"put\",\"path\":\"Notes/x.md\",\"revision\":null,\"text\":\"# X\\n\\nx.\\n\"}],\"observed\":null,\"reason\":\"Two changes\",\"sources\":[]}",
+      "input_digest": "e38b47ae735c4d74c1cce183490404691e15934fb20d6901765148c1c4b39d00"
+    },
+    {
+      "name": "non_ascii_unescaped",
+      "request": {
+        "request_id": "req-1",
+        "session": "session-a",
+        "reason": "Caf\u00e9 note \u2014 r\u00e9sum\u00e9",
+        "sources": [],
+        "observed": null,
+        "changes": [
+          {
+            "kind": "put",
+            "path": "Life/caf\u00e9.md",
+            "revision": null,
+            "text": "# Caf\u00e9\n\nGr\u00fc\u00dfe \ud83d\ude00.\n"
+          }
+        ]
+      },
+      "canonical_json": "{\"changes\":[{\"kind\":\"put\",\"path\":\"Life/caf\u00e9.md\",\"revision\":null,\"text\":\"# Caf\u00e9\\n\\nGr\u00fc\u00dfe \ud83d\ude00.\\n\"}],\"observed\":null,\"reason\":\"Caf\u00e9 note \u2014 r\u00e9sum\u00e9\",\"sources\":[]}",
+      "input_digest": "a2c3fd8dbd8b0cf50c8edc8600d481befe4513488029b86aa2088959c6d841ce"
+    },
+    {
+      "name": "escapes_quote_backslash_newline",
+      "request": {
+        "request_id": "req-1",
+        "session": "session-a",
+        "reason": "Quote \"x\" and back\\slash",
+        "sources": [],
+        "observed": null,
+        "changes": [
+          {
+            "kind": "put",
+            "path": "Notes/esc.md",
+            "revision": null,
+            "text": "# Esc\n\nTab\there \"q\" \\ and \u0001 control.\n"
+          }
+        ]
+      },
+      "canonical_json": "{\"changes\":[{\"kind\":\"put\",\"path\":\"Notes/esc.md\",\"revision\":null,\"text\":\"# Esc\\n\\nTab\\there \\\"q\\\" \\\\ and \\u0001 control.\\n\"}],\"observed\":null,\"reason\":\"Quote \\\"x\\\" and back\\\\slash\",\"sources\":[]}",
+      "input_digest": "b2ea791895e6b5d75f084f577b6b4568f121641f662b872de89823282e92345a"
+    },
+    {
+      "name": "empty_text",
+      "request": {
+        "request_id": "req-1",
+        "session": "session-a",
+        "reason": "Empty body",
+        "sources": [],
+        "observed": null,
+        "changes": [
+          {
+            "kind": "put",
+            "path": "Notes/empty.md",
+            "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "text": ""
+          }
+        ]
+      },
+      "canonical_json": "{\"changes\":[{\"kind\":\"put\",\"path\":\"Notes/empty.md\",\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"text\":\"\"}],\"observed\":null,\"reason\":\"Empty body\",\"sources\":[]}",
+      "input_digest": "a8444e679f0c4e37d33597160dd03135e5164017377805764610afeac3e18d4c"
+    }
+  ],
+  "counts": {
+    "vectors": 11
+  }
+}

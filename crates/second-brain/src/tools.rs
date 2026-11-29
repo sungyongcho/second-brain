@@ -1,0 +1,211 @@
+//! The tools shared by the CLI and the MCP server. Each call opens its own connections and
+//! closes them before it returns.
+
+use sb_core::config::Config;
+use sb_core::metrics::{Client, Metrics, Transport};
+use sb_core::proposals::{self, ProposeOutcome};
+use sb_core::turn::{Core, CoreOptions, TurnContext, WriteRequest};
+use sb_core::view::Settings;
+use sb_core::{context, health, history, rules, session};
+use sb_search::{PullOutcome, PullRequest, SearchRequest, Services};
+use serde_json::{Value as Json, json};
+
+/// What a command produced.
+pub enum Output {
+    Done(Json),
+    Refused(Json),
+}
+
+/// A command that failed.
+#[derive(Debug)]
+pub struct Failure {
+    pub code: String,
+    pub detail: String,
+}
+
+impl Failure {
+    pub fn new(code: &str, detail: impl ToString) -> Failure {
+        Failure {
+            code: code.to_owned(),
+            detail: detail.to_string(),
+        }
+    }
+
+    pub fn to_json(&self) -> Json {
+        json!({ "status": "error", "code": self.code, "detail": self.detail })
+    }
+}
+
+impl From<sb_core::view::QueryError> for Failure {
+    fn from(e: sb_core::view::QueryError) -> Failure {
+        Failure::new(e.code(), e)
+    }
+}
+
+impl From<sb_core::turn::CoreError> for Failure {
+    fn from(e: sb_core::turn::CoreError) -> Failure {
+        let code = match &e {
+            sb_core::turn::CoreError::InvalidRequest(_) => "invalid_request",
+            sb_core::turn::CoreError::Storage(s) => s.code(),
+            _ => "error",
+        };
+        Failure::new(code, e)
+    }
+}
+
+impl From<sb_core::config::ConfigError> for Failure {
+    fn from(e: sb_core::config::ConfigError) -> Failure {
+        Failure::new("config", e)
+    }
+}
+
+impl From<sb_search::SearchError> for Failure {
+    fn from(e: sb_search::SearchError) -> Failure {
+        Failure::new(e.code(), e)
+    }
+}
+
+pub fn to_json(value: impl serde::Serialize) -> Json {
+    serde_json::to_value(value).expect("a report serializes")
+}
+
+pub fn with_status(status: &str, value: Json) -> Json {
+    match value {
+        Json::Object(mut map) => {
+            map.insert("status".to_owned(), json!(status));
+            Json::Object(map)
+        }
+        other => json!({ "status": status, "result": other }),
+    }
+}
+
+/// What every tool call needs: the configuration, the session, the serving state and the
+/// telemetry labels.
+pub struct Ctx {
+    pub config: Config,
+    pub session: Option<String>,
+    pub services: Services,
+    pub transport: Transport,
+    pub client: Client,
+}
+
+impl Ctx {
+    pub fn new(config: Config, session: Option<String>) -> Ctx {
+        Ctx {
+            config,
+            session,
+            services: Services::new(),
+            transport: Transport::Cli,
+            client: Client::Cli,
+        }
+    }
+
+    /// This Vault's `metrics.sqlite`, when the Vault has an id.
+    pub fn metrics(&self) -> Option<Metrics> {
+        Metrics::for_vault(&self.config.state_path, &self.config.vault_path)
+    }
+
+    fn core(&self) -> Result<Core, Failure> {
+        Ok(Core::open(self.options()?)?)
+    }
+
+    fn turn_context(&self) -> TurnContext {
+        TurnContext::new(session::current(self.session.as_deref()))
+    }
+
+    pub fn options(&self) -> Result<CoreOptions, Failure> {
+        Ok(CoreOptions::from_config(&self.config)?)
+    }
+
+    pub fn settings(&self) -> Settings {
+        Settings::from_config(&self.config)
+    }
+}
+
+pub fn search(ctx: &Ctx, req: &SearchRequest) -> Result<Output, Failure> {
+    let found = sb_search::search_vault(&ctx.config, &ctx.options()?, req, &ctx.services)?;
+    Ok(Output::Done(with_status("ok", to_json(found))))
+}
+
+pub fn pull(ctx: &Ctx, req: &PullRequest) -> Result<Output, Failure> {
+    Ok(match sb_search::pull_note(&ctx.options()?, req)? {
+        PullOutcome::Pulled(p) => {
+            if let Some(metrics) = ctx.metrics() {
+                metrics.record_reads(std::slice::from_ref(&p.path));
+            }
+            Output::Done(with_status("ok", to_json(p)))
+        }
+        PullOutcome::Refused(r) => Output::Refused(with_status("refused", to_json(r))),
+    })
+}
+
+pub fn context(ctx: &Ctx, owner: Option<&str>, index_only: bool) -> Result<Output, Failure> {
+    let who = session::current(ctx.session.as_deref());
+    let found = context::context_with(
+        &ctx.options()?,
+        &ctx.settings(),
+        owner,
+        Some(&who.session),
+        index_only,
+        session::now(),
+    )?;
+    Ok(Output::Done(with_status("ok", to_json(found))))
+}
+
+pub fn health(ctx: &Ctx, owner: Option<&str>) -> Result<Output, Failure> {
+    let report = health::health_with(&ctx.options()?, &ctx.settings(), owner, session::now())?;
+    Ok(Output::Done(with_status("ok", to_json(report))))
+}
+
+pub fn history(ctx: &Ctx, path: &str, limit: usize) -> Result<Output, Failure> {
+    if !(1..=history::MAX_LIMIT).contains(&limit) {
+        return Err(Failure::new(
+            "invalid_request",
+            format!(
+                "limit must be between 1 and {}, not {limit}",
+                history::MAX_LIMIT
+            ),
+        ));
+    }
+    let report = history::history_with(&ctx.options()?, path, limit)?;
+    Ok(Output::Done(with_status("ok", to_json(report))))
+}
+
+pub fn rules(ctx: &Ctx, path: &str) -> Result<Output, Failure> {
+    let answer = rules::rules(&ctx.config, path)?;
+    Ok(Output::Done(with_status("ok", to_json(answer))))
+}
+
+/// Parses a write or propose request.
+pub fn parse_request(value: Json) -> Result<WriteRequest, Failure> {
+    serde_json::from_value(value).map_err(|e| Failure::new("invalid_request", e))
+}
+
+pub fn write(ctx: &Ctx, request: &WriteRequest) -> Result<Output, Failure> {
+    let outcome = ctx.core()?.write(request, &ctx.turn_context())?;
+    Ok(if outcome.committed().is_some() {
+        Output::Done(outcome.to_json())
+    } else {
+        Output::Refused(outcome.to_json())
+    })
+}
+
+pub fn propose(ctx: &Ctx, request: &WriteRequest) -> Result<Output, Failure> {
+    let who = session::current(ctx.session.as_deref());
+    let outcome = proposals::propose(&ctx.core()?, request, &who)?;
+    Ok(match outcome {
+        ProposeOutcome::Proposed(_) => Output::Done(outcome.to_json()),
+        ProposeOutcome::Refused(_) => Output::Refused(outcome.to_json()),
+    })
+}
+
+pub fn withdraw(ctx: &Ctx, id: &str, reason: &str) -> Result<Output, Failure> {
+    // The caller's session, resolved exactly as `propose` resolves it.
+    let who = session::current(ctx.session.as_deref());
+    Ok(
+        match proposals::withdraw_proposal(&ctx.core()?, id, reason, &who.session)? {
+            Ok(p) => Output::Done(proposals::decision_json(&p)),
+            Err(refusal) => Output::Refused(refusal.to_json()),
+        },
+    )
+}

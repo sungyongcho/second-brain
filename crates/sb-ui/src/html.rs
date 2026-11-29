@@ -1,0 +1,409 @@
+//! HTML rendering: every dynamic string passes through [`escape`].
+
+use sb_core::proposals::{Proposal, Tag};
+
+use crate::status::StatusReport;
+
+/// Escapes text for HTML element content and quoted attribute values.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Percent-encodes a path segment.
+pub fn encode_segment(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The page frame.
+pub fn page(title: &str, current: &str, body: &str) -> String {
+    let link = |href: &str, label: &str| {
+        let here = if href == current {
+            " aria-current=\"page\""
+        } else {
+            ""
+        };
+        format!("<a href=\"{href}\"{here}>{label}</a>")
+    };
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <meta name=\"referrer\" content=\"same-origin\">\n<title>{title} - Second Brain</title>\n\
+         <link rel=\"stylesheet\" href=\"/static/app.css\">\n\
+         <script src=\"/static/app.js\"></script>\n</head>\n<body>\n\
+         <header class=\"bar\"><span class=\"name\">Second Brain</span><nav>{}{}</nav>\
+         <span class=\"spacer\"></span>\
+         <button type=\"button\" id=\"theme-toggle\" aria-label=\"Toggle light or dark theme\">Theme</button>\
+         </header>\n<main>\n{body}\n</main>\n</body>\n</html>\n",
+        link("/proposals", "Proposals"),
+        link("/status", "Status"),
+        title = escape(title),
+    )
+}
+
+fn age(now: f64, at: f64) -> String {
+    let secs = (now - at).max(0.0) as u64;
+    match secs {
+        0..60 => format!("{secs}s ago"),
+        60..3_600 => format!("{}m ago", secs / 60),
+        3_600..86_400 => format!("{}h ago", secs / 3_600),
+        _ => format!("{}d ago", secs / 86_400),
+    }
+}
+
+fn diff_block(proposal: &Proposal) -> String {
+    let Some(manifest) = &proposal.manifest else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for file in manifest.files() {
+        let kinds: String = file
+            .kinds
+            .iter()
+            .map(|k| format!("<span>{}</span>", escape(k)))
+            .collect();
+        out.push_str(&format!(
+            "<h3 class=\"mono\">{}</h3><div class=\"kinds\">{kinds}</div><pre class=\"diff\">",
+            escape(&file.title)
+        ));
+        for line in &file.lines {
+            let class = match line.tag {
+                Tag::Header => "head",
+                Tag::Hunk => "hunk",
+                Tag::Added => "add",
+                Tag::Removed => "del",
+                Tag::Context => "ctx",
+                Tag::NoNewline => "hunk",
+            };
+            out.push_str(&format!(
+                "<span class=\"{class}\">{}</span>",
+                escape(&line.unified())
+            ));
+        }
+        out.push_str("</pre>");
+    }
+    out
+}
+
+/// `/proposals`.
+pub fn proposals_page(proposals: &[Proposal], csrf: &str, now: f64) -> String {
+    let mut body = String::from("<h1>Pending proposals</h1>");
+    if proposals.is_empty() {
+        body.push_str("<p class=\"notice\">No proposal is waiting for review.</p>");
+    }
+    for p in proposals {
+        let kinds: String = p
+            .approvals
+            .values()
+            .flatten()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|k| format!("<span>{}</span>", escape(k)))
+            .collect();
+        let id = escape(&p.request_id);
+        let action = encode_segment(&p.request_id);
+        body.push_str(&format!(
+            "<section class=\"card\"><h2 class=\"mono\">{id}</h2>\
+             <p>{}</p>\
+             <p class=\"meta\">Session <span class=\"mono\">{}</span> &middot; proposed {} \
+             &middot; {} &middot; {}</p>\
+             <div class=\"kinds\">{kinds}</div>{}\
+             <div class=\"actions\">\
+             <form method=\"post\" action=\"/proposals/{action}/approve\">\
+             <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+             <button type=\"submit\" class=\"approve\">Approve</button></form>\
+             <form method=\"post\" action=\"/proposals/{action}/reject\">\
+             <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+             <input type=\"text\" name=\"reason\" required maxlength=\"500\" \
+             placeholder=\"Reason for rejecting\" aria-label=\"Reason for rejecting\">\
+             <button type=\"submit\" class=\"reject\">Reject</button></form>\
+             </div></section>",
+            escape(&p.request_reason),
+            escape(&p.session),
+            age(now, p.created_at),
+            count(p.paths.len(), "path", "paths"),
+            count(p.rewrites, "inbound link rewrite", "inbound link rewrites"),
+            diff_block(p),
+            csrf = escape(csrf),
+        ));
+    }
+    page("Proposals", "/proposals", &body)
+}
+
+/// The page after an approval or a rejection.
+pub fn result_page(title: &str, ok: bool, detail: &str) -> String {
+    let class = if ok { "notice" } else { "error" };
+    page(
+        title,
+        "/proposals",
+        &format!(
+            "<h1>{}</h1><p class=\"{class}\">{}</p><p><a href=\"/proposals\">Back to proposals</a></p>",
+            escape(title),
+            escape(detail)
+        ),
+    )
+}
+
+fn table(head: &[&str], rows: Vec<Vec<String>>) -> String {
+    let mut out = String::from("<table><thead><tr>");
+    for h in head {
+        out.push_str(&format!("<th>{}</th>", escape(h)));
+    }
+    out.push_str("</tr></thead><tbody>");
+    for row in rows {
+        out.push_str("<tr>");
+        for cell in row {
+            out.push_str(&format!("<td>{}</td>", escape(&cell)));
+        }
+        out.push_str("</tr>");
+    }
+    out.push_str("</tbody></table>");
+    out
+}
+
+/// `/status`.
+pub fn status_page(r: &StatusReport) -> String {
+    let mut body = String::from("<h1>Status</h1>");
+    body.push_str(&format!(
+        "<section class=\"card\"><p class=\"mono\">{}</p><p class=\"meta\">Branch {} at {} \
+         &middot; index generation {}{} &middot; SQLite {} &middot; Git {}</p></section>",
+        escape(&r.vault.path),
+        escape(&r.vault.branch),
+        escape(&r.vault.head.chars().take(12).collect::<String>()),
+        r.index.index_generation,
+        if r.index.index_stale { " (stale)" } else { "" },
+        escape(&r.versions.sqlite),
+        escape(&r.versions.git),
+    ));
+    body.push_str("<h2>Recent commits</h2>");
+    body.push_str(&table(
+        &["Commit", "Author", "Subject", "Approved"],
+        r.recent_commits
+            .iter()
+            .map(|c| {
+                vec![
+                    c.short.clone(),
+                    c.author.clone(),
+                    c.subject.clone(),
+                    c.approved.clone().unwrap_or_default(),
+                ]
+            })
+            .collect(),
+    ));
+    if !r.approval_anomalies.is_empty() {
+        body.push_str(&format!(
+            "<p class=\"error\">Approval anomalies: {}</p>",
+            escape(&r.approval_anomalies.join(", "))
+        ));
+    }
+    body.push_str(&format!(
+        "<h2>Activity</h2><p class=\"meta\">{} calls in the last 7 days, {} in the last 30 days{}</p>",
+        r.usage.calls_7d,
+        r.usage.calls_30d,
+        if r.usage.dropped_events > 0 {
+            format!(", {} dropped events", r.usage.dropped_events)
+        } else {
+            String::new()
+        }
+    ));
+    for (label, rows) in [
+        ("Last 7 days", &r.usage.last_7d),
+        ("Last 30 days", &r.usage.last_30d),
+    ] {
+        body.push_str(&format!("<h3>{label}</h3>"));
+        body.push_str(&table(
+            &["Client", "Transport", "Tool", "OK", "Errors"],
+            rows.iter()
+                .map(|u| {
+                    vec![
+                        u.client.clone(),
+                        u.transport.clone(),
+                        u.tool.clone(),
+                        u.ok.to_string(),
+                        u.errors.to_string(),
+                    ]
+                })
+                .collect(),
+        ));
+    }
+    body.push_str("<h2>Notes</h2><h3>Top read</h3>");
+    body.push_str(&table(
+        &["Path", "Reads"],
+        r.usage
+            .top_read
+            .iter()
+            .map(|n| vec![n.path.clone(), n.reads.to_string()])
+            .collect(),
+    ));
+    body.push_str("<h3>Never read</h3>");
+    body.push_str(&table(
+        &["Path"],
+        r.coldest_notes
+            .iter()
+            .map(|n| vec![n.path.clone()])
+            .collect(),
+    ));
+    body.push_str("<h2>Graph</h2>");
+    match &r.graph {
+        Some(g) => body.push_str(&table(
+            &["Nodes", "Edges", "Orphan notes", "Broken links"],
+            vec![vec![
+                g.nodes.to_string(),
+                g.edges.to_string(),
+                g.orphan_notes.to_string(),
+                g.broken_links.to_string(),
+            ]],
+        )),
+        None => body.push_str("<p class=\"meta\">The index has not been built.</p>"),
+    }
+    body.push_str("<h2>Health</h2>");
+    if r.health.available {
+        body.push_str(&format!(
+            "<p class=\"meta\">{} errors, {} advisories</p>",
+            r.health.errors, r.health.advisories
+        ));
+        for (label, findings) in [
+            ("Errors", &r.health.top_errors),
+            ("Advisories", &r.health.top_advisories),
+        ] {
+            body.push_str(&format!("<h3>{label}</h3>"));
+            body.push_str(&table(
+                &["Kind", "Paths", "Detail"],
+                findings
+                    .iter()
+                    .map(|f| vec![f.kind.clone(), f.paths.join(", "), f.detail.clone()])
+                    .collect(),
+            ));
+        }
+    } else {
+        body.push_str(&format!(
+            "<p class=\"error\">{}</p>",
+            escape(
+                r.health
+                    .unavailable_reason
+                    .as_deref()
+                    .unwrap_or("unavailable")
+            )
+        ));
+    }
+    body.push_str(&format!(
+        "<h2>Governance</h2><p class=\"meta\">{} pending proposals, {} open followups</p>",
+        r.pending_proposals.len(),
+        r.open_followups
+    ));
+    page("Status", "/status", &body)
+}
+
+/// `n` with the singular or plural noun: `1 path`, `0 paths`, `2 paths`.
+pub fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escaping_covers_markup_and_quotes() {
+        assert_eq!(
+            escape("<script>alert('x')</script> & \"q\""),
+            "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; &quot;q&quot;"
+        );
+        assert_eq!(encode_segment("req-1/a b"), "req-1%2Fa%20b");
+    }
+
+    fn proposal(paths: usize, rewrites: usize) -> Proposal {
+        Proposal {
+            request_id: "req-1".into(),
+            short_id: "abc123".into(),
+            input_digest: String::new(),
+            session: "s".into(),
+            state: "pending".into(),
+            request_reason: "Reason".into(),
+            approvals: Default::default(),
+            paths: (0..paths).map(|i| format!("Notes/n{i}.md")).collect(),
+            rewrites,
+            created_at: 0.0,
+            decided_at: None,
+            commit_sha: None,
+            approved_via: None,
+            withdrawn_by: None,
+            reason: None,
+            refusal: None,
+            manifest: None,
+        }
+    }
+
+    #[test]
+    fn counts_agree_with_their_nouns() {
+        assert_eq!(count(0, "path", "paths"), "0 paths");
+        assert_eq!(count(1, "path", "paths"), "1 path");
+        assert_eq!(count(2, "path", "paths"), "2 paths");
+        let one = proposals_page(&[proposal(1, 1)], "t", 0.0);
+        assert!(
+            one.contains("&middot; 1 path &middot; 1 inbound link rewrite</p>"),
+            "{one}"
+        );
+        let many = proposals_page(&[proposal(2, 0)], "t", 0.0);
+        assert!(
+            many.contains("&middot; 2 paths &middot; 0 inbound link rewrites</p>"),
+            "{many}"
+        );
+    }
+
+    #[test]
+    fn status_page_shows_approval_anomalies_only_when_present() {
+        let mut report = StatusReport {
+            status: "ok",
+            versions: crate::status::Versions {
+                release: "1".into(),
+                sqlite: "3.54.1".into(),
+                git: "2.48.0".into(),
+                vectors_in_build: false,
+            },
+            vault: crate::status::VaultState {
+                path: "/vault".into(),
+                state_path: "/state".into(),
+                branch: "main".into(),
+                head: "abcdef123456".into(),
+                settled: Some("abcdef123456".into()),
+                settled_at_head: true,
+            },
+            index: sb_core::view::IndexStatus::default(),
+            graph: None,
+            vectors: Default::default(),
+            pending_proposals: Vec::new(),
+            open_followups: 0,
+            usage: Default::default(),
+            coldest_notes: Vec::new(),
+            recent_commits: Vec::new(),
+            approval_anomalies: Vec::new(),
+            health: Default::default(),
+        };
+        assert!(!status_page(&report).contains("Approval anomalies"));
+        report.approval_anomalies = vec!["deadbeef<1>".into()];
+        let rendered = status_page(&report);
+        assert!(
+            rendered.contains("Approval anomalies: deadbeef&lt;1&gt;"),
+            "{rendered}"
+        );
+    }
+}

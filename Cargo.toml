@@ -1,0 +1,64 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/sb-core",
+    "crates/sb-search",
+    "crates/sb-ui",
+    "crates/second-brain",
+    "crates/sb-testkit",
+]
+
+[workspace.package]
+# Cargo needs three parts. The first is the release number; the program shows only that.
+version = "1.0.0"
+edition = "2024"
+# Minimum supported Rust version. Keep in sync with README.md and CI.
+rust-version = "1.89"
+license = "MIT"
+authors = ["Sungyong Cho <dev@sungyongcho.com>"]
+repository = "https://github.com/sungyongcho/second-brain"
+publish = false
+
+[workspace.dependencies]
+# Internal crates
+sb-core = { path = "crates/sb-core" }
+sb-search = { path = "crates/sb-search" }
+sb-ui = { path = "crates/sb-ui", default-features = false }
+sb-testkit = { path = "crates/sb-testkit" }
+
+# Storage: bundled SQLite must be >= 3.51.3 (past the 3.7.0-3.51.2 WAL-reset bug).
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "backup"] }
+
+# Parsing: position-preserving YAML (no serde_yaml), CommonMark cross-check, regexes.
+saphyr-parser = "0.4"
+pulldown-cmark = { version = "0.13", default-features = false }
+regex = "1"
+fancy-regex = "0.20"
+
+# Core utilities
+sha2 = "0.11"
+sha1 = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-normalization = "0.1"
+libc = "0.2"
+tempfile = "3"
+clap = { version = "4", features = ["derive"] }
+thiserror = "2"
+toml = "1"
+# The starter Vault embedded in the binary (`second-brain init-vault`).
+include_dir = "0.7"
+
+# Native-only loopback viewer (`second-brain ui`).
+axum = { version = "0.8", default-features = false, features = ["form", "query", "tokio", "http1"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "signal", "time"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+
+# Optional dense embeddings (`embed` feature only): ONNX Runtime binaries are fetched at build
+# time for supported targets; no model is downloaded while serving a query.
+fastembed = { version = "5", default-features = false, features = ["ort-download-binaries-rustls-tls", "hf-hub-rustls-tls"] }
+
+# Bundled SQLite is C code: optimize it even in debug builds so test timings (the index-only
+# `hook session-start` latency gate) measure Second Brain, not an unoptimized SQLite.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3

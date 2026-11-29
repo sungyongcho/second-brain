@@ -1,0 +1,23 @@
+# Build output
+target/
+dist/
+
+# Local configuration and secrets
+.env
+.env.*
+config.toml
+*.pem
+*.key
+
+# Databases and bundles
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.db
+*.bundle
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+*.swp

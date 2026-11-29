@@ -343,7 +343,7 @@ pub fn add(
             },
         ],
     };
-    let mut turn = TurnContext::new(session::current(ctx.session.as_deref()));
+    let mut turn = ctx.turn_context();
     turn.scaffold = BTreeSet::from([rules]);
     write_outcome(&core, &request, turn)
 }
@@ -517,11 +517,7 @@ fn set_status(
             text,
         }],
     };
-    write_outcome(
-        core,
-        &request,
-        TurnContext::new(session::current(ctx.session.as_deref())),
-    )
+    write_outcome(core, &request, ctx.turn_context())
 }
 
 /// `project archive <slug> [--status completed|cancelled]`.

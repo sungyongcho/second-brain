@@ -62,6 +62,22 @@ CREATE TABLE IF NOT EXISTS followups (
     CHECK(state != 'open' OR reason IS NULL)
 );
 CREATE INDEX IF NOT EXISTS followups_open ON followups(state, boot_id, created_at) WHERE state = 'open';
+
+-- A cache of the `Acknowledged` trailers of the Vault history, one row per trailer, in history
+-- order. `meta.acknowledged_through` names the Vault commit the rows are complete through;
+-- recovery rebuilds them from the trailers.
+CREATE TABLE IF NOT EXISTS acknowledgements (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    repository   TEXT NOT NULL,   -- the repository as its hub lists it
+    commit_sha   TEXT NOT NULL,   -- the repository commit acknowledged
+    digest       TEXT NOT NULL CHECK(digest IN ('clean', 'unknown') OR (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*')),
+    vault_commit TEXT NOT NULL,   -- the Core commit that carries the trailer
+    kind         TEXT NOT NULL CHECK(kind IN ('record', 'reason')),
+    subject      TEXT NOT NULL,   -- the subject of that commit: the reason of the request
+    at           INTEGER NOT NULL, -- its committer time, in seconds since the UNIX epoch
+    UNIQUE(vault_commit, repository, commit_sha, digest)
+);
+CREATE INDEX IF NOT EXISTS acknowledgements_repository ON acknowledgements(repository, seq);
 "#;
 
 /// `search.sqlite`: the rebuildable lexical index, link graph and persisted judge projection.

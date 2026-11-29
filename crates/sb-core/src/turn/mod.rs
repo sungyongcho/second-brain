@@ -19,6 +19,12 @@
 //! 12. count the write in `metrics.sqlite`, best effort.
 //!
 //! A refusal from steps 3–7 opens a followup per named path for the session.
+//!
+//! Before step 8 the turn reads, bounded in time, the state of every repository the hubs of
+//! the written owners list, and the commit carries one `Acknowledged` trailer for each
+//! ([`crate::record`]). [`Core::record_skip`] is the same turn without a change: steps 4 to 7
+//! have nothing to judge, the commit holds its parent's tree, and its trailers acknowledge one
+//! checkout with a reason.
 
 pub mod publish;
 pub mod recover;
@@ -26,9 +32,9 @@ pub mod request;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension};
 
@@ -38,14 +44,16 @@ pub use self::recover::RecoveryReport;
 use self::recover::{Settling, align_index, settle};
 pub use self::request::{
     Advisory, Approval, ApprovedVia, Change, CommittedReceipt, HeldSave, InvalidRequest, Outcome,
-    Refusal, RefusalCode, Rewritten, TRAILER_KEYS, WriteRequest, commit_trailers,
+    Refusal, RefusalCode, Rewritten, TRAILER_KEYS, WriteRequest, acknowledgement_trailers,
+    commit_trailers,
 };
 use crate::config::{Config, ConfigError};
 use crate::documents::links;
 use crate::documents::lint::PLAN_WORK;
 use crate::documents::text::blank_payload;
 use crate::documents::{
-    ApprovalKind, Effect, JudgeRules, Reading, Role, check_candidate, link_occurrences, parse,
+    ApprovalKind, Document, Effect, JudgeRules, Reading, Role, check_candidate, link_occurrences,
+    parse, place,
 };
 use crate::fs_exchange::{Support, probe};
 use crate::git::{
@@ -54,6 +62,10 @@ use crate::git::{
 };
 use crate::index::{self, IndexError, IndexReport, Snapshot, SnapshotError};
 use crate::lock::{LockError, WRITER_WAIT, WriterLock};
+use crate::record::{
+    self, ACKNOWLEDGED, Acknowledgement, STATE_READ, Standing, TURN_BUDGET, marks, registry,
+    standing,
+};
 use crate::session::{self, ProcSource, SessionIdentity};
 use crate::sqlite::check_sqlite_floor;
 use crate::storage::{Db, Storage, StorageError, vault_id, with_immediate_tx};
@@ -168,6 +180,9 @@ pub struct TurnContext {
     /// The diff manifest the principal reviewed: an approved turn refuses `stale` unless the
     /// manifest it composes now is identical.
     pub reviewed: Option<crate::proposals::DiffManifest>,
+    /// The working directory of the writing process. When it lies in a linked work tree of a
+    /// repository the write acknowledges, that work tree's state is acknowledged as well.
+    pub workdir: Option<PathBuf>,
     #[doc(hidden)]
     pub faults: Faults,
 }
@@ -179,12 +194,57 @@ impl TurnContext {
             approval: None,
             scaffold: BTreeSet::new(),
             reviewed: None,
+            workdir: None,
             faults: Faults::default(),
+        }
+    }
+
+    /// The context of a process that writes from `workdir`.
+    pub fn from_workdir(session: SessionIdentity, workdir: Option<PathBuf>) -> TurnContext {
+        TurnContext {
+            workdir,
+            ..TurnContext::new(session)
         }
     }
 }
 
+/// `record skip`: a reason acknowledges one checkout of a registered repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skip {
+    pub request_id: String,
+    /// Why the work needs no record: one line of 10 to 200 characters.
+    pub reason: String,
+    /// The owner whose hub lists the repository.
+    pub owner: String,
+    /// The repository as that hub lists it.
+    pub repository: String,
+    /// The root of the work tree to acknowledge: the listed path or a linked work tree of it.
+    pub checkout: PathBuf,
+}
+
+/// What `record skip` did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SkipOutcome {
+    Committed(CommittedReceipt),
+    /// Nothing is unrecorded: no commit was made.
+    Recorded(Standing),
+    Refused(Refusal),
+}
+
+/// What a turn did: a write commits or is refused; a skip may also find nothing to acknowledge.
+enum Turned {
+    Outcome(Outcome),
+    Recorded(Standing),
+}
+
+impl From<Outcome> for Turned {
+    fn from(outcome: Outcome) -> Turned {
+        Turned::Outcome(outcome)
+    }
+}
+
 /// The composed change set: the caller's changes plus Core's inbound-link rewrites.
+#[derive(Default)]
 pub(crate) struct Composed {
     /// Each path's new bytes (`None` = removed), in publication order.
     pub changes: Vec<(String, Option<Vec<u8>>)>,
@@ -212,8 +272,8 @@ pub struct Core {
     pub(crate) repo: Repo,
 }
 
-fn refused(refusal: Refusal) -> Outcome {
-    Outcome::Refused(refusal)
+fn refused<T: From<Outcome>>(refusal: Refusal) -> T {
+    Outcome::Refused(refusal).into()
 }
 
 fn running(path: &str, data: &[u8]) -> bool {
@@ -376,13 +436,13 @@ impl Core {
     }
 
     /// Records a refusal's followups (and reaps) inside the turn, then returns it.
-    pub(crate) fn refuse(
+    pub(crate) fn refuse<T: From<Outcome>>(
         &self,
         state: &mut Connection,
         request: &WriteRequest,
         ctx: &TurnContext,
         refusal: Refusal,
-    ) -> Result<Outcome, CoreError> {
+    ) -> Result<T, CoreError> {
         let at = session::now();
         let paths = request.paths();
         with_immediate_tx(state, |tx| {
@@ -455,6 +515,11 @@ impl Core {
                 after: rev(after),
             })
             .collect();
+        let acknowledged = trailers(&self.repo.message(commit)?)
+            .iter()
+            .filter(|(key, _)| key == ACKNOWLEDGED)
+            .filter_map(|(_, value)| Acknowledgement::parse(value))
+            .collect();
         Ok(CommittedReceipt {
             status: "committed",
             request_id: request.request_id.clone(),
@@ -466,7 +531,148 @@ impl Core {
             rewritten,
             held_saves: stored.held_saves,
             pending: Vec::new(),
+            acknowledged,
         })
+    }
+
+    /// The hub of `owner` as the change set leaves it: its new text when the request writes
+    /// it, nothing when the request removes it, else the document the snapshot read.
+    fn hub_after(&self, snap: &Snapshot, composed: &Composed, owner: &str) -> Option<Document> {
+        let name = owner.rsplit('/').next().unwrap_or(owner);
+        let hub = format!("{owner}/{name}.md");
+        match composed.changes.iter().rev().find(|(path, _)| *path == hub) {
+            Some((_, Some(bytes))) => match parse(&hub, bytes) {
+                Ok(Reading::Document(doc)) => Some(doc),
+                _ => None,
+            },
+            Some((_, None)) => None,
+            None => snap.reading(&hub).and_then(Reading::document).cloned(),
+        }
+    }
+
+    /// The repository states a write acknowledges, read before `deadline`: for each owner of
+    /// a path the request names, every registered repository its hub lists once the change
+    /// set is applied, at the listed path and at the linked work tree `workdir` lies in. A
+    /// repository that fails or does not answer in time is left out and named in an advisory.
+    fn acknowledged_by(
+        &self,
+        request: &WriteRequest,
+        snap: &Snapshot,
+        composed: &Composed,
+        workdir: Option<&Path>,
+        deadline: Instant,
+    ) -> (Vec<Acknowledgement>, Vec<Advisory>) {
+        let owners: BTreeSet<String> = request
+            .paths()
+            .iter()
+            .filter_map(|path| place(path).ok().and_then(|p| p.owner_root))
+            .collect();
+        let mut found: Vec<Acknowledgement> = Vec::new();
+        let mut unread: Vec<Advisory> = Vec::new();
+        for owner in &owners {
+            let Some(hub) = self.hub_after(snap, composed, owner) else {
+                continue;
+            };
+            let claims = registry::claims_of_hub(&hub);
+            for claim in registry::registered(&claims, self.vault.root()) {
+                let listed = PathBuf::from(&claim.repository);
+                let linked = workdir.and_then(|dir| registry::linked_checkout(&listed, dir));
+                for checkout in std::iter::once(listed.clone()).chain(linked) {
+                    let within = deadline.min(Instant::now() + STATE_READ);
+                    match record::probe::read_state(&self.opts.git_env, &checkout, within) {
+                        Ok(state) => {
+                            let Some(commit) = state.head else { continue };
+                            let acknowledged = Acknowledgement {
+                                repository: claim.repository.clone(),
+                                commit,
+                                digest: state.digest,
+                            };
+                            if !found.contains(&acknowledged) {
+                                found.push(acknowledged);
+                            }
+                        }
+                        Err(e) => unread.push(Advisory {
+                            code: "repository_unread".into(),
+                            path: hub.path().to_owned(),
+                            detail: format!(
+                                "{} was not read, so this write acknowledges nothing in it: {e}",
+                                checkout.display()
+                            ),
+                        }),
+                    }
+                }
+            }
+        }
+        (found, unread)
+    }
+
+    /// The state a reason acknowledges, or why it acknowledges none: the hub of the owner
+    /// must still list the repository, and the checkout must hold unrecorded work.
+    fn acknowledged_by_skip(
+        &self,
+        skip: &Skip,
+        snap: &Snapshot,
+        state: &Connection,
+        deadline: Instant,
+    ) -> Result<Result<Acknowledgement, Turned>, CoreError> {
+        let refusal = |code, detail: String, next_step: &str| {
+            let mut refusal = Refusal::new(code, detail);
+            refusal.next_step = next_step.to_owned();
+            Ok(Err(Turned::Outcome(refused(refusal))))
+        };
+        let claims = self
+            .hub_after(snap, &Composed::default(), &skip.owner)
+            .map(|hub| registry::claims_of_hub(&hub))
+            .unwrap_or_default();
+        let claim = registry::registered(&claims, self.vault.root())
+            .into_iter()
+            .find(|c| registry::same_repository(&c.repository, &skip.repository));
+        let belongs = claim.as_ref().is_some_and(|c| {
+            let common = registry::common_dir(Path::new(&c.repository));
+            common.is_some() && common == registry::common_dir(&skip.checkout)
+        });
+        let Some(claim) = claim.filter(|_| belongs) else {
+            return refusal(
+                RefusalCode::Stale,
+                format!(
+                    "the hub of {} does not list {} as a repository of a running project",
+                    skip.owner, skip.repository
+                ),
+                "Run `second-brain index`, then the command again from the repository.",
+            );
+        };
+        let within = deadline.min(Instant::now() + STATE_READ);
+        let env = &self.opts.git_env;
+        let read = match record::probe::read_state(env, &skip.checkout, within) {
+            Ok(read) => read,
+            Err(e) => {
+                return refusal(
+                    RefusalCode::Unreadable,
+                    format!("{} was not read: {e}", skip.checkout.display()),
+                    "Nothing was acknowledged; run the command again.",
+                );
+            }
+        };
+        let known = marks::cached_for(state, &claim.repository).map_err(StorageError::from)?;
+        let Some(head) = read.head.clone() else {
+            let stands = standing::judge(&read, &known, 0, Vec::new());
+            return Ok(Err(Turned::Recorded(stands)));
+        };
+        let acknowledged: BTreeSet<String> = known.iter().map(|m| m.commit.clone()).collect();
+        // When the commits cannot be listed in time the reason still stands: it is the way out.
+        if let Ok((count, first)) =
+            standing::unrecorded(env, &skip.checkout, &head, &acknowledged, &[], deadline)
+        {
+            let stands = standing::judge(&read, &known, count, first);
+            if stands.recorded {
+                return Ok(Err(Turned::Recorded(stands)));
+            }
+        }
+        Ok(Ok(Acknowledgement {
+            repository: claim.repository,
+            commit: head,
+            digest: read.digest,
+        }))
     }
 
     /// Step 5: the caller's changes with every link to a moved or retired document rewritten.
@@ -836,7 +1042,49 @@ impl Core {
         request: &WriteRequest,
         ctx: &TurnContext,
     ) -> Result<Outcome, CoreError> {
-        request.validate()?;
+        match self.turn(request, ctx, None)? {
+            Turned::Outcome(outcome) => Ok(outcome),
+            Turned::Recorded(_) => unreachable!("only a skip finds nothing to acknowledge"),
+        }
+    }
+
+    /// Acknowledges one checkout of a registered repository with a reason: a Core commit that
+    /// changes no file and carries the reason, `Record-Skip` and the `Acknowledged` trailer.
+    /// It is a write turn like any other (the writer lock, recovery, the request ledger),
+    /// refuses `stale` when the owner's hub does not list the repository, and commits nothing
+    /// when the checkout holds no unrecorded work.
+    pub fn record_skip(&self, skip: &Skip, ctx: &TurnContext) -> Result<SkipOutcome, CoreError> {
+        record::check_reason(&skip.reason).map_err(InvalidRequest)?;
+        let request = WriteRequest {
+            request_id: skip.request_id.clone(),
+            reason: skip.reason.clone(),
+            observed: None,
+            sources: Vec::new(),
+            changes: Vec::new(),
+        };
+        request.validate_head()?;
+        let _lock = match self.lock(self.opts.lock_wait)? {
+            Ok(lock) => lock,
+            Err(refusal) => return Ok(SkipOutcome::Refused(refusal)),
+        };
+        Ok(match self.turn(&request, ctx, Some(skip))? {
+            Turned::Outcome(Outcome::Committed(receipt)) => SkipOutcome::Committed(receipt),
+            Turned::Outcome(Outcome::Refused(refusal)) => SkipOutcome::Refused(refusal),
+            Turned::Recorded(stands) => SkipOutcome::Recorded(stands),
+        })
+    }
+
+    /// The turn: a write of `request`'s changes, or, with `skip`, a reason that changes none.
+    fn turn(
+        &self,
+        request: &WriteRequest,
+        ctx: &TurnContext,
+        skip: Option<&Skip>,
+    ) -> Result<Turned, CoreError> {
+        match skip {
+            None => request.validate()?,
+            Some(_) => request.validate_head()?,
+        }
         let digest = request.input_digest();
         let named = request.paths();
 
@@ -894,9 +1142,9 @@ impl Core {
         }
         if let Some((stored, commit)) = row {
             if stored == digest {
-                return Ok(Outcome::Committed(
-                    self.replayed(&state, request, &digest, &commit)?,
-                ));
+                return Ok(
+                    Outcome::Committed(self.replayed(&state, request, &digest, &commit)?).into(),
+                );
             }
             let refusal = Refusal::new(
                 RefusalCode::RequestConflict,
@@ -923,12 +1171,21 @@ impl Core {
             return self.refuse(&mut state, request, ctx, refusal);
         }
 
-        // Steps 4–7: refresh, then evaluate.
+        // Steps 4–7: refresh, then evaluate. A reason changes nothing: there is nothing to
+        // judge and nothing to gate.
         let snap = self.snapshot()?;
         index::refresh(&mut search, &snap, &self.repo, &BTreeSet::new())?;
-        let ev = match self.evaluate(request, snap, &ctx.scaffold)? {
-            Ok(ev) => ev,
-            Err(refusal) => return self.refuse(&mut state, request, ctx, refusal),
+        let ev = match skip {
+            None => match self.evaluate(request, snap, &ctx.scaffold)? {
+                Ok(ev) => ev,
+                Err(refusal) => return self.refuse(&mut state, request, ctx, refusal),
+            },
+            Some(_) => Evaluated {
+                snap,
+                composed: Composed::default(),
+                verdict: crate::documents::Verdict::default(),
+                gated: BTreeMap::new(),
+            },
         };
         if let Some(reviewed) = &ctx.reviewed {
             let mut now = crate::proposals::manifest_of(self, request, &ev)?;
@@ -1010,8 +1267,11 @@ impl Core {
             return self.refuse(&mut state, request, ctx, refusal);
         }
 
-        // Before the point of no return: the filesystem must swap atomically.
-        let support = if ctx.faults.unsupported_filesystem {
+        // Before the point of no return: the filesystem must swap atomically. A reason
+        // publishes no file, so it needs no exchange.
+        let support = if skip.is_some() {
+            Support::Exchange
+        } else if ctx.faults.unsupported_filesystem {
             Support::Unsupported
         } else {
             probe(self.vault.root())?
@@ -1026,6 +1286,16 @@ impl Core {
             );
             return self.refuse(&mut state, request, ctx, refusal);
         }
+
+        // The repository states this commit acknowledges, read within a bound.
+        let budget = Instant::now() + TURN_BUDGET;
+        let (acknowledged, unread) = match skip {
+            None => self.acknowledged_by(request, &snap, &composed, ctx.workdir.as_deref(), budget),
+            Some(skip) => match self.acknowledged_by_skip(skip, &snap, &state, budget)? {
+                Ok(acknowledged) => (vec![acknowledged], Vec::new()),
+                Err(turned) => return Ok(turned),
+            },
+        };
 
         // Step 8: the atomic commit.
         let mut entries: Vec<(String, Option<Entry>)> = Vec::new();
@@ -1043,12 +1313,16 @@ impl Core {
             };
             entries.push((path.clone(), entry));
         }
-        let trailers = commit_trailers(
+        let mut trailers = commit_trailers(
             request,
             &digest,
             &ctx.session.session,
             ctx.approval.as_ref(),
         );
+        trailers.extend(acknowledgement_trailers(
+            skip.map(|s| s.owner.as_str()),
+            &acknowledged,
+        ));
         let message = format_message(&request.reason, &trailers);
         let commit = self
             .repo
@@ -1197,14 +1471,24 @@ impl Core {
             path: h.path.clone(),
             detail: h.detail.clone(),
         }));
+        advisories.extend(unread);
         // Step 11: state.sqlite settlement.
         if pending.is_empty() && ctx.faults.fail_settlement {
             pending.push("settlement: injected failure".to_owned());
+        }
+        // The cached acknowledgements carry the commit's own time, as recovery reads it.
+        let mut time = 0;
+        if pending.is_empty() && !acknowledged.is_empty() {
+            match self.repo.commit_time(&commit) {
+                Ok(at) => time = at,
+                Err(e) => pending.push(format!("settlement: {e}")),
+            }
         }
         if pending.is_empty() {
             let core_commit = CoreCommit {
                 commit: commit.clone(),
                 parent: Some(snap.head.clone()),
+                time,
                 trailers: trailers.clone(),
             };
             let settling = [Settling {
@@ -1243,7 +1527,7 @@ impl Core {
             .collect();
         self.count_writes(&entries, &composed.moves);
 
-        Ok(Outcome::Committed(CommittedReceipt {
+        Ok(Turned::Outcome(Outcome::Committed(CommittedReceipt {
             status: "committed",
             request_id: request.request_id.clone(),
             input_digest: digest,
@@ -1254,7 +1538,8 @@ impl Core {
             rewritten: composed.rewritten,
             held_saves: held,
             pending,
-        }))
+            acknowledged,
+        })))
     }
 
     /// Step 12: `note_stats` in `metrics.sqlite`, best effort within [`METRICS_DEADLINE`]: a

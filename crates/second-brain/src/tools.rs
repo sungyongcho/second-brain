@@ -109,8 +109,13 @@ impl Ctx {
         Ok(Core::open(self.options()?)?)
     }
 
-    fn turn_context(&self) -> TurnContext {
-        TurnContext::new(session::current(self.session.as_deref()))
+    /// The context of a write this process makes: its session and its working directory, so
+    /// that a write from a linked work tree acknowledges that work tree.
+    pub fn turn_context(&self) -> TurnContext {
+        TurnContext::from_workdir(
+            session::current(self.session.as_deref()),
+            std::env::current_dir().ok(),
+        )
     }
 
     pub fn options(&self) -> Result<CoreOptions, Failure> {

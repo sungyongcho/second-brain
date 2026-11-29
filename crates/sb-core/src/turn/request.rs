@@ -10,6 +10,7 @@ pub use crate::digest::Change;
 use crate::digest::{ChangeRequest, input_digest};
 use crate::documents::time::parse_date;
 use crate::documents::{ApprovalKind, Problem};
+use crate::record::{ACKNOWLEDGED, Acknowledgement, RECORD_SKIP};
 
 /// The longest request id.
 pub const MAX_REQUEST_ID: usize = 128;
@@ -95,6 +96,13 @@ impl WriteRequest {
 
     /// Checks the request schema.
     pub fn validate(&self) -> Result<(), InvalidRequest> {
+        self.validate_head()?;
+        self.validate_changes()
+    }
+
+    /// Checks everything but the changes: the request id, the reason, the observation date
+    /// and the sources.
+    pub(crate) fn validate_head(&self) -> Result<(), InvalidRequest> {
         let id = &self.request_id;
         if !REQUEST_ID.is_match(id) {
             return Err(bad(if id == "." || id == ".." {
@@ -127,6 +135,10 @@ impl WriteRequest {
                 "each source holds at most 1000 characters on one line without control characters",
             ));
         }
+        Ok(())
+    }
+
+    fn validate_changes(&self) -> Result<(), InvalidRequest> {
         if self.changes.is_empty() || self.changes.len() > MAX_CHANGES {
             return Err(bad("changes must hold 1 to 100 items"));
         }
@@ -419,6 +431,10 @@ pub struct CommittedReceipt {
     /// Steps 9–11 that did not finish after the commit landed; the next turn or `recover`
     /// finishes them.
     pub pending: Vec<String>,
+    /// The repository states the commit acknowledges (its `Acknowledged` trailers); absent
+    /// when it acknowledges none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub acknowledged: Vec<Acknowledgement>,
 }
 
 impl CommittedReceipt {
@@ -496,7 +512,7 @@ impl Approval {
 }
 
 /// The trailer keys every Core commit may carry.
-pub const TRAILER_KEYS: [&str; 10] = [
+pub const TRAILER_KEYS: [&str; 12] = [
     "Request-Id",
     "Input-Digest",
     "Session",
@@ -507,7 +523,25 @@ pub const TRAILER_KEYS: [&str; 10] = [
     "Retired",
     "Approved",
     "Proposal-Id",
+    RECORD_SKIP,
+    ACKNOWLEDGED,
 ];
+
+/// The trailers that acknowledge repository states: `Record-Skip: <owner>` on the commit of a
+/// reason, then one `Acknowledged` line for each state.
+pub fn acknowledgement_trailers(
+    skip_owner: Option<&str>,
+    acknowledged: &[Acknowledgement],
+) -> Vec<(String, String)> {
+    let mut t: Vec<(String, String)> = Vec::new();
+    if let Some(owner) = skip_owner {
+        t.push((RECORD_SKIP.to_owned(), owner.to_owned()));
+    }
+    for a in acknowledged {
+        t.push((ACKNOWLEDGED.to_owned(), a.value()));
+    }
+    t
+}
 
 /// The trailers of a Core commit for a request.
 pub fn commit_trailers(
@@ -633,9 +667,37 @@ mod tests {
             kinds: BTreeMap::new(),
             rewritten: vec![],
         };
-        let t = commit_trailers(&r, &"a".repeat(64), "s", Some(&approval));
+        let mut t = commit_trailers(&r, &"a".repeat(64), "s", Some(&approval));
+        let acknowledged = Acknowledgement {
+            repository: "/srv/my projects/acme".into(),
+            commit: "c".repeat(40),
+            digest: crate::record::Digest::Clean,
+        };
+        t.extend(acknowledgement_trailers(
+            Some("Projects/acme"),
+            std::slice::from_ref(&acknowledged),
+        ));
         let keys: BTreeSet<&str> = t.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, TRAILER_KEYS.into_iter().collect());
         assert_eq!(RefusalCode::ALL.len(), 14);
+        // The acknowledging trailers close the message, and read back from it.
+        assert_eq!(
+            t[t.len() - 2..],
+            [
+                ("Record-Skip".to_owned(), "Projects/acme".to_owned()),
+                (
+                    "Acknowledged".to_owned(),
+                    format!("{} clean /srv/my projects/acme", "c".repeat(40))
+                ),
+            ]
+        );
+        let message = crate::git::format_message(&r.reason, &t);
+        let read: Vec<Acknowledgement> = crate::git::trailers(&message)
+            .iter()
+            .filter(|(k, _)| k == ACKNOWLEDGED)
+            .filter_map(|(_, v)| Acknowledgement::parse(v))
+            .collect();
+        assert_eq!(read, [acknowledged]);
+        assert!(acknowledgement_trailers(None, &[]).is_empty());
     }
 }

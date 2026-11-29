@@ -13,6 +13,11 @@
 //!
 //! [governance]                         # optional
 //! gate_all_writes = false
+//!
+//! [record]                             # optional: the record check
+//! stop = "refuse"                      # the stop hook: refuse, warn or off
+//! pre_push = "refuse"                  # the pre-push hook: refuse, warn or off
+//! instruction_files = []               # absolute paths doctor compares with the rules
 //! ```
 //!
 //! No default names a person or a host: `vault_path` has none, and `state_path` derives from the
@@ -79,6 +84,46 @@ pub struct Governance {
     pub gate_all_writes: bool,
 }
 
+/// What a gate of the record check does with unrecorded work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GateMode {
+    /// Send the agent back to work, or stop the push.
+    #[default]
+    Refuse,
+    /// Say what is unrecorded and let the turn end or the push pass.
+    Warn,
+    /// Do nothing.
+    Off,
+}
+
+impl GateMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GateMode::Refuse => "refuse",
+            GateMode::Warn => "warn",
+            GateMode::Off => "off",
+        }
+    }
+}
+
+/// The `[record]` table: the gates of the record check and the instruction files `doctor`
+/// compares with the Vault's rule documents. A gate acts only where its hook is installed,
+/// so each one refuses unless it is set otherwise.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordConfig {
+    /// `second-brain hook stop`.
+    #[serde(default)]
+    pub stop: GateMode,
+    /// `second-brain hook pre-push`.
+    #[serde(default)]
+    pub pre_push: GateMode,
+    /// Agent instruction files outside the registered repositories, as absolute paths.
+    #[serde(default)]
+    pub instruction_files: Vec<PathBuf>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Raw {
@@ -95,6 +140,7 @@ struct Raw {
     allow_non_exchange_rename: Option<bool>,
     vault: Option<VaultConfig>,
     governance: Option<Governance>,
+    record: Option<RecordConfig>,
 }
 
 /// A validated configuration.
@@ -113,6 +159,7 @@ pub struct Config {
     pub allow_non_exchange_rename: bool,
     pub vault: VaultConfig,
     pub governance: Governance,
+    pub record: RecordConfig,
 }
 
 /// Where defaults come from: the environment, passed in so loading stays pure.
@@ -279,6 +326,7 @@ impl Config {
                 allow_non_exchange_rename: None,
                 vault: None,
                 governance: None,
+                record: None,
             },
             env,
         )
@@ -323,6 +371,10 @@ impl Config {
                 format!("{soft_doc_chars} is over max_doc_chars {max_doc_chars}"),
             ));
         }
+        let mut record = raw.record.unwrap_or_default();
+        for file in &mut record.instruction_files {
+            *file = checked_path("record.instruction_files", file)?;
+        }
         let config = Config {
             vault_path,
             state_path,
@@ -347,6 +399,7 @@ impl Config {
             allow_non_exchange_rename: raw.allow_non_exchange_rename.unwrap_or(false),
             vault: raw.vault.unwrap_or_default(),
             governance: raw.governance.unwrap_or_default(),
+            record,
         };
         config.judge_rules()?;
         Ok(config)
@@ -447,6 +500,60 @@ gate_all_writes = true
         let rules = c.judge_rules().unwrap();
         assert_eq!((rules.soft_doc_chars, rules.max_doc_chars), (4000, 9000));
         assert_eq!(rules.providers.len(), 5);
+    }
+
+    /// Both gates refuse unless the file says otherwise, and each is set alone.
+    #[test]
+    fn record_gates() {
+        let c = Config::parse("vault_path = \"/srv/vault\"\n", &env()).unwrap();
+        assert_eq!(
+            (c.record.stop, c.record.pre_push),
+            (GateMode::Refuse, GateMode::Refuse)
+        );
+        assert!(c.record.instruction_files.is_empty());
+        let text = r#"
+vault_path = "/srv/vault"
+
+[record]
+stop = "warn"
+instruction_files = ["/srv/agents/AGENTS.md", "/srv/my agents/CLAUDE.md"]
+"#;
+        let c = Config::parse(text, &env()).unwrap();
+        assert_eq!(
+            (c.record.stop, c.record.pre_push),
+            (GateMode::Warn, GateMode::Refuse)
+        );
+        assert_eq!(
+            c.record.instruction_files,
+            [
+                PathBuf::from("/srv/agents/AGENTS.md"),
+                PathBuf::from("/srv/my agents/CLAUDE.md")
+            ]
+        );
+        let off = Config::parse(
+            "vault_path = \"/v\"\n[record]\nstop = \"off\"\npre_push = \"off\"\n",
+            &env(),
+        )
+        .unwrap();
+        assert_eq!(
+            (off.record.stop, off.record.pre_push),
+            (GateMode::Off, GateMode::Off)
+        );
+        let err = |t: &str| Config::parse(t, &env()).unwrap_err().to_string();
+        assert!(err("vault_path = \"/v\"\n[record]\nstop = \"block\"\n").contains("parse"));
+        assert!(err("vault_path = \"/v\"\n[record]\nunknown = 1\n").contains("parse"));
+        assert!(
+            err("vault_path = \"/v\"\n[record]\ninstruction_files = [\"AGENTS.md\"]\n")
+                .contains("record.instruction_files: AGENTS.md is not an absolute path")
+        );
+        assert_eq!(
+            (
+                GateMode::Refuse.as_str(),
+                GateMode::Warn.as_str(),
+                GateMode::Off.as_str()
+            ),
+            ("refuse", "warn", "off")
+        );
     }
 
     #[test]

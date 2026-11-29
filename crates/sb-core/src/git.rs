@@ -126,6 +126,8 @@ pub type LogEntry = (String, Vec<String>, String, String);
 pub struct CoreCommit {
     pub commit: String,
     pub parent: Option<String>,
+    /// The committer time, in seconds since the UNIX epoch.
+    pub time: i64,
     pub trailers: Vec<(String, String)>,
 }
 
@@ -228,6 +230,52 @@ pub fn format_message(subject: &str, trailers: &[(String, String)]) -> String {
         out.push_str(&format!("{k}: {}\n", v.replace('\n', "\n ")));
     }
     out
+}
+
+/// The `git log` arguments that list the Core commits on the first-parent chain in
+/// `bound..head` (all of `head`'s history when `bound` is `None`), oldest first, in the form
+/// [`parse_core_log`] reads.
+pub fn core_log_args(bound: Option<&str>, head: &str) -> Vec<String> {
+    let range = match bound {
+        Some(b) => format!("{b}..{head}"),
+        None => head.to_owned(),
+    };
+    vec![
+        "log".to_owned(),
+        "-z".to_owned(),
+        "--first-parent".to_owned(),
+        "--reverse".to_owned(),
+        format!("--author=<{}>", CORE_EMAIL.replace('.', "\\.")),
+        "--format=%H%x00%P%x00%ct%x00%B".to_owned(),
+        range,
+    ]
+}
+
+/// The Core commits of a [`core_log_args`] listing: every commit that carries `Request-Id`.
+pub fn parse_core_log(out: &[u8]) -> Vec<CoreCommit> {
+    let text = String::from_utf8_lossy(out);
+    let fields: Vec<&str> = text.split('\0').collect();
+    let mut found = Vec::new();
+    for chunk in fields.chunks(4) {
+        let [commit, parents, time, body] = chunk else {
+            continue;
+        };
+        let commit = commit.trim_start_matches('\n');
+        if commit.is_empty() {
+            continue;
+        }
+        let named = trailers(body);
+        if !named.iter().any(|(k, _)| k == "Request-Id") {
+            continue;
+        }
+        found.push(CoreCommit {
+            commit: commit.to_owned(),
+            parent: parents.split_whitespace().next().map(str::to_owned),
+            time: time.trim().parse().unwrap_or(0),
+            trailers: named,
+        });
+    }
+    found
 }
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -650,42 +698,20 @@ impl Repo {
         bound: Option<&str>,
         head: &str,
     ) -> Result<Vec<CoreCommit>, GitError> {
-        let range = match bound {
-            Some(b) => format!("{b}..{head}"),
-            None => head.to_owned(),
-        };
-        let author = format!("--author=<{}>", CORE_EMAIL.replace('.', "\\."));
-        let out = self.run(&[
-            "log",
-            "-z",
-            "--first-parent",
-            "--reverse",
-            &author,
-            "--format=%H%x00%P%x00%B",
-            &range,
-        ])?;
-        let text = String::from_utf8_lossy(&out).into_owned();
-        let fields: Vec<&str> = text.split('\0').collect();
-        let mut found = Vec::new();
-        for chunk in fields.chunks(3) {
-            let [commit, parents, body] = chunk else {
-                continue;
-            };
-            let commit = commit.trim_start_matches('\n');
-            if commit.is_empty() {
-                continue;
-            }
-            let named = trailers(body);
-            if !named.iter().any(|(k, _)| k == "Request-Id") {
-                continue;
-            }
-            found.push(CoreCommit {
-                commit: commit.to_owned(),
-                parent: parents.split_whitespace().next().map(str::to_owned),
-                trailers: named,
-            });
-        }
-        Ok(found)
+        let args = core_log_args(bound, head);
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        Ok(parse_core_log(&self.run(&refs)?))
+    }
+
+    /// A commit's committer time, in seconds since the UNIX epoch.
+    pub fn commit_time(&self, commit: &str) -> Result<i64, GitError> {
+        let out = line(
+            self.run(&["show", "-s", "--format=%ct", commit])?,
+            "a commit time",
+        )?;
+        out.trim()
+            .parse()
+            .map_err(|_| GitError::Invalid(format!("unexpected commit time {out:?}")))
     }
 
     /// What a commit changed against its first parent (against nothing for a root commit).

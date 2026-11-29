@@ -36,6 +36,13 @@
 //! without one is dropped with its stored receipt, so a resend of that request applies again as
 //! a new write. A row naming another commit still in the history (a cherry-pick) stands. An
 //! explicit `second-brain recover` also reconciles rows a deleted branch left behind.
+//!
+//! The cached acknowledgements ([`crate::record::marks`]) have their own checkpoint,
+//! `meta.acknowledged_through`, because another build may settle commits without knowing the
+//! cache. Every recovery brings them to `HEAD` before anything else: nothing when the
+//! checkpoint is `HEAD`, the trailers of the commits past it when it is an ancestor of `HEAD`,
+//! and a rebuild from the whole first-parent history otherwise and on every explicit
+//! `second-brain recover`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,6 +56,7 @@ use super::request::HeldSave;
 use super::{Core, CoreError, Faults};
 use crate::git::{CoreCommit, Entry, PUBLISHED_REF, Repo, SETTLED_REF};
 use crate::index;
+use crate::record::marks;
 use crate::session::{self, ProcSource};
 use crate::storage::with_immediate_tx;
 
@@ -77,6 +85,11 @@ pub struct RecoveryReport {
     /// Stray staging files removed.
     pub removed_temps: Vec<String>,
     pub reindexed: bool,
+    /// Whether the cached acknowledgements were dropped and read again from the history.
+    pub acknowledgements_rebuilt: bool,
+    /// How many acknowledgements recovery read from the history into the cache: every one
+    /// after a rebuild, else those of the commits past the checkpoint.
+    pub acknowledgements_added: usize,
     /// What could not be finished; the next turn tries again.
     pub unfinished: Vec<String>,
 }
@@ -259,6 +272,7 @@ pub(crate) fn settle(
             if let Some(who) = c.trailer("Session") {
                 session::close(tx, who, &s.paths, at)?;
             }
+            marks::insert(tx, &marks::of_commit(c))?;
         }
         if history.is_some_and(|h| h.complete) {
             for id in orphaned.keys() {
@@ -273,6 +287,9 @@ pub(crate) fn settle(
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![SETTLED_KEY, through],
         )?;
+        // The cache was complete through the commit before these (recovery saw to that
+        // under this lock), so it is complete through `through` now.
+        marks::set_checkpoint(tx, through)?;
         Ok(done)
     })?;
     Ok(result)
@@ -342,6 +359,11 @@ pub(crate) fn run(
         }
     }
     let head = repo.head()?;
+    // The acknowledgements first: their checkpoint is their own, and every later step and
+    // every later turn reads the cache as the history.
+    let synced = marks::sync(repo, state, &head, thorough)?;
+    report.acknowledgements_rebuilt = synced.rebuilt;
+    report.acknowledgements_added = synced.added;
     let settled = repo.resolve_ref(SETTLED_REF)?;
     let checkpoint = checkpoint(state)?;
     report.head = head.clone();

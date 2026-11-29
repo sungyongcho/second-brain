@@ -16,6 +16,7 @@ mod doctor;
 mod hook;
 mod mcp;
 mod project;
+mod record;
 mod schema;
 mod starter;
 mod tools;
@@ -119,6 +120,29 @@ enum ProjectAction {
 }
 
 #[derive(Subcommand)]
+enum RecordAction {
+    /// Where a registered repository stands: its mark, HEAD, the unrecorded commits, whether
+    /// tracked files are edited and the latest reasons.
+    Status {
+        /// A directory inside the repository (default: the working directory).
+        #[arg(long, value_name = "PATH", conflicts_with = "all")]
+        repo: Option<PathBuf>,
+        /// Every repository an active or planned hub lists.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Acknowledge the repository's state without a record, with one line of reason.
+    Skip {
+        /// Why the work needs no record: one line of 10 to 200 characters.
+        #[arg(long)]
+        reason: String,
+        /// A directory inside the repository (default: the working directory).
+        #[arg(long, value_name = "PATH")]
+        repo: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum HookAction {
     /// Index-only context for an agent session starting in a project repository.
     SessionStart {
@@ -142,6 +166,11 @@ enum Command {
     Project {
         #[command(subcommand)]
         action: ProjectAction,
+    },
+    /// The record check: which work of a project's repositories is acknowledged.
+    Record {
+        #[command(subcommand)]
+        action: RecordAction,
     },
     /// Client hooks.
     Hook {
@@ -563,6 +592,14 @@ fn run(cli: &Cli) -> Result<Printed, Failure> {
                 }
             }
         }
+        Command::Record { action } => match action {
+            RecordAction::Status { repo, all } => {
+                Ok(record::status(&config, repo.as_deref(), *all)?.into())
+            }
+            RecordAction::Skip { reason, repo } => {
+                Ok(record::skip(&ctx_of(cli, &config), reason, repo.as_deref())?.into())
+            }
+        },
         Command::CheckConfig => {
             let home = home_dir();
             let (ok, report) = doctor::check_config(&config, config_shown(cli), home.as_deref());
@@ -858,6 +895,7 @@ fn tool_name(command: &Command) -> Option<&'static str> {
         #[cfg(feature = "ui")]
         Command::Ui { .. } => return None,
         Command::Project { .. } => "project",
+        Command::Record { .. } => "record",
         Command::Backup { .. } => "backup",
         // The index-only path stays free of any write.
         Command::Context {

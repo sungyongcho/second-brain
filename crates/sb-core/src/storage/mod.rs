@@ -211,7 +211,16 @@ fn configure(
     writable: bool,
     deadline: Option<Instant>,
 ) -> Result<(), StorageError> {
-    conn.busy_timeout(step_timeout(db, deadline)?)?;
+    configure_with(conn, db, writable, step_timeout(db, deadline)?)
+}
+
+fn configure_with(
+    conn: &Connection,
+    db: Db,
+    writable: bool,
+    busy: Duration,
+) -> Result<(), StorageError> {
+    conn.busy_timeout(busy)?;
     let mode: String = if writable {
         conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?
     } else {
@@ -367,13 +376,24 @@ pub fn open_read_only(
     db: Db,
     vault_id: &str,
 ) -> Result<Connection, StorageError> {
+    open_read_only_within(state_path, db, vault_id, db.busy_timeout())
+}
+
+/// [`open_read_only`] that waits at most `busy` on a locked database: for a reader that must
+/// answer soon rather than wait for a writer.
+pub fn open_read_only_within(
+    state_path: &Path,
+    db: Db,
+    vault_id: &str,
+    busy: Duration,
+) -> Result<Connection, StorageError> {
     check_sqlite_floor()?;
     let path = state_path.join(db.file_name());
     let conn = Connection::open_with_flags(
         &path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    configure(&conn, db, false, None)?;
+    configure_with(&conn, db, false, busy)?;
     check_identity(&conn, &path, db, vault_id)?;
     Ok(conn)
 }

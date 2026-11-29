@@ -18,6 +18,8 @@
 //! - [`proposals`][]: the diff-manifest proposals, their approval, rejection and withdrawal, and
 //!   the human-presence guard.
 //! - [`metrics`][]: best-effort local observability in `metrics.sqlite`.
+//! - [`record`][]: the record check: the acknowledged state of the repositories a project owns,
+//!   its trailer, its cache and whether a checkout holds unrecorded work.
 //! - [`scaffold`][]: embedded starter templates.
 
 pub mod config;
@@ -33,6 +35,7 @@ pub mod lock;
 pub mod metrics;
 pub mod plan_gate;
 pub mod proposals;
+pub mod record;
 pub mod rules;
 pub mod scaffold;
 pub mod session;

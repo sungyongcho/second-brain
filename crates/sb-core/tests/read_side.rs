@@ -443,6 +443,47 @@ fn shared_paragraphs_join_on_hashes_across_non_log_documents() {
     assert!(found[0].detail.contains("Notes/cache-a.md:5"));
 }
 
+/// The trail of links two notes repeat on purpose.
+const TRAIL: &str =
+    "[[Notes/search-glossary|Search glossary]] \u{b7} [[Notes/embedding-models|Embedding models]]";
+
+/// A paragraph that only links elsewhere is the text kept in one home: two notes may repeat it.
+/// One that says 40 characters of its own beside a link is still a copy.
+#[test]
+fn a_paragraph_that_only_links_elsewhere_is_not_a_shared_paragraph() {
+    let embed = "![[Notes/repeated-headings#Server#Setup]]";
+    let pointer =
+        "\\* [[Notes/embedding-models#Trade-offs|What a larger model costs on every reindex]]";
+    let mixed = "The terms used here are defined in [[Notes/search-glossary|the search \
+                 glossary]] and nowhere else.";
+    for links in [TRAIL, embed, pointer] {
+        assert!(links.chars().count() >= 40, "{links}");
+    }
+    let body = format!("{TRAIL}\n\n{embed}\n\n{pointer}\n\n{mixed}\n");
+    let fx = indexed(&[
+        (
+            "Notes/trail-a.md",
+            &format!("# Trail A\n\nFirst note of the pair.\n\n{body}"),
+        ),
+        (
+            "Notes/trail-b.md",
+            &format!("# Trail B\n\nSecond note of the pair.\n\n{body}"),
+        ),
+    ]);
+    let report = health_at(&fx, None, 1.0);
+    assert_eq!(report.errors.len(), 1, "{:?}", report.errors);
+    let found = &report.errors[0];
+    assert_eq!(found.kind, "shared_paragraph");
+    assert_eq!(found.paths, ["Notes/trail-a.md", "Notes/trail-b.md"]);
+    assert!(
+        found
+            .detail
+            .ends_with("at Notes/trail-a.md:11, Notes/trail-b.md:11."),
+        "{}",
+        found.detail
+    );
+}
+
 #[test]
 fn manual_edits_unresolved_links_and_deletions_are_errors() {
     let fx = indexed(&[]);

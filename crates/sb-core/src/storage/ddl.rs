@@ -162,7 +162,8 @@ CREATE TABLE IF NOT EXISTS note_findings (
 );
 CREATE INDEX IF NOT EXISTS note_findings_sev ON note_findings(severity, code);
 
--- Normalized >= 40-char non-log paragraph hashes for O(1) duplicate-paragraph detection in health.
+-- Hashes of normalized non-log paragraphs with >= 40 chars outside their wikilinks, for O(1)
+-- duplicate-paragraph detection in health.
 CREATE TABLE IF NOT EXISTS note_paragraphs (
     note_id    INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
     ord        INTEGER NOT NULL CHECK(ord >= 0),

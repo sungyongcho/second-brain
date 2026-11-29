@@ -1,9 +1,10 @@
 //! Actionable `health`: errors and advisories read from the persisted judge projection.
 //!
 //! Errors are what the Vault must not keep: the document judge's and the Plan Gate's rejecting
-//! and blocking findings, a verbatim paragraph of at least 40 characters shared by two non-log
-//! documents (`note_paragraphs` hash join), unresolved document links, the person's uncommitted
-//! edits (`revision != head_revision`, and deletions), held saves, missing leads, and the walk's
+//! and blocking findings, a verbatim paragraph shared by two non-log documents when at least 40
+//! characters of it stand outside its wikilinks (`note_paragraphs` hash join; a paragraph that
+//! only links elsewhere is no copy), unresolved document links, the person's uncommitted edits
+//! (`revision != head_revision`, and deletions), held saves, missing leads, and the walk's
 //! unreadable, symlinked, unclean hidden and out-of-layout entries (`meta.survey_json`).
 //!
 //! Advisories are anti-rot hints: `stale_verified` (`verified` older than `verified_days`),

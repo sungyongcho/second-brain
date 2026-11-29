@@ -200,6 +200,45 @@ fn every_command_runs_end_to_end() {
     assert_eq!(stderr(&bad)["code"], "unknown_owner");
 }
 
+/// Two notes written through the binary repeat a line of links and copy a paragraph that says
+/// 40 characters of its own beside a link: `health` reports the copy and not the line of links.
+#[test]
+fn health_reports_a_copied_paragraph_but_not_a_repeated_line_of_links() {
+    let env = Env::corpus();
+    ok(&env.run(&["index"]));
+    let trail =
+        "[[Notes/search-glossary|Search glossary]] | [[Notes/embedding-models|Embedding models]]";
+    let copied = "The terms used here are defined in [[Notes/search-glossary|the search \
+                  glossary]] and nowhere else.";
+    assert!(trail.chars().count() >= 40);
+    for (id, path, title) in [
+        ("cli-trail-a", "Notes/trail-a.md", "Trail A"),
+        ("cli-trail-b", "Notes/trail-b.md", "Trail B"),
+    ] {
+        let text = format!("# {title}\n\nA note under a trail of links.\n\n{trail}\n\n{copied}\n");
+        let request = json!({
+            "request_id": id,
+            "reason": "Add a note under a trail of links",
+            "changes": [{"kind": "put", "path": path, "revision": null, "text": text}]
+        });
+        let receipt = ok(&env.run(&["write", &request.to_string()]));
+        assert_eq!(receipt["status"], "committed");
+    }
+    let health = ok(&env.run(&["health"]));
+    let errors = health["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 1, "{health}");
+    assert_eq!(errors[0]["kind"], "shared_paragraph");
+    assert_eq!(
+        errors[0]["paths"],
+        json!(["Notes/trail-a.md", "Notes/trail-b.md"])
+    );
+    let detail = errors[0]["detail"].as_str().unwrap();
+    assert!(
+        detail.ends_with("at Notes/trail-a.md:7, Notes/trail-b.md:7."),
+        "{detail}"
+    );
+}
+
 #[test]
 fn a_config_file_and_the_default_location_work() {
     let env = Env::corpus();

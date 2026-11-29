@@ -16,7 +16,7 @@ Link with full-path wikilinks such as [[Projects/acme-api/acme-api|the Acme API 
 
 ## Duplication
 
-Say each fact once and link to it from elsewhere. Two notes that share a paragraph of 40 or more characters are reported by `health`.
+Say each fact once and link to it from elsewhere. Two notes that share a paragraph are reported by `health` when 40 or more characters of it stand outside its wikilinks; a paragraph that only links elsewhere may repeat.
 
 ## Dates
 

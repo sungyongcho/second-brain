@@ -313,6 +313,26 @@ fn the_digest_names_content_not_staging_and_untracked_files_do_not_count() {
     b.git(&app, &["reset", "-q", "--hard"]);
     assert_eq!(read().digest, Digest::Clean);
 
+    // A mode change alone is a change, with a digest of its own; so is a file that became a
+    // symlink.
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(app.join("lib.rs"), fs::Permissions::from_mode(0o755)).unwrap();
+    let executable = read();
+    assert_eq!(executable.edited, ["lib.rs"]);
+    assert!(matches!(executable.digest, Digest::Changed(_)));
+    fs::write(app.join("lib.rs"), "fn a() { 1 }\n").unwrap();
+    assert_ne!(read().digest, executable.digest);
+    assert_ne!(read().digest, edited.digest, "the same text, another mode");
+    fs::remove_file(app.join("lib.rs")).unwrap();
+    std::os::unix::fs::symlink("old.rs", app.join("lib.rs")).unwrap();
+    let linked = read();
+    assert_eq!(linked.edited, ["lib.rs"]);
+    assert!(matches!(linked.digest, Digest::Changed(_)));
+    assert_ne!(linked.digest, executable.digest);
+    fs::remove_file(app.join("lib.rs")).unwrap();
+    b.git(&app, &["reset", "-q", "--hard"]);
+    assert_eq!(read().digest, Digest::Clean);
+
     // A write acknowledges the edited state with its digest.
     fs::write(app.join("lib.rs"), "fn a() { 3 }\n").unwrap();
     let dirty = read().digest;
@@ -364,6 +384,16 @@ fn a_repository_that_cannot_be_read_never_fails_the_write() {
         "{}",
         unread[0].detail
     );
+
+    // A repository without a commit has nothing to acknowledge and nothing unrecorded,
+    // whatever is staged in it.
+    fs::write(unborn.join("draft.rs"), "fn draft() {}\n").unwrap();
+    b.git(&unborn, &["add", "draft.rs"]);
+    let state = probe::read_state(&b.env(), &unborn, Bench::soon()).unwrap();
+    assert_eq!((state.head, state.digest), (None, Digest::Clean));
+    assert!(state.edited.is_empty());
+    let stands = standing::assess(&b.env(), &unborn, &[], Bench::soon()).unwrap();
+    assert!(stands.recorded && !stands.edits_unrecorded, "{stands:?}");
 
     // Past its deadline a call is not made, and a failing call says so.
     let env = b.env();

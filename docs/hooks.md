@@ -64,7 +64,9 @@ its repositories. A `local` path may run through a symlink: the operating system
 working directory with symlinks resolved, so the hook matches a registered path as written or
 resolved (one `realpath` per registered repository, still without Git). A linked work tree
 (`git worktree add`) of a listed repository is that repository: it is matched by the Git
-directory its `.git` file names.
+directory its `.git` file names. A hub may also list a linked work tree by its own path: the
+record check then keeps that work tree's acknowledgements under that path, apart from those of
+the repository it belongs to.
 
 ### Output formats
 

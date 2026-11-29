@@ -109,7 +109,8 @@ The record check, its two gates (`hook stop`, `hook pre-push`), `hook install` a
 `[record]` settings are described in [hooks.md](hooks.md#the-record-check).
 
 `record status` answers for the repository of the working directory (or of `--repo`, a
-directory inside it; a linked work tree is its repository): `owner`, `repository`, `checkout`,
+directory inside it; a linked work tree is its repository, unless the hub lists that work tree
+by its own path): `owner`, `repository`, `checkout`,
 `recorded`, the `mark` (the newest acknowledgement: `commit`, `digest`, `when`, `by` as
 `record` or `reason`, `subject` and the `vault_commit` that holds it), `head`,
 `unrecorded_commits` (`count` and the newest ten as `first`), `edited` with `edited_files`

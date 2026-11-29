@@ -121,19 +121,26 @@ pub fn registered(claims: &[Claim], vault: &Path) -> Vec<Claim> {
 }
 
 /// The checkout `dir` lies in, when it belongs to a registered repository: its Git root is a
-/// claimed path, or a linked work tree of one. With two hubs listing one repository, the
-/// first owner wins.
+/// claimed path, or a linked work tree of one. A hub may list a linked work tree beside its
+/// repository: the claim that lists the checkout's own root wins over one that lists another
+/// work tree of the repository. Among equals, the first owner wins.
 pub fn locate(claims: &[Claim], dir: &Path, vault: &Path) -> Option<Located> {
     let checkout = git_root(dir)?;
     let common = common_dir(&checkout)?;
     if Some(&common) == common_dir(vault).as_ref() {
         return None;
     }
-    claims
+    let root = std::fs::canonicalize(&checkout).ok();
+    let of_repository: Vec<&Claim> = claims
         .iter()
-        .find(|c| common_dir(Path::new(&c.repository)).as_ref() == Some(&common))
+        .filter(|c| common_dir(Path::new(&c.repository)).as_ref() == Some(&common))
+        .collect();
+    of_repository
+        .iter()
+        .find(|c| root.is_some() && std::fs::canonicalize(&c.repository).ok() == root)
+        .or(of_repository.first())
         .map(|c| Located {
-            claim: c.clone(),
+            claim: (*c).clone(),
             checkout,
         })
 }
@@ -252,6 +259,24 @@ mod tests {
         assert_eq!(locate(&claims, &plain, &vault), None);
         assert_eq!(locate(&claims, &vault, &vault), None);
         assert_eq!(registered(&claims, &vault), claims[..1]);
+
+        // A hub that also lists the linked work tree by its own path: each checkout falls
+        // under the claim that lists its own root, whichever stands first.
+        let side_claim = Claim {
+            owner: "Projects/app".into(),
+            repository: side.display().to_string(),
+        };
+        for both in [
+            vec![claims[0].clone(), side_claim.clone()],
+            vec![side_claim.clone(), claims[0].clone()],
+        ] {
+            for (dir, listed) in [(main.join("src/deep"), &main), (side.join("src"), &side)] {
+                let found = locate(&both, &dir, &vault).unwrap();
+                assert_eq!(found.claim.repository, listed.display().to_string());
+                assert_eq!(&found.checkout, listed);
+            }
+            assert_eq!(registered(&both, &vault).len(), 2);
+        }
 
         assert_eq!(
             linked_checkout(&main, &side.join("src")),

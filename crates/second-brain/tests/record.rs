@@ -188,6 +188,73 @@ fn status_refuses_outside_a_registered_repository_and_lists_all() {
     assert_eq!(out["code"], "not_registered");
 }
 
+/// A hub may list a linked work tree beside its repository: each checkout then stands under
+/// the path the hub lists for it, for a reason, for a gate and for `--all` alike.
+#[test]
+fn a_listed_work_tree_is_acknowledged_under_its_own_path() {
+    let sb = Sandbox::new();
+    project(&sb);
+    let main = sb.scratch_repo("main tree");
+    let side = sb.root().join("side tree");
+    sb.git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            side.to_str().unwrap(),
+        ],
+    );
+    let hub = format!(
+        "---\nstatus: active\nrepositories:\n  - local: '{}'\n  - local: '{}'\n---\n# Second\n\n\
+         A second project.\n",
+        main.display(),
+        side.display()
+    );
+    let req = json!({
+        "request_id": "hub-second",
+        "reason": "Create the second hub",
+        "changes": [{"kind": "put", "path": "Projects/second/second.md", "revision": null,
+                     "text": hub}],
+    });
+    ok(&sb.run_stdin(&["write", "-"], &req.to_string()));
+
+    let work = commit(&sb, &side, "side.rs", "Work on the side");
+    let s = status(&sb, &side);
+    assert_eq!(s["repository"], side.to_str().unwrap(), "{s}");
+    assert_eq!(s["recorded"], false);
+    assert_eq!(s["unrecorded_commits"]["count"], 1);
+    assert_eq!(status(&sb, &main)["repository"], main.to_str().unwrap());
+    assert_eq!(status(&sb, &main)["recorded"], true);
+
+    let out = ok(&sb.run_in(
+        &side,
+        &[
+            "record",
+            "skip",
+            "--reason",
+            "The side work needs no record",
+        ],
+    ));
+    assert_eq!(
+        out["acknowledged"],
+        json!([{"repository": side.to_str().unwrap(), "commit": work, "digest": "clean"}])
+    );
+    let all = ok(&sb.run(&["record", "status", "--all"]));
+    let second: Vec<&Value> = all["repositories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["owner"] == "Projects/second")
+        .collect();
+    assert_eq!(second.len(), 2, "{all}");
+    for row in second {
+        assert_eq!(row["recorded"], true, "{row}");
+    }
+}
+
 #[test]
 fn skip_puts_a_reason_on_record_and_commits_nothing_when_nothing_is_unrecorded() {
     let sb = Sandbox::new();

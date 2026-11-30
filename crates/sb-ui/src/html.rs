@@ -81,7 +81,7 @@ fn diff_block(proposal: &Proposal) -> String {
             .map(|k| format!("<span>{}</span>", escape(k)))
             .collect();
         out.push_str(&format!(
-            "<h3 class=\"mono\">{}</h3><div class=\"kinds\">{kinds}</div><pre class=\"diff\">",
+            "<h3 class=\"mono\">{}</h3><div class=\"kinds\">{kinds}</div><pre class=\"diff diff-wrap\">",
             escape(&file.title)
         ));
         for line in &file.lines {
@@ -109,7 +109,15 @@ pub fn proposals_page(proposals: &[Proposal], csrf: &str, now: f64) -> String {
     if proposals.is_empty() {
         body.push_str("<p class=\"notice\">No proposal is waiting for review.</p>");
     }
+    let mut has_diff_control = false;
     for p in proposals {
+        let diff = diff_block(p);
+        let control = if !diff.is_empty() && !has_diff_control {
+            has_diff_control = true;
+            r#"<button type="button" id="diff-toggle" aria-describedby="diff-mode" hidden>Scroll long lines</button><span id="diff-mode" hidden>Long lines wrap.</span>"#
+        } else {
+            ""
+        };
         let kinds: String = p
             .approvals
             .values()
@@ -125,7 +133,7 @@ pub fn proposals_page(proposals: &[Proposal], csrf: &str, now: f64) -> String {
              <p>{}</p>\
              <p class=\"meta\">Session <span class=\"mono\">{}</span> &middot; proposed {} \
              &middot; {} &middot; {}</p>\
-             <div class=\"kinds\">{kinds}</div>{}\
+             <div class=\"kinds\">{kinds}</div>{control}{diff}\
              <div class=\"actions\">\
              <form method=\"post\" action=\"/proposals/{action}/approve\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
@@ -141,7 +149,6 @@ pub fn proposals_page(proposals: &[Proposal], csrf: &str, now: f64) -> String {
             age(now, p.created_at),
             count(p.paths.len(), "path", "paths"),
             count(p.rewrites, "inbound link rewrite", "inbound link rewrites"),
-            diff_block(p),
             csrf = escape(csrf),
         ));
     }

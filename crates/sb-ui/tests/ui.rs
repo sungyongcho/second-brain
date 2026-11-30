@@ -341,6 +341,9 @@ fn the_proposals_page_escapes_the_diff_and_posts_need_origin_and_csrf() {
         assert_eq!(response.status(), StatusCode::OK);
         assert_hardened(&response);
         let page = text(response).await;
+        let toggle = r#"<button type="button" id="diff-toggle" aria-describedby="diff-mode" hidden>Scroll long lines</button><span id="diff-mode" hidden>Long lines wrap.</span>"#;
+        assert_eq!(page.matches(toggle).count(), 1);
+        assert_eq!(page.matches(r#"<pre class="diff diff-wrap">"#).count(), 2);
         assert!(page.contains("ui-approve") && page.contains("ui-reject"));
         assert!(page.contains("-A note quoting &lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; &quot;quotes&quot; verbatim."));
         assert!(!page.contains("<script>alert"));

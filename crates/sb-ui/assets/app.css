@@ -6,6 +6,7 @@
 }
 
 :root {
+  color-scheme: light;
   --bg: #fbfaf7;
   --fg: #1d1d1b;
   --muted: #6b6b66;
@@ -21,6 +22,7 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #161614;
   --fg: #e8e6df;
   --muted: #9a988f;
@@ -97,6 +99,14 @@ pre.diff {
 }
 
 pre.diff span { display: block; padding: 0 0.75rem; white-space: pre; }
+pre.diff-wrap span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+pre.diff-wrap :is(.add, .del, .ctx) {
+  padding-left: calc(0.75rem + 1ch);
+  text-indent: -1ch;
+}
 pre.diff .add { background: var(--add-bg); color: var(--add-fg); }
 pre.diff .del { background: var(--del-bg); color: var(--del-fg); }
 pre.diff .hunk { color: var(--hunk); }

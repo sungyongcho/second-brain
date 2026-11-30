@@ -18,3 +18,24 @@
     });
   });
 })();
+
+document.addEventListener("DOMContentLoaded", function () {
+  var toggle = document.getElementById("diff-toggle");
+  if (!toggle) { return; }
+  var diffs = document.querySelectorAll("pre.diff");
+  var mode = document.getElementById("diff-mode");
+  function setScroll(scroll) {
+    diffs.forEach(function (diff) { diff.classList.toggle("diff-wrap", !scroll); });
+    toggle.textContent = scroll ? "Wrap long lines" : "Scroll long lines";
+    mode.textContent = scroll ? "Long lines scroll horizontally." : "Long lines wrap.";
+  }
+  var scroll = false;
+  try { scroll = window.sessionStorage.getItem("sb-diff-scroll") === "true"; } catch (e) { /* ignore */ }
+  setScroll(scroll);
+  toggle.addEventListener("click", function () {
+    scroll = !scroll;
+    setScroll(scroll);
+    try { window.sessionStorage.setItem("sb-diff-scroll", String(scroll)); } catch (e) { /* ignore */ }
+  });
+  toggle.hidden = false;
+});

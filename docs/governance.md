@@ -61,6 +61,10 @@ link's bootstrap token works once and is exchanged for an `HttpOnly; SameSite=St
 cookie and a `303` redirect to `/proposals`. Every private page needs that session; every route
 checks `Host`; every `POST` checks `Origin` and a per-session CSRF token. `/proposals` shows each
 pending proposal's unified diff with Approve and Reject; `/status` shows recent commits, 7- and
-30-day activity, top-read and never-read notes, graph counts and health findings. The viewer is
-for native hosts only, not containers: it is the default `ui` Cargo feature, and a build with
+30-day activity, top-read and never-read notes, graph counts and health findings.
+
+Long diff lines wrap by default. Select **Scroll long lines** to scroll all diffs horizontally
+or **Wrap long lines** to restore wrapping.
+
+The viewer is for native hosts only, not containers: it is the default `ui` Cargo feature, and a build with
 `--no-default-features` has no `ui` command.

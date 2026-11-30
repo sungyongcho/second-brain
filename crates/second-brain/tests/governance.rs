@@ -83,8 +83,12 @@ impl Env {
         revision(&fs::read(self.root().join(path)).unwrap())
     }
 
-    fn metrics(&self) -> rusqlite::Connection {
-        rusqlite::Connection::open(self.state_dir().join("metrics.sqlite")).unwrap()
+    // Create the schema outside the event budget and keep the WAL open across CLI calls.
+    fn open_metrics(&self) -> rusqlite::Connection {
+        sb_core::storage::Storage::for_vault(&self.state_dir(), &self.root())
+            .unwrap()
+            .open(sb_core::storage::Db::Metrics)
+            .unwrap()
     }
 
     fn mcp(&self, args: &[&str], lines: &[String]) -> (Vec<Value>, Output) {
@@ -343,6 +347,7 @@ fn status_health_and_context_agree_on_live_followups() {
 #[test]
 fn status_reports_in_json_and_text() {
     let env = Env::indexed();
+    let _metrics = env.open_metrics();
     ok(&env.run(&["propose", &deletion(&env, "req-status").to_string()]));
     ok(&env.run(&["pull", "Notes/search-glossary.md"]));
     let report = ok(&env.run(&["status"]));
@@ -394,11 +399,11 @@ fn status_reports_in_json_and_text() {
 #[test]
 fn metrics_never_store_queries_or_bodies() {
     let env = Env::indexed();
+    let conn = env.open_metrics();
     let query = "zebracorn quasar lattice";
     ok(&env.run(&["--client", "Codex CLI", "search", query]));
     let pulled = ok(&env.run(&["pull", "Notes/search-glossary.md"]));
     let body = pulled["text"].as_str().unwrap().to_owned();
-    let conn = env.metrics();
     let mut cells = Vec::new();
     for table in ["meta", "usage_stats", "note_stats"] {
         let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
@@ -467,6 +472,7 @@ fn payload(response: &Value) -> (Value, bool) {
 #[test]
 fn the_full_profile_serves_ten_tools_and_round_trips_writes() {
     let env = Env::indexed();
+    let conn = env.open_metrics();
     let note = json!({
         "request_id": "mcp-note",
         "reason": "Add a note over MCP",
@@ -559,8 +565,7 @@ fn the_full_profile_serves_ten_tools_and_round_trips_writes() {
     assert_eq!(closed["paths"], json!([LONE]));
     assert!(env.root().join("Notes/over-mcp.md").exists());
     // Each call is counted under the client's normalized label.
-    let counted: i64 = env
-        .metrics()
+    let counted: i64 = conn
         .query_row(
             "SELECT sum(ok_count + err_count) FROM usage_stats \
              WHERE transport = 'mcp_stdio' AND client = 'claude-code'",

@@ -23,6 +23,7 @@ fn dropped(fx: &Fixture) -> i64 {
 #[test]
 fn a_locked_metrics_database_drops_the_event_without_failing() {
     let fx = Fixture::corpus(&[]);
+    let conn = fx.db(Db::Metrics);
     let metrics = Metrics::new(fx.core().storage().unwrap());
     assert!(metrics.record_call(Transport::Cli, Client::Cli, "health", true, Duration::ZERO));
     let holder = fx.db(Db::Metrics);
@@ -50,7 +51,6 @@ fn a_locked_metrics_database_drops_the_event_without_failing() {
     );
     assert!(metrics.record_call(Transport::Cli, Client::Cli, "health", false, Duration::ZERO));
     assert_eq!(dropped(&fx), 1);
-    let conn = fx.db(Db::Metrics);
     let summary = metrics::summary(&conn, sb_core::session::now(), 5).unwrap();
     assert_eq!(summary.dropped_events, 1);
     assert_eq!(summary.calls_7d, 2);
@@ -62,6 +62,7 @@ fn a_locked_metrics_database_drops_the_event_without_failing() {
 #[test]
 fn note_stats_follow_moves_and_removals_and_free_text_never_lands() {
     let fx = Fixture::corpus(&[]);
+    let conn = fx.db(Db::Metrics);
     let metrics = Metrics::new(fx.core().storage().unwrap());
     let a = "Notes/a.md".to_owned();
     let b = "Notes/b.md".to_owned();
@@ -79,7 +80,6 @@ fn note_stats_follow_moves_and_removals_and_free_text_never_lands() {
         true,
         Duration::ZERO
     ));
-    let conn = fx.db(Db::Metrics);
     let rows: Vec<(String, i64, i64)> = conn
         .prepare("SELECT path, read_count, write_count FROM note_stats ORDER BY path")
         .unwrap()
@@ -107,6 +107,7 @@ fn note_stats_follow_moves_and_removals_and_free_text_never_lands() {
 #[test]
 fn opening_and_writing_share_one_deadline() {
     let fx = Fixture::corpus(&[]);
+    let conn = fx.db(Db::Metrics);
     let metrics = Metrics::new(fx.core().storage().unwrap());
     assert!(metrics.record_call(Transport::Cli, Client::Cli, "health", true, Duration::ZERO));
     // A spent budget writes nothing and counts the drop, even with no contention.
@@ -151,7 +152,6 @@ fn opening_and_writing_share_one_deadline() {
     assert!(metrics.record_call(Transport::Cli, Client::Cli, "health", true, Duration::ZERO));
     // The spent budget and every contended attempt were dropped and counted.
     assert_eq!(dropped(&fx), 1 + i64::from(ATTEMPTS));
-    let conn = fx.db(Db::Metrics);
     let summary = metrics::summary(&conn, sb_core::session::now(), 5).unwrap();
     assert!(
         summary

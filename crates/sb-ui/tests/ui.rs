@@ -331,6 +331,12 @@ fn the_host_is_checked_on_every_route() {
 #[test]
 fn the_proposals_page_escapes_the_diff_and_posts_need_origin_and_csrf() {
     let fx = Fixture::new();
+    let _metrics = fx
+        .core()
+        .storage()
+        .unwrap()
+        .open(sb_core::storage::Db::Metrics)
+        .unwrap();
     fx.propose_delete("ui-approve", XSS);
     fx.propose_delete("ui-reject", "Notes/foo-bar-identifier.md");
     let (ui, token) = fx.ui();

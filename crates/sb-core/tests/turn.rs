@@ -31,6 +31,7 @@ fn followup(fx: &Fixture, path: &str) -> Option<(String, String)> {
 #[test]
 fn a_clean_write_commits_publishes_indexes_and_settles() {
     let fx = Fixture::corpus(&[]);
+    let metrics = fx.db(Db::Metrics);
     let text = note("New Fact", "Core writes this note through one atomic turn.");
     let mut req = request("req-clean", vec![put("Notes/new-fact.md", None, &text)]);
     req.observed = Some("2026-11-28".into());
@@ -78,8 +79,7 @@ fn a_clean_write_commits_publishes_indexes_and_settles() {
         )
         .unwrap();
     assert_eq!(indexed, fx.rev("Notes/new-fact.md"));
-    let writes: i64 = fx
-        .db(Db::Metrics)
+    let writes: i64 = metrics
         .query_row(
             "SELECT write_count FROM note_stats WHERE path = 'Notes/new-fact.md'",
             [],
@@ -92,6 +92,7 @@ fn a_clean_write_commits_publishes_indexes_and_settles() {
 #[test]
 fn replay_comes_before_revision_checks_and_conflicts_are_refused() {
     let fx = Fixture::corpus(&[]);
+    let metrics = fx.db(Db::Metrics);
     let req = request(
         "req-replay",
         vec![put(
@@ -109,8 +110,7 @@ fn replay_comes_before_revision_checks_and_conflicts_are_refused() {
     assert_eq!(again.commit_sha, first.commit_sha);
     assert_eq!(again.changed_paths, first.changed_paths);
     // Metrics count the write once.
-    let writes: i64 = fx
-        .db(Db::Metrics)
+    let writes: i64 = metrics
         .query_row(
             "SELECT write_count FROM note_stats WHERE path = 'Notes/replayed.md'",
             [],

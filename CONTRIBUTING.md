@@ -56,6 +56,14 @@ with the latency gate and an outside-checkout smoke test
 [.github/workflows/release.yml](.github/workflows/release.yml), which builds, smoke-tests and
 publishes the binaries of Release N.
 
+## Refresh the viewer screenshots
+
+From the repository root, run `node scripts/capture-viewer.mjs` with Node.js 24 and the
+locked Rust dependencies cached locally. Set `CHROME` to a Chromium executable if Google
+Chrome is installed somewhere other than `/usr/bin/google-chrome`. The script starts a
+temporary starter Vault, opens a fresh headless browser profile and writes four PNGs to
+`assets/`. All three proposals stay pending.
+
 ## Test data policy
 
 Tests and fixtures are **synthetic only**.

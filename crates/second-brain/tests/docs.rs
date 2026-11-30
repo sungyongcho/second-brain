@@ -201,7 +201,8 @@ fn readme_images_exist_and_are_shown() {
         "assets/architecture-light.svg",
         "assets/architecture-dark.svg",
         "assets/ui-proposals-light.png",
-        "assets/ui-proposals-dark.png",
+        "assets/ui-proposal-light.png",
+        "assets/ui-proposal-dark.png",
         "assets/ui-status-dark.png",
     ] {
         assert!(

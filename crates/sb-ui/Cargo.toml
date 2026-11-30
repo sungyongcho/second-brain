@@ -33,3 +33,7 @@ sb-testkit.workspace = true
 [[test]]
 name = "ui"
 required-features = ["server"]
+
+[[example]]
+name = "screenshot-viewer"
+required-features = ["server"]

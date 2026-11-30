@@ -18,7 +18,10 @@ Git repository, indexes it in SQLite for hybrid search, and serves it to every a
 through one stdio MCP server, a CLI and a session hook. Agents can read and write routine notes;
 rule changes and deletions wait for a human to approve the exact diff.
 
-![Demo: init-vault, project add, search, pull, an agent's refused rule edit, propose, terminal approval and the resulting Git commit](assets/demo.gif)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/ui-proposal-dark.png">
+  <img src="assets/ui-proposal-light.png" alt="Proposal 1 of 3 in the viewer, with the project rule diff and the Approve and Reject buttons.">
+</picture>
 
 > Status: Release 3. Interfaces may change between releases, and there is no in-place schema
 > upgrade from one release to the next (see [SECURITY.md](SECURITY.md#schema-changes)).
@@ -177,17 +180,22 @@ The image has no viewer and exposes no port; see [docs/cli.md](docs/cli.md#conta
 
 ## Screenshots
 
-The loopback viewer (`second-brain ui`) lists pending proposals oldest first. Open one to review its diff, approve or
-reject it, and continue to the next. The Status page shows local activity. Each page uses the README mark as its browser icon.
-The screenshots show the earlier proposals layout and were captured from the synthetic
-[starter Vault](examples/starter-vault/) after the one-time bootstrap link had been exchanged for
-a session cookie, so the address bar carries no token.
+The loopback viewer (`second-brain ui`) opens on the pending proposals, oldest first.
+Select a proposal to review its diff and decide whether to approve or reject it.
+These pages use the synthetic [starter Vault](examples/starter-vault/).
 
-| Proposals (light) | Proposals (dark) |
-|---|---|
-| ![Pending proposals with a unified diff, light theme](assets/ui-proposals-light.png) | ![Pending proposals with a unified diff, dark theme](assets/ui-proposals-dark.png) |
+![Pending proposals in the viewer, with a link to review the oldest first](assets/ui-proposals-light.png)
 
-![Status overview: Vault head, recent commits and per-client activity, dark theme](assets/ui-status-dark.png)
+The Status page shows the Vault's current commit and recent activity.
+
+![Vault head, recent commits and viewer activity on the Status page](assets/ui-status-dark.png)
+
+## At a terminal
+
+The same review works at a terminal. The recording follows a rule edit from the agent's
+first attempt through the owner's approval and the resulting Vault commit.
+
+![Demo: init-vault, project add, search, pull, an agent's refused rule edit, propose, terminal approval and the resulting Git commit](assets/demo.gif)
 
 ## Documentation
 
@@ -205,7 +213,7 @@ a session cookie, so the address bar carries no token.
   the filesystems they were verified on.
 - [docs/install.md](docs/install.md): checking a download, a browser download on macOS, building
   from source and removing Second Brain.
-- [assets/](assets/): the mark, the architecture picture, the screenshots and the demo recording.
+- [assets/](assets/): the mark, the architecture picture, the viewer screenshots and the terminal demo.
 - [docs/releases/r3.md](docs/releases/r3.md): what Release 3 contains and its known limits; the earlier releases are in [docs/releases/](docs/releases/).
 - [SECURITY.md](SECURITY.md): trust model, approval guard, viewer hardening and network use.
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

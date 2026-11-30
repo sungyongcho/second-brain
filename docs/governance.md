@@ -25,7 +25,9 @@ settles the proposal, the request ledger and the followups in one `state.sqlite`
 `approve`, `reject` and `ui` refuse `human_presence_required` unless stdin and stdout are a
 terminal and no coding-agent marker (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION`,
 `T3_AGENT`, `CURSOR_AGENT`, `DEVIN_SESSION`, `CI`) is set; `approve` also asks for the proposal
-id. See [SECURITY.md](../SECURITY.md) for what this guard does and does not protect against.
+id for a single approval. With `approve --all`, review the list and type its count. Each
+proposal gets its own decision, oldest first. An earlier commit can make a later proposal
+stale, and the batch continues after a refusal. See [SECURITY.md](../SECURITY.md) for what this guard does and does not protect against.
 
 ## Proposal notifications
 

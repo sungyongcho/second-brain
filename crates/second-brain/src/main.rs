@@ -14,6 +14,7 @@
 //! they print a warning and let the turn end or the push pass.
 
 mod backup;
+mod bulk;
 mod doctor;
 mod gate;
 mod hook;
@@ -237,8 +238,14 @@ enum Command {
         #[command(subcommand)]
         action: Option<ProposalsAction>,
     },
-    /// Approve a pending proposal (interactive terminal only; asks for the proposal id).
-    Approve { id: String },
+    /// Approve one proposal or all waiting proposals in an interactive terminal.
+    Approve {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        id: Option<String>,
+        /// Confirm the count and approve all currently pending proposals.
+        #[arg(long)]
+        all: bool,
+    },
     /// Reject a pending proposal (interactive terminal only).
     Reject {
         id: String,
@@ -426,6 +433,7 @@ fn read_request(arg: &str) -> Result<String, Failure> {
 enum Printed {
     Output(Output),
     Text(String),
+    RefusedText(String),
 }
 
 impl From<Output> for Printed {
@@ -525,12 +533,19 @@ fn show_text(p: &proposals::Proposal, color: bool) -> String {
     out
 }
 
-fn approve(config: &Config, id: &str) -> Result<Output, Failure> {
+fn approve(config: &Config, id: Option<&str>, json: bool) -> Result<Printed, Failure> {
     if let Err(refusal) = presence() {
-        return Ok(Output::Refused(refusal.to_json()));
+        return Ok(Output::Refused(refusal.to_json()).into());
     }
     let core = Core::open(CoreOptions::from_config(config)?)?;
-    let proposal = match proposals::get_proposal(&core, id)? {
+    let Some(id) = id else {
+        return bulk::approve_all(&core, json);
+    };
+    approve_one(&core, id).map(Printed::from)
+}
+
+fn approve_one(core: &Core, id: &str) -> Result<Output, Failure> {
+    let proposal = match proposals::get_proposal(core, id)? {
         Ok(p) => p,
         Err(refusal) => return Ok(Output::Refused(refusal.to_json())),
     };
@@ -556,7 +571,7 @@ fn approve(config: &Config, id: &str) -> Result<Output, Failure> {
         return Ok(Output::Refused(refusal.to_json()));
     }
     Ok(
-        match proposals::approve_proposal(&core, &proposal.request_id, ApprovedVia::Tty)? {
+        match proposals::approve_proposal(core, &proposal.request_id, ApprovedVia::Tty)? {
             outcome @ Outcome::Committed(_) => Output::Done(outcome.to_json()),
             outcome @ Outcome::Refused(_) => Output::Refused(outcome.to_json()),
         },
@@ -685,7 +700,7 @@ fn run(cli: &Cli) -> Result<Printed, Failure> {
                 }
             }
         }
-        Command::Approve { id } => Ok(approve(&config, id)?.into()),
+        Command::Approve { id, .. } => approve(&config, id.as_deref(), cli.json),
         Command::Reject { id, reason } => Ok(reject(&config, id, reason)?.into()),
         Command::Status => {
             let report = sb_ui::status::collect(&config, &opts()?, session::now())?;
@@ -1240,6 +1255,10 @@ fn doctor_command(cli: &Cli, t3: bool, t3_root: Option<&Path>) -> ExitCode {
 /// Prints a command's result and picks its exit code.
 fn finish(cli: &Cli, result: Result<Printed, Failure>) -> ExitCode {
     match result {
+        Ok(Printed::RefusedText(text)) => {
+            print!("{text}");
+            ExitCode::FAILURE
+        }
         Ok(Printed::Text(text)) => {
             print!("{text}");
             ExitCode::SUCCESS

@@ -227,7 +227,8 @@ false`.
 
 Routine notes, hubs, todos, plans, slices, accounts and new dated logs commit directly. Rule edits,
 edits of existing logs and deletions refuse `approval_required` until the owner approves the exact
-diff at an interactive terminal or in the loopback viewer. With `gate_all_writes = true`, every
+diff at an interactive terminal or in the loopback viewer. Use `approve <id>` for one proposal
+or `approve --all` to review the queue and confirm its count once. With `gate_all_writes = true`, every
 write needs approval. The kinds of change, the viewer and the presence guard are in
 [docs/governance.md](docs/governance.md) and [SECURITY.md](SECURITY.md).
 

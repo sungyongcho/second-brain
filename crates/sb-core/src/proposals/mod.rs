@@ -559,7 +559,7 @@ fn row_to_proposal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
 /// rows carry no manifest.
 pub fn list(state: &Connection, pending_only: bool) -> Result<Vec<Proposal>, StorageError> {
     let sql = format!(
-        "SELECT {COLUMNS} FROM proposals {} ORDER BY created_at, request_id",
+        "SELECT {COLUMNS} FROM proposals {} ORDER BY created_at, rowid",
         if pending_only {
             "WHERE state = 'pending'"
         } else {

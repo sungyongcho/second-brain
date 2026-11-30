@@ -1,7 +1,7 @@
 # CLI
 
 Every command prints one JSON document (`--json` for a single line), except `status`,
-`proposals list`, `proposals show`, `project list` and `doctor`, which print a human summary
+`approve --all`, `proposals list`, `proposals show`, `project list` and `doctor`, which print a human summary
 unless `--json` is given. Success exits 0; a structured refusal prints on stdout and exits 1; an
 error prints `{"status": "error", ...}` on stderr and exits 1.
 
@@ -34,7 +34,7 @@ second-brain --vault ~/vault search slow search queries [--scope Projects/acme] 
 second-brain --vault ~/vault pull Notes/topic.md [--revision <sha256>] [--section "A > B" | --lines 10:20]
 echo '{"request_id": "...", "reason": "...", "changes": [...]}' | second-brain --vault ~/vault propose -
 second-brain --vault ~/vault proposals [list [--all] | show <id> [--no-color]]
-second-brain --vault ~/vault approve <id>                 # interactive terminal only
+second-brain --vault ~/vault approve (<id> | --all)       # interactive terminal only
 second-brain --vault ~/vault reject <id> --reason "..."   # interactive terminal only
 second-brain --vault ~/vault withdraw <id> "reason"
 second-brain --vault ~/vault ui [--port 0] [--open]       # interactive terminal only
@@ -43,6 +43,11 @@ second-brain --vault ~/vault mcp [--profile full|read-only]
 second-brain mcp-docs [--output docs/mcp-tools.md]
 second-brain --vault ~/vault embed-pending [--batch-size 32] [--max-threads N] [--offline]  # embed builds
 ```
+
+`approve --all` lists pending proposals oldest first and asks you to type the count once.
+The command processes the displayed set in order and continues after a refusal. An empty
+queue succeeds without a prompt. With `--json`, stdout contains `approved` and `refused`
+arrays and a status of `ok`, `partial` or `refused`. Any refusal yields exit code 1.
 
 ## Request ids and replay
 

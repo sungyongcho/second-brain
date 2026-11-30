@@ -243,6 +243,7 @@ fn approve_reject_and_ui_require_a_human_at_a_terminal() {
     // Spawned by a test, stdin and stdout are pipes: no terminal.
     let mut commands = vec![
         vec!["approve", "req-human"],
+        vec!["approve", "--all"],
         vec!["reject", "req-human", "--reason", "No"],
     ];
     if cfg!(feature = "ui") {
@@ -267,6 +268,9 @@ fn approve_reject_and_ui_require_a_human_at_a_terminal() {
             refusal["detail"].as_str().unwrap().contains(marker),
             "{refusal}"
         );
+    }
+    for args in [vec!["approve"], vec!["approve", "--all", "req-human"]] {
+        assert_eq!(env.run(&args).status.code(), Some(2));
     }
     // Nothing was decided.
     let listed = ok(&env.run(&["proposals", "list"]));

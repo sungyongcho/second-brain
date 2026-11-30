@@ -37,13 +37,13 @@ Only the latest release receives security fixes.
 
 Rule changes, edits of committed logs and deletions need the owner's approval: an agent's
 `write` refuses `approval_required`, and `propose` stores the change for review. Approval happens
-through `second-brain approve <id>` or the local viewer (`second-brain ui`).
+through `second-brain approve <id>`, `second-brain approve --all` or the local viewer (`second-brain ui`).
 
 `approve`, `reject` and `ui` refuse `human_presence_required` unless both standard input and
 standard output are an interactive terminal and none of these coding-agent environment markers
 is set: `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION`, `T3_AGENT`, `CURSOR_AGENT`,
-`DEVIN_SESSION`, `CI`. `approve` also asks the operator to type the proposal id (or its first
-twelve characters) before it commits. Every approved commit carries `Approved: tty` or
+`DEVIN_SESSION`, `CI`. `approve <id>` also asks the operator to type the proposal id (or its first
+twelve characters) before it commits. Bulk approval asks for the displayed queue count. Every approved commit carries `Approved: tty` or
 `Approved: ui` and `Proposal-Id` trailers, and `second-brain status` lists Core commits whose
 trailers disagree.
 
@@ -53,10 +53,10 @@ read and write the Vault, the state directory and the Git repository directly, a
 pseudo-terminal, or unset environment variables. Second Brain does not claim to defend against a
 hostile process with the owner's permissions.
 
-Before approving, the operator sees the full unified diff of the stored manifest: every explicit
-change and every inbound link rewrite Core computed. The approval recomputes that manifest from
-the live Vault under the writer lock and refuses `stale` if anything differs, so what lands is
-what was reviewed.
+Single-proposal review shows the full unified diff of the stored manifest: every explicit
+change and every inbound link rewrite Core computed. Bulk approval lists proposal summaries.
+In both cases, each approval recomputes that manifest from
+the live Vault under the writer lock and refuses `stale` if anything differs.
 
 ## Local viewer
 

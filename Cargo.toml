@@ -10,7 +10,7 @@ members = [
 
 [workspace.package]
 # Cargo needs three parts. The first is the release number; the program shows only that.
-version = "1.0.0"
+version = "2.0.0"
 edition = "2024"
 # Minimum supported Rust version. Keep in sync with README.md and CI.
 rust-version = "1.89"

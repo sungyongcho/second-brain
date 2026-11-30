@@ -394,7 +394,7 @@ mod tests {
         let mut report = StatusReport {
             status: "ok",
             versions: crate::status::Versions {
-                release: "1".into(),
+                release: env!("CARGO_PKG_VERSION_MAJOR").into(),
                 sqlite: "3.54.1".into(),
                 git: "2.48.0".into(),
                 vectors_in_build: false,

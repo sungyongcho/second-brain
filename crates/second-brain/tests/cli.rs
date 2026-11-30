@@ -318,5 +318,8 @@ fn version_needs_no_configuration() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out.stdout).starts_with("second-brain "));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).lines().next(),
+        Some("second-brain release 2")
+    );
 }

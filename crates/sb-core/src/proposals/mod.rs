@@ -1057,6 +1057,11 @@ pub fn approve_proposal_with(
                      WHERE request_id = ?1 AND state = 'pending'",
                     params![id, text, at],
                 )?;
+                tx.execute(
+                    "UPDATE followups SET state = 'closed', reason = 'refused', closed_at = ?3 \
+                     WHERE session = ?1 AND request_id = ?2 AND state = 'open'",
+                    params![ctx.session.session, id, at],
+                )?;
                 Ok(())
             })?;
         }

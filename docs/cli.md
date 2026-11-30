@@ -83,7 +83,8 @@ outside the layout, so `index` and every live read notice one that is added or r
 work tree: links to it re-resolve, and `health` reports an `outside_layout` Markdown file or a
 `path_syntax` name (such as one that is not NFC) under its own code. `status` also lists the reasons given in the last 7 days
 with `record skip` (`recent_reasons`). `status`, `health` and
-`context` count open followups by one rule: a refusal whose session or process is gone, or that
+`context` exclude followups closed by a final proposal decision, including a refused approval.
+They count open followups by one rule: a refusal whose session or process is gone, or that
 outlived `followup_ttl_days`, is not open work. Where a process cannot be inspected (macOS has no
 `/proc`), a refusal without a session id ends only by its age.
 

@@ -406,6 +406,19 @@ fn a_changed_target_revision_makes_the_approval_stale() {
     let core = fx.core();
     let req = request("req-target", vec![delete(&fx, LONE, None)]);
     proposed(&propose(&core, &req, &who()).unwrap());
+    let has_advisory = || {
+        sb_core::health::health_with(
+            &fx.options(),
+            &sb_core::view::Settings::default(),
+            None,
+            sb_core::session::now(),
+        )
+        .unwrap()
+        .advisories
+        .iter()
+        .any(|finding| finding.kind == "open_followups")
+    };
+    assert!(has_advisory());
     committed(&fx.write(&request(
         "req-touch",
         vec![put(
@@ -416,6 +429,9 @@ fn a_changed_target_revision_makes_the_approval_stale() {
     )));
     let out = approve_proposal(&core, "req-target", ApprovedVia::Tty).unwrap();
     assert_eq!(refusal(&out).code, RefusalCode::Stale);
+    assert_eq!(proposal_state(&fx, "req-target").0, "refused");
+    assert_eq!(open_followups(&fx, "req-target"), 0);
+    assert!(!has_advisory());
     assert!(fx.exists(LONE));
 }
 
@@ -444,6 +460,7 @@ fn a_busy_lock_leaves_the_proposal_pending() {
     assert_eq!(refusal(&out).code, RefusalCode::Busy);
     drop(held);
     assert_eq!(proposal_state(&fx, "req-busy"), ("pending".into(), None));
+    assert_eq!(open_followups(&fx, "req-busy"), 1);
     committed(&approve_proposal(&core, "req-busy", ApprovedVia::Tty).unwrap());
 }
 

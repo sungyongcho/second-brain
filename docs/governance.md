@@ -22,6 +22,8 @@ paths and the approval kinds of each. It refuses `approval_not_needed` when noth
 `approve` (terminal) and the viewer recompute the manifest under the writer lock and refuse
 `stale` on any drift; the commit carries `Approved: tty|ui` and `Proposal-Id` trailers and
 settles the proposal, the request ledger and the followups in one `state.sqlite` transaction.
+A final refusal such as `stale` marks the proposal `refused` and closes its followups in the
+same transaction. A transient refusal leaves the proposal pending and its followups open.
 `approve`, `reject` and `ui` refuse `human_presence_required` unless stdin and stdout are a
 terminal and no coding-agent marker (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION`,
 `T3_AGENT`, `CURSOR_AGENT`, `DEVIN_SESSION`, `CI`) is set; `approve` also asks for the proposal

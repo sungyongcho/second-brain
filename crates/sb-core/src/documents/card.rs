@@ -9,7 +9,7 @@ pub fn where_of(role: Role) -> &'static str {
     match role {
         Role::Hub => "`Projects/<project>/<project>.md` or `System/System.md`",
         Role::Rules => {
-            "`PRINCIPAL.md`, `System/rules/<shared|plans|Area>.md` or `<owner>/RULES.md`"
+            "`PRINCIPAL.md`, `System/rules/<shared|plans|Area>.md` or `<owner>/RULES.md`, and the Markdown parts listed by those files"
         }
         Role::Todo => "`<owner>/TODO.md`",
         Role::Plan => "`<owner>/plans/<plan>/<plan>.md`",
@@ -107,7 +107,17 @@ pub(crate) fn card_for(
         }
         lines.push(line);
     }
-    if m.fields.is_empty() {
+    if role == Role::Rules {
+        lines.push("- A rule file may continue in the parts it lists. Use `parts` for the full Vault paths in reading order. Each part belongs to one rule file and cannot list parts of its own.".into());
+        if let Some((parent, _)) = super::path::part_location(path) {
+            lines.push(format!("This part must be listed by `{parent}`."));
+        } else if path.ends_with(".md") {
+            lines.push(format!(
+                "List each Markdown file directly in `{}/` once.",
+                super::path::parts_folder(path)
+            ));
+        }
+    } else if m.fields.is_empty() {
         lines.push("- none".to_owned());
     }
     let others: Vec<String> = FIELD_NAMES
@@ -209,7 +219,7 @@ mod tests {
         assert!(slice.contains("- `## State Changes` once the state is not `planned`"));
         assert!(slice.contains("Each target is a slice of the same owner."));
         let rules = card(Role::Rules, 8000, 16000);
-        assert!(rules.contains("- none"));
+        assert!(rules.contains("full Vault paths in reading order"));
         assert!(rules.contains("- rule_change: any change to a rule document."));
         let note = card(Role::Note, 8000, 16000);
         assert!(note.contains("`status` here is the person's own"));

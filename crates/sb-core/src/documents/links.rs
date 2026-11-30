@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::markdown::Link;
-use super::path::{PRINCIPAL, place};
+use super::path::place;
 use super::types::{Code, FileKind, Problem};
 use super::yaml::{Style, Value};
 use crate::wording::{json_escape, strip};
@@ -43,10 +43,10 @@ fn written(target: &str) -> String {
 }
 
 /// The Vault path a full-path target names (`.md` added unless it ends in `.md` or `.base`):
-/// `PRINCIPAL.md` or a path under an area.
+/// a document or a target under an area.
 pub fn path_of(target: &str) -> Option<String> {
     let found = place(&written(target)).ok()?;
-    (found.path == PRINCIPAL || found.area().is_some()).then_some(found.path)
+    (found.kind == FileKind::Document || found.area().is_some()).then_some(found.path)
 }
 
 fn at_root(target: &str) -> Option<String> {

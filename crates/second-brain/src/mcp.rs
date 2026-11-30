@@ -82,7 +82,7 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "rules",
-        description: "Role cards and ordered rule paths for one or more documents. Each rule file appears once. Known revisions are marked omitted.",
+        description: "Role cards and ordered rule paths for one or more documents. Each rule file is followed by its listed parts. The shared files object includes each path once. Known revisions are marked omitted.",
         profiles: BOTH,
         schema: rules_schema,
         call: call_rules,
@@ -453,12 +453,14 @@ pub fn docs() -> String {
             .iter()
             .map(|p| format!("`{}`", p.as_str()))
             .collect();
+        let mut schema = (tool.schema)();
+        schema.sort_all_objects();
         out.push_str(&format!(
             "\n## `{}`\n\nProfiles: {}\n\n{}\n\nInput schema:\n\n```json\n{}\n```\n",
             tool.name,
             profiles.join(", "),
             tool.description,
-            serde_json::to_string_pretty(&(tool.schema)()).expect("a schema prints")
+            serde_json::to_string_pretty(&schema).expect("a schema prints")
         ));
     }
     out

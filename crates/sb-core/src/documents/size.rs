@@ -14,7 +14,7 @@ const REVIEW: &str = "Review whether this document holds more than one responsib
 const PLAN: &str = "Review whether this document holds more than one responsibility. If it does, \
     move detail that another document owns to that document and link it here.";
 const RULES: &str = "Propose a revision for the principal's approval that keeps the obligations \
-    here and moves procedure to the topic that owns it.";
+    in the rule file or its listed parts and moves procedure to the topic that owns it.";
 
 enum Guidance<'a> {
     Advisory {

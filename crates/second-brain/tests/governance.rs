@@ -773,3 +773,103 @@ fn health_graph_and_edits_agree_on_existing_isolation() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn writes_and_proposals_judge_rule_parts_as_one_change_set() {
+    let env = Env::indexed();
+    let parent = "System/rules/shared.md";
+    let part = "System/rules/shared/format.md";
+    let body = "# Format\n\nName the author of a record.\n";
+    let manifest = |paths: &[&str]| {
+        format!(
+            "---\nparts: [{}]\n---\n# Shared\n\nVault rules.\n",
+            paths.join(", ")
+        )
+    };
+    let put_parent = |paths: &[&str]| json!({"kind":"put","path":parent,"revision":env.rev(parent),"text":manifest(paths)});
+    let put_part = |text: &str| json!({"kind":"put","path":part,"revision":null,"text":text});
+    for (id, changes, code) in [
+        ("missing", vec![put_parent(&[part])], "field_invalid"),
+        ("unlisted", vec![put_part(body)], "field_missing"),
+        (
+            "twice",
+            vec![put_parent(&[part, part]), put_part(body)],
+            "field_invalid",
+        ),
+        (
+            "foreign",
+            vec![put_parent(&["System/rules/plans/format.md"])],
+            "field_invalid",
+        ),
+        (
+            "nested",
+            vec![put_parent(&[part]), put_part(&manifest(&[]))],
+            "field_invalid",
+        ),
+        (
+            "title",
+            vec![put_parent(&[part]), put_part("Bare paragraph.\n")],
+            "title_missing",
+        ),
+        (
+            "lead",
+            vec![put_parent(&[part]), put_part("# Format\n")],
+            "lead_missing",
+        ),
+    ] {
+        let request = json!({"request_id": id, "reason":"Split shared rules", "changes":changes});
+        for command in ["write", "propose"] {
+            let reply = refused(&env.run(&[command, &request.to_string()]));
+            assert_eq!(reply["code"], "judged", "{id}: {reply}");
+            assert!(
+                reply["problems"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p["code"] == code),
+                "{id}: {reply}"
+            );
+        }
+    }
+    let valid = json!({"request_id":"valid","reason":"Split shared rules",
+        "changes":[put_parent(&[part]), put_part(body)]});
+    let refusal = refused(&env.run(&["write", &valid.to_string()]));
+    assert_eq!(refusal["code"], "approval_required");
+    assert!(refusal["paths"].as_array().unwrap().contains(&json!(part)));
+    assert_eq!(
+        ok(&env.run(&["propose", &valid.to_string()]))["status"],
+        "proposed"
+    );
+
+    fs::create_dir_all(env.root().join(part).parent().unwrap()).unwrap();
+    fs::write(env.root().join(part), body).unwrap();
+    fs::write(env.root().join(parent), manifest(&[part])).unwrap();
+    env.vault.git(&["add", parent, part]);
+    env.vault.git(&["commit", "-qm", "Split shared rules"]);
+    let blank = json!({"request_id":"blank-part","reason":"Remove the format rules","changes":[
+        put_parent(&[]), {"kind":"put","path":part,"revision":env.rev(part),"text":" "}]});
+    for command in ["write", "propose"] {
+        let reply = refused(&env.run(&[command, &blank.to_string()]));
+        assert_eq!(reply["code"], "judged");
+        assert!(
+            reply["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["path"] == part && p["code"] == "title_missing")
+        );
+    }
+    let extra = "System/rules/shared/extra.txt";
+    fs::write(env.root().join(extra), "Unexpected attachment.").unwrap();
+    assert_eq!(ok(&env.run(&["index"]))["clean"], false);
+    let health = ok(&env.run(&["health"]));
+    assert!(
+        health["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |finding| finding["paths"] == json!([extra]) && finding["kind"] == "outside_layout"
+            )
+    );
+}

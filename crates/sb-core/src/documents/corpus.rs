@@ -373,6 +373,13 @@ fn judged(
             added.push((path.clone(), lint::corpus_problems(&corpus, doc)));
         }
     }
+    for problem in super::rule_parts::membership_problems(&corpus) {
+        corpus
+            .problems
+            .entry(problem.path.clone())
+            .or_default()
+            .push(problem);
+    }
     for (path, found) in added {
         corpus.problems.entry(path).or_default().extend(found);
     }
@@ -425,7 +432,11 @@ pub fn survey_listing(
                     Problem::new(
                         Code::OutsideLayout,
                         &name,
-                        "a Markdown file outside every area",
+                        if super::path::part_location(&name).is_some() {
+                            "a rule parts folder holds only directly listed Markdown files"
+                        } else {
+                            "a Markdown file outside every area"
+                        },
                     ),
                 );
             }
@@ -596,7 +607,7 @@ pub(crate) fn check_candidate_with_blanks(
                 &placed.path,
                 match placed.kind {
                     FileKind::OutsideLayout => {
-                        "a Markdown file outside every area is never written"
+                        "a path outside the document layout is never written"
                     }
                     _ => "a file that is not a document is never written",
                 },
@@ -635,6 +646,11 @@ pub(crate) fn check_candidate_with_blanks(
 
     if !blanked.is_empty() {
         for path in blanked {
+            // Blanking keeps a physical file in its parts folder, even if the same
+            // request drops its entry from the parent's list.
+            if super::path::part_location(path).is_some() {
+                problems.extend(after.problems.get(path).into_iter().flatten().cloned());
+            }
             written.insert(path.clone(), None);
         }
         after = corpus.replace(&written);

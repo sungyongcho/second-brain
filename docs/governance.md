@@ -11,6 +11,24 @@ on `write`:
   (finished slices can never be deleted). A blank payload is still judged as text: a forbidden
   character or a bare CR refuses `judged` (`text_invalid`).
 
+A rule file can continue in Markdown parts. Its optional `parts` frontmatter lists
+full Vault paths in reading order. For example, `System/rules/shared.md` can declare
+
+```yaml
+parts:
+  - System/rules/shared/format.md
+  - System/rules/shared/links.md
+```
+
+Each part lives directly in the sibling folder named for the rule file's lowercase stem.
+Use `principal/` for `PRINCIPAL.md`, `System/rules/projects/` for the Projects area
+and `Projects/<project>/rules/` for a project's `RULES.md`. The System owner's
+`RULES.md` uses `System/rules/owner/` because `System/rules/` already holds the
+Vault-wide rule files. Every file in a parts folder must appear exactly once in its
+parent's list. A part has an H1 and a lead and cannot declare `parts`. It has the same
+approval requirement, isolation exemption and size policy as its parent. Propose the
+parent list and any new parts together.
+
 Both `write` and `propose` refuse `judged` with an `orphan_note` problem for each document
 the change creates, edits or strands without a resolved body wikilink in either direction.
 Connect it to its owner's hub, plan, slice, topic or preceding record in the same change set.

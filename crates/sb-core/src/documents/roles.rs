@@ -81,7 +81,7 @@ const fn link_field(name: &'static str, shape: Shape, target: Role, same_owner: 
 
 const VERIFIED: Field = field("verified", Shape::Observed);
 
-/// The ten frontmatter keys Core judges; every other key is the person's.
+/// Fields shared by role checks. Rule manifests additionally own `parts`.
 pub const FIELD_NAMES: [&str; 10] = [
     "status",
     "repositories",

@@ -85,7 +85,7 @@ With a configured `[governance] on_proposal` program, a new proposal receipt inc
 
 ## Index
 
-`index` reports `clean: true` when no document is rejected and no persisted finding blocks. The
+`index` reports `clean: true` when no path or document is rejected and no persisted finding blocks. The
 index records every file that is not a note (attachments and other link targets) and every path
 outside the layout, so `index` and every live read notice one that is added or removed in the
 work tree: links to it re-resolve, and `health` reports an `outside_layout` Markdown file or a
@@ -107,7 +107,8 @@ Above the soft limit (8,000 characters by default, including frontmatter), `heal
 write receipts report the measured size. For an editable document, review whether it holds
 multiple responsibilities and move all content when splitting it. Plans and TODOs link to
 detail in its owning document. For rules, propose a revision for the principal to approve
-that preserves the obligations and moves procedure to the responsible topic.
+that preserves the obligations in the rule file or its listed parts and moves procedure
+to the responsible topic.
 
 Logs, completed or cancelled slices, Life records and notes with a `kept_whole` reason appear
 in `information`. Each entry gives the path, character count, soft limit and reason. A note
@@ -123,7 +124,9 @@ role, role card and ordered list of rule file paths. Look up each rule in the sh
 `--known <revision>` for rule revisions already read during this task. An exact match
 returns `omitted` with its revision. A changed file returns its current text and revision.
 A required file can be `missing` or `unreadable` (with detail). An absent optional
-owner rule does not appear in the list.
+owner rule does not appear in the list. Each rule file is followed immediately by its
+listed parts in reading order, even when the parent revision is known. The shared
+`files` object includes each part on first encounter with its own status and revision.
 
 ## History
 

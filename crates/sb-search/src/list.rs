@@ -1,5 +1,6 @@
 //! Folder inventories from the live Vault reader used by pull.
 
+use sb_core::documents::path::PRINCIPAL_PARTS;
 use sb_core::documents::{Area, FileKind, check_syntax, place};
 use sb_core::documents::{markdown::parse_body, text::split};
 use sb_core::turn::CoreOptions;
@@ -32,7 +33,9 @@ pub fn list_documents(
 ) -> Result<Page, SearchError> {
     let prefix = prefix.strip_suffix('/').unwrap_or(prefix);
     check_syntax(prefix).map_err(|e| SearchError::InvalidRequest(e.to_string()))?;
-    if Area::from_name(prefix.split('/').next().unwrap_or_default()).is_none() {
+    if prefix != PRINCIPAL_PARTS
+        && Area::from_name(prefix.split('/').next().unwrap_or_default()).is_none()
+    {
         return Err(SearchError::InvalidRequest(format!(
             "{prefix} is outside the Vault layout"
         )));

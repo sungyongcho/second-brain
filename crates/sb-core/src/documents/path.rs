@@ -10,6 +10,8 @@ use crate::wording::quoted;
 
 /// The root principles document.
 pub const PRINCIPAL: &str = "PRINCIPAL.md";
+/// The only root folder outside the areas that holds Vault documents.
+pub const PRINCIPAL_PARTS: &str = "principal";
 
 /// The wikilink delimiters: a name holding one cannot be linked (`[[a|b]]`, `[[a#b]]`,
 /// `[[a^b]]`), Obsidian refuses them in note names, and a link rewrite could not spell it.
@@ -162,6 +164,43 @@ fn is_log_name(name: &str) -> bool {
     date_ok && b[10] == b'-' && !name[11..name.len() - 3].is_empty()
 }
 
+/// The rule file that reserves this directory for its parts, and the remaining relative path.
+pub(super) fn part_location(path: &str) -> Option<(String, &str)> {
+    if let Some((PRINCIPAL_PARTS, part)) = path.split_once('/') {
+        return Some((PRINCIPAL.into(), part));
+    }
+    if let Some(rest) = path.strip_prefix("System/rules/") {
+        let (folder, part) = rest.split_once('/')?;
+        if folder == "owner" {
+            return Some(("System/RULES.md".into(), part));
+        }
+        let stem = RULE_FILES
+            .iter()
+            .find(|stem| stem.to_ascii_lowercase() == folder)?;
+        return Some((format!("System/rules/{stem}.md"), part));
+    }
+    let (project, rest) = path.strip_prefix("Projects/")?.split_once('/')?;
+    let part = rest.strip_prefix("rules/")?;
+    Some((format!("Projects/{project}/RULES.md"), part))
+}
+
+/// The parts directory of a parent rule file. System already uses its rules folder for
+/// shared, plan and area rules, so its owner rules have their own subdirectory.
+pub(super) fn parts_folder(parent: &str) -> String {
+    if parent == "System/RULES.md" {
+        return "System/rules/owner".into();
+    }
+    let stem = parent.strip_suffix(".md").expect("a rule document");
+    match stem.rsplit_once('/') {
+        Some((dir, name)) => format!("{dir}/{}", name.to_ascii_lowercase()),
+        None => stem.to_ascii_lowercase(),
+    }
+}
+
+pub(super) fn is_part_name(name: &str) -> bool {
+    !name.contains('/') && name.ends_with(".md")
+}
+
 fn owner(parts: &[&str]) -> Option<(String, usize)> {
     match parts[0] {
         "Projects" if parts.len() > 2 => Some((format!("Projects/{}", parts[1]), 2)),
@@ -204,6 +243,19 @@ pub fn place(path: &str) -> Result<Place, PathSyntaxError> {
         });
     }
     let parts: Vec<&str> = path.split('/').collect();
+    if let Some((_, name)) = part_location(path) {
+        let valid = is_part_name(name);
+        return Ok(Place {
+            path: path_owned,
+            kind: if valid {
+                FileKind::Document
+            } else {
+                FileKind::OutsideLayout
+            },
+            role: valid.then_some(Role::Rules),
+            owner_root: owner(&parts).map(|(root, _)| root),
+        });
+    }
     if !path.ends_with(".md") || parts.len() == 1 {
         return Ok(Place {
             path: path_owned,
@@ -271,6 +323,29 @@ mod tests {
             FileKind::OutsideLayout
         );
         assert_eq!(place("README.md").unwrap().kind, FileKind::NotDocument);
+    }
+
+    #[test]
+    fn rule_parts_have_one_parent_and_keep_its_owner() {
+        for (path, parent) in [
+            ("principal/authority.md", PRINCIPAL),
+            (
+                "System/rules/projects/metadata.md",
+                "System/rules/Projects.md",
+            ),
+            ("System/rules/plans/order.md", "System/rules/plans.md"),
+            ("System/rules/owner/work.md", "System/RULES.md"),
+            ("Projects/a/rules/work.md", "Projects/a/RULES.md"),
+        ] {
+            assert_eq!(part_location(path).unwrap().0, parent);
+            assert_eq!(parts_folder(parent), path.rsplit_once('/').unwrap().0);
+            let part = place(path).unwrap();
+            assert_eq!(part.role(), Role::Rules);
+            assert_eq!(part.owner_root, place(parent).unwrap().owner_root);
+        }
+        for path in ["principal/overview.txt", "Projects/a/rules/nested/work.md"] {
+            assert_eq!(place(path).unwrap().kind, FileKind::OutsideLayout);
+        }
     }
 
     #[test]

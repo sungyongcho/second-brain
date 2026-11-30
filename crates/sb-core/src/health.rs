@@ -85,7 +85,7 @@ pub fn next_step(kind: &str) -> &'static str {
              filesystem; Core never follows symlinks."
         }
         "outside_layout" => {
-            "Move the file under one of the seven areas, or out of the Vault, with the principal."
+            "Move the file to an allowed location in the Vault layout, or out of the Vault, with the principal."
         }
         "path_syntax" => {
             "Rename the file to a valid Vault path (NFC, no segment starting with a dot, no \
@@ -466,7 +466,10 @@ fn persisted_errors(
             errors.push(finding(
                 "outside_layout",
                 vec![path.clone()],
-                format!("{path} is a Markdown file outside the Vault layout."),
+                format!(
+                    "{path} falls outside the Vault layout ({}).",
+                    entry["detail"].as_str().unwrap_or("invalid location")
+                ),
             ));
         }
     }

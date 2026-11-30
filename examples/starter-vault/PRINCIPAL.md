@@ -21,5 +21,5 @@ Lead with the outcome, keep numbers, dates, conditions and open questions, and c
 ## Where Things Live
 
 - [[System/System|The System hub]] holds the Vault-wide rules and maintenance work.
-- [[System/rules/shared|Shared rules]] apply to every area.
+- [[System/rules/shared|Shared rules]] apply to every area. A rule file may list its continuation parts in `parts` frontmatter. Read them in the listed order immediately after that file.
 - [[Projects/acme-api/acme-api|Acme API]] is a sample project to copy or delete.

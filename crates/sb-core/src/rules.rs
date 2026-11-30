@@ -4,16 +4,17 @@
 //! `System/rules/plans.md` (for a `todo`, `plan`, `slice` or `log`), `System/rules/<Area>.md`
 //! (for a path under an area) and the owner's `RULES.md` (for an owned path). Every file but
 //! the owner's `RULES.md` that is absent is marked as missing; the owner's is read only where
-//! it exists. No Git call, no index and no lock is involved.
+//! it exists. Each parent is followed by its listed parts. No Git call, index or lock is involved.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use indexmap::IndexMap;
 use serde::Serialize;
 
 use crate::config::Config;
 use crate::documents::card::card_for;
-use crate::documents::{FileKind, PRINCIPAL, Role, place};
+use crate::documents::{FileKind, PRINCIPAL, Role, load_header, place, rule_parts, text};
 use crate::vault::{ReadError, Vault, revision};
 use crate::view::QueryError;
 
@@ -43,7 +44,7 @@ pub struct PathRules {
 #[derive(Debug, Serialize)]
 pub struct RulesAnswer {
     pub paths: Vec<PathRules>,
-    pub files: BTreeMap<String, RuleFile>,
+    pub files: IndexMap<String, RuleFile>,
 }
 
 /// The rule paths a document path's answer reads, and its owner's `RULES.md`, if any.
@@ -91,17 +92,13 @@ pub fn rules(
     )
 }
 
-fn read_rule(vault: &Vault, path: &str, known: &HashSet<&String>) -> RuleFile {
+fn read_rule(vault: &Vault, path: &str) -> RuleFile {
     match vault.read(path) {
         Ok(read) => match String::from_utf8(read.data) {
-            Ok(text) => {
-                let revision = revision(text.as_bytes());
-                if known.contains(&revision) {
-                    RuleFile::Omitted { revision }
-                } else {
-                    RuleFile::Included { revision, text }
-                }
-            }
+            Ok(text) => RuleFile::Included {
+                revision: revision(text.as_bytes()),
+                text,
+            },
             Err(_) => RuleFile::Unreadable {
                 detail: format!("{path} is not UTF-8 text"),
             },
@@ -111,6 +108,34 @@ fn read_rule(vault: &Vault, path: &str, known: &HashSet<&String>) -> RuleFile {
             detail: e.detail(path),
         },
     }
+}
+
+fn omit_known(file: RuleFile, known: &HashSet<&String>) -> RuleFile {
+    match file {
+        RuleFile::Included { revision, .. } if known.contains(&revision) => {
+            RuleFile::Omitted { revision }
+        }
+        other => other,
+    }
+}
+
+fn read_parent(vault: &Vault, path: &str) -> (RuleFile, Vec<String>) {
+    let file = read_rule(vault, path);
+    let RuleFile::Included { text, .. } = &file else {
+        return (file, Vec::new());
+    };
+    let header = match load_header(text, text::split(text)) {
+        Ok(header) => header,
+        Err((detail, _)) => return (RuleFile::Unreadable { detail }, Vec::new()),
+    };
+    let parts = rule_parts::listed(path, &header);
+    let status = match parts.problems.into_iter().next() {
+        Some(problem) => RuleFile::Unreadable {
+            detail: problem.detail,
+        },
+        None => file,
+    };
+    (status, parts.paths.into_iter().map(str::to_owned).collect())
 }
 
 /// Read each candidate once, including absent optional owner rules.
@@ -128,28 +153,27 @@ pub fn rules_with(
     }
     let vault = Vault::open(vault_path)?;
     let known = known.iter().collect();
-    let mut files = BTreeMap::new();
-    let mut absent_owners = HashSet::new();
+    let mut files = IndexMap::new();
+    let mut continuations = HashMap::new();
     let mut targets = Vec::with_capacity(paths.len());
     for path in paths {
-        let (role, mut applicable, owner) = rule_paths(path)?;
-        for rule in &applicable {
-            files
-                .entry(rule.clone())
-                .or_insert_with(|| read_rule(&vault, rule, &known));
-        }
-        if let Some(owner) = owner
-            && !absent_owners.contains(&owner)
-        {
-            match files
-                .entry(owner.clone())
-                .or_insert_with(|| read_rule(&vault, &owner, &known))
-            {
-                RuleFile::Missing => {
-                    files.remove(&owner);
-                    absent_owners.insert(owner);
+        let (role, parents, owner) = rule_paths(path)?;
+        let mut applicable = Vec::new();
+        for parent in parents.into_iter().chain(owner.iter().cloned()) {
+            let parts = continuations.entry(parent.clone()).or_insert_with(|| {
+                let (file, parts) = read_parent(&vault, &parent);
+                if owner.as_ref() == Some(&parent) && file == RuleFile::Missing {
+                    return Vec::new();
                 }
-                _ => applicable.push(owner),
+                files.insert(parent.clone(), omit_known(file, &known));
+                for part in &parts {
+                    files.insert(part.clone(), omit_known(read_rule(&vault, part), &known));
+                }
+                parts
+            });
+            if files.contains_key(&parent) {
+                applicable.push(parent);
+                applicable.extend(parts.iter().cloned());
             }
         }
         targets.push(PathRules {

@@ -363,9 +363,12 @@ fn markdown_links(doc: &Document) -> Vec<Problem> {
         .collect()
 }
 
-/// The problems a document has by itself; a frontmatter key outside the nine is never judged.
+/// The problems a document has by itself.
 pub fn document_problems(doc: &Document, rules: &JudgeRules) -> Vec<Problem> {
     let mut found = fields(doc);
+    if doc.role() == Role::Rules {
+        found.extend(super::rule_parts::listed(doc.path(), &doc.header).problems);
+    }
     found.extend(body_problems(doc));
     found.extend(size_problem(doc.path(), &doc.text, rules.max_doc_chars));
     found.extend(markdown_links(doc));
@@ -430,6 +433,14 @@ pub fn judgement_inputs<'a>(
         })
         .map(|(path, _)| path.clone())
         .collect();
+    if place.role == Some(Role::Rules) {
+        if let Some((parent, _)) = super::path::part_location(&place.path) {
+            found.insert(parent);
+        } else if let Some(doc) = document {
+            let parts = super::rule_parts::listed(doc.path(), &doc.header).paths;
+            found.extend(parts.into_iter().map(str::to_owned));
+        }
+    }
     if let Some(doc) = document {
         found.extend(
             links::targets(&doc.occurrences)
@@ -442,6 +453,10 @@ pub fn judgement_inputs<'a>(
 
 /// Whether an unlistable directory could hold an input of the place's judgement.
 pub fn could_hold_input(directory: &str, place: &Place) -> bool {
+    if place.role == Some(Role::Rules) && super::path::part_location(&place.path).is_none() {
+        let folder = super::path::parts_folder(&place.path);
+        return directory == folder || folder.starts_with(&format!("{directory}/"));
+    }
     reads(place.role).iter().any(|r| could_hold(directory, *r))
 }
 

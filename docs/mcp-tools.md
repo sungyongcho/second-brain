@@ -196,7 +196,7 @@ Input schema:
 
 Profiles: `read-only`, `full`
 
-Role cards and ordered rule paths for one or more documents. Each rule file appears once. Known revisions are marked omitted.
+Role cards and ordered rule paths for one or more documents. Each rule file is followed by its listed parts. The shared files object includes each path once. Known revisions are marked omitted.
 
 Input schema:
 

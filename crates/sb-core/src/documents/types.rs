@@ -58,7 +58,7 @@ pub enum FileKind {
     Document,
     /// Any other file (not Markdown, or Markdown at the root other than `PRINCIPAL.md`).
     NotDocument,
-    /// A Markdown file outside every area.
+    /// A Markdown file outside the layout, or an invalid entry in a rule parts folder.
     OutsideLayout,
 }
 

@@ -1051,7 +1051,7 @@ fn config_shown(cli: &Cli) -> Option<String> {
     Some(path.display().to_string())
 }
 
-/// Adds `clean` to an `index` answer: no document is rejected and no persisted finding blocks.
+/// Adds `clean` to an `index` answer: no path or document is rejected and no persisted finding blocks.
 fn with_clean(printed: Printed, opts: &CoreOptions) -> Printed {
     let Printed::Output(Output::Done(mut value)) = printed else {
         return printed;
@@ -1060,9 +1060,10 @@ fn with_clean(printed: Printed, opts: &CoreOptions) -> Printed {
         sb_core::view::open_index_only(&opts.vault_path, &opts.state_path, opts.proc.clone())
             .ok()
             .and_then(|view| {
-                let rejected = view.survey().ok()?["rejected"]
-                    .as_object()
-                    .map_or(0, |m| m.len());
+                let survey = view.survey().ok()?;
+                let rejected = ["rejected", "outside"]
+                    .iter()
+                    .any(|key| !sb_core::index::survey_keys(&survey[key]).is_empty());
                 let blocking: i64 = view
                     .search()
                     .ok()?
@@ -1072,7 +1073,7 @@ fn with_clean(printed: Printed, opts: &CoreOptions) -> Printed {
                         |r| r.get(0),
                     )
                     .ok()?;
-                Some(rejected == 0 && blocking == 0)
+                Some(!rejected && blocking == 0)
             })
             .unwrap_or(false);
     value["clean"] = json!(clean);

@@ -463,13 +463,13 @@ fn canonical(request: &Value) -> String {
             Value::Object(m)
         })
         .collect();
-    // serde_json's default map is ordered by key: the canonical form sorts its keys.
-    let object = json!({
+    let mut object = json!({
         "reason": request["reason"],
         "sources": request["sources"],
         "observed": request["observed"],
         "changes": changes,
     });
+    object.sort_all_objects();
     serde_json::to_string(&object).unwrap()
 }
 

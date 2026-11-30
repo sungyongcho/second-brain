@@ -1262,3 +1262,78 @@ fn history_runs_one_batched_git_log() {
     assert_eq!(h.commits.len(), 10);
     assert_eq!(h.commits[0].trailers[0].value, "b-9", "newest first");
 }
+
+#[test]
+fn rules_deliver_ordered_parts_even_for_known_parents() {
+    use sb_core::rules::{RuleFile, SHARED};
+
+    let owner = "Projects/acme-api/RULES.md";
+    let format = "System/rules/shared/z.md";
+    let links = "System/rules/shared/a.md";
+    let local = "Projects/acme-api/rules/records.md";
+    let shared_text =
+        format!("---\nparts: [{format}, {links}]\n---\n# Shared\n\nShared obligations.\n");
+    let owner_text = format!("---\nparts: [{local}]\n---\n# Local\n\nLocal obligations.\n");
+    let fx = Fixture::corpus(&[
+        (SHARED, &shared_text),
+        (owner, &owner_text),
+        (format, "# Format\n\nName each record.\n"),
+        (links, "# Links\n\nLink the related records.\n"),
+        (local, "# Records\n\nRecord project decisions.\n"),
+    ]);
+    let known = [fx.rev(SHARED), fx.rev(format)];
+    let paths = ["Projects/acme-api/new.md".into(), "Notes/new.md".into()];
+    let answer = rules_with(&fx.root(), 8000, 16000, &paths, &[]).unwrap();
+    let expected = [
+        "PRINCIPAL.md",
+        SHARED,
+        format,
+        links,
+        "System/rules/Projects.md",
+        owner,
+        local,
+    ];
+    assert_eq!(answer.paths[0].files, expected);
+    assert_eq!(
+        answer.paths[1].files,
+        [
+            "PRINCIPAL.md",
+            SHARED,
+            format,
+            links,
+            "System/rules/Notes.md"
+        ]
+    );
+    let mut keys = expected.to_vec();
+    keys.push("System/rules/Notes.md");
+    let json = serde_json::to_value(&answer).unwrap();
+    assert_eq!(
+        json["files"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        keys
+    );
+    for path in [format, links, local] {
+        assert_eq!(
+            answer.files[path],
+            RuleFile::Included {
+                revision: fx.rev(path),
+                text: fs::read_to_string(fx.path(path)).unwrap(),
+            }
+        );
+    }
+    fs::remove_file(fx.path(links)).unwrap();
+    fs::write(fx.path(local), [0xff]).unwrap();
+    let answer = rules_with(&fx.root(), 8000, 16000, &paths, &known).unwrap();
+    assert_eq!(answer.paths[0].files, expected);
+    assert_eq!(
+        answer.files[format],
+        RuleFile::Omitted {
+            revision: known[1].clone()
+        }
+    );
+    assert_eq!(answer.files[links], RuleFile::Missing);
+    assert!(matches!(answer.files[local], RuleFile::Unreadable { .. }));
+}

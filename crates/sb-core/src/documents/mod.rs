@@ -13,6 +13,7 @@ pub mod markdown;
 pub mod paragraphs;
 pub mod path;
 pub mod roles;
+pub(crate) mod rule_parts;
 pub mod size;
 pub mod text;
 pub mod time;

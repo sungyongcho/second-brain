@@ -269,6 +269,8 @@ enum Command {
     },
     /// Vault, index, governance, usage and health at a glance.
     Status,
+    /// Print the shared memory instructions for coding agents.
+    AgentInstructions,
     /// Write the MCP tool reference generated from the live registry.
     McpDocs {
         /// The file to write (default: print to stdout).
@@ -601,6 +603,7 @@ fn run(cli: &Cli) -> Result<Printed, Failure> {
         }
         Command::Version
         | Command::Mcp { .. }
+        | Command::AgentInstructions
         | Command::McpDocs { .. }
         | Command::InitVault { .. }
         | Command::Hook { .. }
@@ -927,6 +930,7 @@ fn tool_name(command: &Command) -> Option<&'static str> {
     Some(match command {
         Command::Version
         | Command::Mcp { .. }
+        | Command::AgentInstructions
         | Command::McpDocs { .. }
         | Command::InitVault { .. }
         | Command::Hook { .. }
@@ -1310,6 +1314,10 @@ fn main() -> ExitCode {
             action: HookAction::PrePush { .. },
         } => return hook_pre_push(&cli),
         Command::Doctor { t3, t3_root } => return doctor_command(&cli, *t3, t3_root.as_deref()),
+        Command::AgentInstructions => {
+            print!("{}", include_str!("agent-instructions.md"));
+            return ExitCode::SUCCESS;
+        }
         Command::McpDocs { output } => return mcp_docs(output.as_deref()),
         #[cfg(feature = "ui")]
         Command::Ui { port, bind, open } => return ui(&cli, bind.as_deref(), *port, *open),

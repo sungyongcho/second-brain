@@ -1,9 +1,10 @@
 # CLI
 
-Every command prints one JSON document (`--json` for a single line), except `status`,
-`approve --all`, `proposals list`, `proposals show`, `project list` and `doctor`, which print a human summary
-unless `--json` is given. Success exits 0; a structured refusal prints on stdout and exits 1; an
-error prints `{"status": "error", ...}` on stderr and exits 1.
+Most commands print one JSON document (`--json` for a single line). The `status`,
+`approve --all`, `proposals list`, `proposals show`, `project list` and `doctor` commands print
+a human summary unless `--json` is given. `agent-instructions` and `mcp-docs` produce Markdown.
+Success exits 0. A structured refusal prints on stdout and exits 1. An error prints
+`{"status": "error", ...}` on stderr and exits 1.
 
 ## Commands
 
@@ -40,6 +41,7 @@ second-brain --vault ~/vault withdraw <id> "reason"
 second-brain --vault ~/vault ui [--port 0] [--open]       # interactive terminal only
 second-brain --vault ~/vault status
 second-brain --vault ~/vault mcp [--profile full|read-only]
+second-brain agent-instructions
 second-brain mcp-docs [--output docs/mcp-tools.md]
 second-brain --vault ~/vault embed-pending [--batch-size 32] [--max-threads N] [--offline]  # embed builds
 ```
@@ -208,6 +210,9 @@ it.
 `mcp` serves nine tools over stdio (JSON-RPC 2.0, one message per line): the read tools
 `search_vault`, `pull_note`, `context`, `rules`, `history` and `health`, plus `write`, `propose`
 and `withdraw` under the default `full` profile; `--profile read-only` serves the six read tools.
+`agent-instructions` prints the Markdown memory block in the [agent setup guide](setup-agents.md)
+without loading a configuration or opening a Vault.
+
 [mcp-tools.md](mcp-tools.md) is generated from the live registry with `second-brain mcp-docs` and
 pinned by a test. Each call is checked against the schema it publishes before the tool runs, and
 the command line shares its limits: a `put` must name its `revision` (`null` for a new file),

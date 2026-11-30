@@ -32,6 +32,9 @@ The index is as fresh as the last write or `second-brain index`. When `HEAD` has
 indexed commit, or an earlier release projected the index and nothing has rebuilt it yet, the
 context says so.
 
+The hook asks the agent to record once with `write` under the project owner when the task ends
+with something the project must remember. This reminder precedes the lists that may be clipped.
+
 The context carries one sentence of the record check, under the hub line, when no record and
 no reason acknowledges the commit the repository's `HEAD` names, or when nothing acknowledges
 the repository yet. The hook reads `HEAD` from the checkout's ref files and the acknowledgements

@@ -148,17 +148,25 @@ appear as short hashes, and no command line, environment value or token is ever 
 
 ## Agent instructions
 
-Add a short rule to the instructions every agent reads (`AGENTS.md`, `CLAUDE.md`, Cursor
-rules), for example:
+The server and session-start hook tell agents when to record, and this block adds the
+project-start routine, note language and steps for acknowledging code changes.
+
+Append the output of `second-brain agent-instructions` to the instruction file every agent
+reads (`AGENTS.md`, `CLAUDE.md` or Cursor rules) if the block is missing.
 
 ```markdown
 ## Memory
 
-- Use the second-brain MCP tools for durable project memory.
-- At the start of work on a project, call `context` with the project owner
-  (for example `Projects/billing`).
-- Before writing, call `rules` for the target path. Write durable notes in English.
-- Read with `search_vault`, then `pull_note`; never guess a revision.
+- Second Brain (the second-brain MCP tools) is the durable memory of every project. Keep
+  nothing a later session needs in a client's own memory.
+- At the start of work on a project, call `context` with the project owner (for example
+  `Projects/billing`). Before answering from what you remember about a project, read it:
+  `search_vault`, then `pull_note`; never guess a revision.
+- When a task ends, record once what the project must remember: a decision and its reason, a
+  change and where it stands, a fact that will be needed again. Do not record what the
+  repository itself says.
+- Before writing, call `rules` for the target path and follow its answer. Write durable notes
+  in English.
 - When `write` answers `approval_required`, send the same change set with `propose` and ask the
   owner to approve it.
 - After changing code in a project's repository, commit, then record what the project needs

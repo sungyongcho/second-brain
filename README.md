@@ -117,7 +117,11 @@ Set up Second Brain (https://github.com/sungyongcho/second-brain) and connect yo
    second-brain project add <short-name> --repo "$PWD"
 3. Register the MCP server `second-brain mcp --client <your client name>` in your own
    configuration, following docs/setup-agents.md of that repository.
-4. Run `second-brain doctor` and tell me which clients it reports as configured.
+4. Install the session-start and stop hooks your client supports, following docs/setup-agents.md
+   and docs/hooks.md. Run `second-brain hook install` in the registered repository.
+5. Append the output of `second-brain agent-instructions` to the instruction file every agent
+   reads unless the block is already there.
+6. Run `second-brain doctor` and tell me which clients it reports as configured.
 ```
 
 ### Docker (CLI and stdio MCP only)

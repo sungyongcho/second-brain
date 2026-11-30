@@ -152,6 +152,14 @@ pub fn render(ctx: &OwnerContext, record_note: Option<&str>) -> String {
     if let Some(note) = record_note {
         let _ = writeln!(out, "{note}");
     }
+    let _ = writeln!(
+        out,
+        "\nUse the second-brain MCP tools: `context` with owner {} for the full working set, \
+         `search_vault` then `pull_note` to read, `rules` before any `write`. \
+         When this task ends with something the project must remember, record it once with \
+         `write` under this owner.",
+        ctx.owner
+    );
     if !ctx.running_slices.is_empty() {
         let _ = writeln!(out, "\nRunning slices:");
         for s in ctx.running_slices.iter().take(8) {
@@ -198,12 +206,6 @@ pub fn render(ctx: &OwnerContext, record_note: Option<&str>) -> String {
             ctx.open_followups.total
         );
     }
-    let _ = writeln!(
-        out,
-        "\nUse the second-brain MCP tools: `context` with owner {} for the full working set, \
-         `search_vault` then `pull_note` to read, `rules` before any `write`.",
-        ctx.owner
-    );
     out
 }
 
@@ -377,11 +379,9 @@ mod tests {
             let printed = emit(&text, format);
             assert!(printed.chars().count() <= MAX_CHARS, "{format:?}");
             assert!(printed.contains(note), "{format:?}: {printed}");
+            assert!(printed.contains("record it once with `write` under this owner."));
             // The tail did go.
-            assert!(
-                !printed.contains("Use the second-brain MCP tools"),
-                "{format:?}"
-            );
+            assert!(!printed.contains("Health:"), "{format:?}");
         }
     }
 }

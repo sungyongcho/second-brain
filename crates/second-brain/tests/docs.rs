@@ -59,6 +59,21 @@ impl Starter {
 }
 
 #[test]
+fn agent_instructions_match_the_setup_guide() {
+    let guide = read("docs/setup-agents.md");
+    let (_, section) = guide.split_once("## Agent instructions\n").unwrap();
+    let (_, fenced) = section.split_once("```markdown\n").unwrap();
+    let (block, _) = fenced.split_once("```").unwrap();
+    let out = IsolatedEnv::new()
+        .command(BIN)
+        .arg("agent-instructions")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(out.stdout, block.as_bytes());
+}
+
+#[test]
 fn the_mcp_reference_matches_the_live_binary() {
     let pinned = read("docs/mcp-tools.md");
     let rendered = Command::new(BIN).arg("mcp-docs").output().unwrap();

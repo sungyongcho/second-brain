@@ -1,0 +1,18 @@
+## Memory
+
+- Second Brain (the second-brain MCP tools) is the durable memory of every project. Keep
+  nothing a later session needs in a client's own memory.
+- At the start of work on a project, call `context` with the project owner (for example
+  `Projects/billing`). Before answering from what you remember about a project, read it:
+  `search_vault`, then `pull_note`; never guess a revision.
+- When a task ends, record once what the project must remember: a decision and its reason, a
+  change and where it stands, a fact that will be needed again. Do not record what the
+  repository itself says.
+- Before writing, call `rules` for the target path and follow its answer. Write durable notes
+  in English.
+- When `write` answers `approval_required`, send the same change set with `propose` and ask the
+  owner to approve it.
+- After changing code in a project's repository, commit, then record what the project needs
+  to remember with `write` under its owner, from a session that works in that repository.
+  When nothing needs recording, or the record was written from elsewhere, run
+  `second-brain record skip --reason "<one line>"` in the repository.

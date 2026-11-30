@@ -483,9 +483,13 @@ impl Server {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": "second-brain", "version": env!("CARGO_PKG_VERSION_MAJOR")},
-            "instructions": "search_vault returns note previews; call pull_note for full text, \
-                             one section or a line span. Before write or propose, call rules for \
-                             the target path and build every change on the revision you read."
+            "instructions": "Second Brain is the project's durable memory, shared by every agent. Search it before \
+                             relying on what you remember: search_vault returns note previews; call pull_note for full \
+                             text, one section or a line span. When a task ends with something the project must keep (a \
+                             decision and its reason, a change and where it stands, a fact that will be needed again), \
+                             record it once: call rules for the target path, then write, building every change on the \
+                             revision you read; send the same change set with propose when write answers \
+                             approval_required."
         })
     }
 

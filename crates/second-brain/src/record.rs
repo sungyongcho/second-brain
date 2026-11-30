@@ -277,7 +277,7 @@ fn ways_out(owner: &str) -> String {
          works in and nowhere else.\n\
          Or, when nothing needs recording or the record was written from elsewhere, say so in \
          one line, run in this repository:\n\
-         second-brain record skip --reason \"<10 to 200 characters>\"\n\
+         second-brain record skip --reason \"why, in 10 to 200 characters\"\n\
          `second-brain record status` shows this again.\n"
     )
 }
@@ -419,7 +419,9 @@ mod tests {
         assert!(text.contains("- and 1 more"));
         assert!(text.contains("1 tracked file is edited and not acknowledged:\n- src/f0.rs"));
         assert!(text.contains("MCP tool `write`") && text.contains("under Projects/billing"));
-        assert!(text.contains("second-brain record skip --reason \"<10 to 200 characters>\""));
+        assert!(
+            text.contains("second-brain record skip --reason \"why, in 10 to 200 characters\"")
+        );
         assert!(!text.chars().any(|c| c == '\u{1b}'), "controls are escaped");
 
         let never = message(&located(), &stands(None, 1, 0));

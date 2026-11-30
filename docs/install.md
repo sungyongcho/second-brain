@@ -5,8 +5,11 @@ holds what does not fit there.
 
 ## Release binaries
 
-Each release attaches one archive for each platform. An archive holds `second-brain`, `LICENSE`
-and `THIRD_PARTY_NOTICES.md`. The binary needs `git` 2.38 or newer at run time and nothing else.
+Each release attaches one archive for each platform. An archive holds `second-brain`, `second-brain.svg`,
+`LICENSE` and `THIRD_PARTY_NOTICES.md`. The binary needs `git` 2.38 or newer at run time and nothing else.
+
+A launcher can use the bundled SVG directly. For a Linux desktop entry, copy it to
+`~/.local/share/icons/hicolor/scalable/apps/second-brain.svg` and set `Icon=second-brain`.
 
 | Platform | Archive |
 |---|---|

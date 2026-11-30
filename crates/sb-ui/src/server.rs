@@ -35,6 +35,7 @@ pub const CSP: &str = "default-src 'none'; style-src 'self'; script-src 'self'; 
 const EMPTY_GRACE: Duration = Duration::from_secs(5);
 
 const FONT: &[u8] = include_bytes!("../assets/courier-prime-400.woff2");
+const LOGO: &[u8] = include_bytes!("../../../assets/logo.svg");
 const CSS: &[u8] = include_bytes!("../assets/app.css");
 const JS: &[u8] = include_bytes!("../assets/app.js");
 const FONT_LICENSE: &[u8] = include_bytes!("../assets/OFL.txt");
@@ -633,6 +634,12 @@ pub fn router(ui: Arc<Ui>) -> Router {
         .route("/status", get(status_page))
         .route("/proposals/{id}/approve", post(approve))
         .route("/proposals/{id}/reject", post(reject))
+        .route(
+            "/static/logo.svg",
+            // Axum also dispatches HEAD to GET unless the route handles it explicitly.
+            get(|| async { asset("image/svg+xml", LOGO) })
+                .head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
+        )
         .route(
             "/static/app.css",
             get(|| async { asset("text/css; charset=utf-8", CSS) }),

@@ -298,6 +298,40 @@ fn unauthenticated_requests_are_forbidden_and_the_bootstrap_works_once() {
 }
 
 #[test]
+fn the_viewer_links_and_serves_the_readme_mark() {
+    let fx = Fixture::new();
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let path = "/static/logo.svg";
+        let icon = send(&ui, get(path, HOST, None)).await;
+        assert_eq!(icon.status(), StatusCode::OK);
+        assert_eq!(icon.headers()[header::CONTENT_TYPE], "image/svg+xml");
+        assert_hardened(&icon);
+        assert_eq!(text(icon).await, include_str!("../../../assets/logo.svg"));
+
+        for method in ["HEAD", "POST"] {
+            let mut request = get(path, HOST, None);
+            *request.method_mut() = method.parse().unwrap();
+            assert_eq!(
+                send(&ui, request).await.status(),
+                StatusCode::METHOD_NOT_ALLOWED
+            );
+        }
+        let denied = send(&ui, get(path, "example.invalid", None)).await;
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let (cookie, _) = login(&ui, &token).await;
+        let page = send(&ui, get("/status", HOST, Some(&cookie))).await;
+        let csp = page.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(csp.split(';').any(|rule| rule.trim() == "img-src 'self'"));
+        assert!(text(page).await.contains(&format!(
+            "<link rel=\"icon\" type=\"image/svg+xml\" href=\"{path}\">"
+        )));
+    });
+}
+
+#[test]
 fn the_host_is_checked_on_every_route() {
     let fx = Fixture::new();
     let (ui, token) = fx.ui();

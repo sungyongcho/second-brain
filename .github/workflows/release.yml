@@ -79,7 +79,8 @@ jobs:
         run: |
           mkdir -p dist/pkg
           cp "target/${{ matrix.target }}/release/second-brain" LICENSE THIRD_PARTY_NOTICES.md dist/pkg/
-          tar -czf "dist/${{ matrix.asset }}.tar.gz" -C dist/pkg second-brain LICENSE THIRD_PARTY_NOTICES.md
+          cp assets/logo.svg dist/pkg/second-brain.svg
+          tar -czf "dist/${{ matrix.asset }}.tar.gz" -C dist/pkg second-brain second-brain.svg LICENSE THIRD_PARTY_NOTICES.md
           tar -tzf "dist/${{ matrix.asset }}.tar.gz"
       - uses: actions/upload-artifact@v7
         with:

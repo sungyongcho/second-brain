@@ -68,6 +68,9 @@ checks `Host`; every `POST` checks `Origin` and a per-session CSRF token. `/prop
 pending proposal's unified diff with Approve and Reject; `/status` shows recent commits, 7- and
 30-day activity, top-read and never-read notes, graph counts and health findings.
 
+Every page links the README mark as its icon. The viewer serves it without a session at
+`GET /static/logo.svg`, under the same host check and cache policy as its stylesheet.
+
 Long diff lines wrap by default. Select **Scroll long lines** to scroll all diffs horizontally
 or **Wrap long lines** to restore wrapping.
 

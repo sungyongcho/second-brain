@@ -77,6 +77,7 @@ fn page(title: &str, current: &str, body: &str, countdown: Countdown) -> String 
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <meta name=\"referrer\" content=\"same-origin\">\n<title>{title} - Second Brain</title>\n\
+         <link rel=\"icon\" type=\"image/svg+xml\" href=\"/static/logo.svg\">\n\
          <link rel=\"stylesheet\" href=\"/static/app.css\">\n\
          <script src=\"/static/app.js\"></script>\n</head>\n<body>\n\
          <header class=\"bar\"><span class=\"name\">Second Brain</span><nav>{}{}</nav>\

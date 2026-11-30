@@ -27,6 +27,26 @@ terminal and no coding-agent marker (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CO
 `T3_AGENT`, `CURSOR_AGENT`, `DEVIN_SESSION`, `CI`) is set; `approve` also asks for the proposal
 id. See [SECURITY.md](../SECURITY.md) for what this guard does and does not protect against.
 
+## Proposal notifications
+
+Set `[governance] on_proposal` to a program followed by its arguments. A newly stored
+proposal starts it asynchronously with the inherited environment, the request id in
+`SECOND_BRAIN_PROPOSAL_ID`, and all three standard streams disconnected. A replay or
+refusal skips the notification. A launch error leaves the proposal pending.
+
+To open the viewer, hand the launch to the desktop session. The viewer requires a terminal
+and refuses an environment containing an agent marker. For example, use the systemctl
+command in `config.example.toml` with this systemd user unit, `second-brain-approvals.service`,
+in a graphical session with xterm and second-brain on its PATH.
+
+```ini
+[Unit]
+Description=Review pending Second Brain proposals
+
+[Service]
+ExecStart=xterm -e second-brain ui --open
+```
+
 ## Viewer
 
 `second-brain ui` binds a loopback address only (port `0` by default) and prints a one-time link.

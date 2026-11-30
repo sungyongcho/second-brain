@@ -5,6 +5,8 @@ directory that person owns. This file states its trust model, what its approval 
 local viewer protect against and what they do not, when it touches the network, and how to report
 a vulnerability.
 
+The configured proposal notification runs with the rights of the proposing process. Approval still requires the existing human-presence guard.
+
 ## Supported releases
 
 Only the latest release receives security fixes.

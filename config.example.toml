@@ -46,6 +46,8 @@ allow_non_exchange_rename = false
 [governance]
 # Every write needs the owner's approval and flows through propose.
 gate_all_writes = false
+# Optional notification program and arguments. Defaults to an empty list.
+# on_proposal = ["systemctl", "--user", "start", "second-brain-approvals.service"]
 
 # The record check (docs/hooks.md). Each gate acts only where its hook is installed, and then
 # refuses unrecorded work unless it is set to "warn" (say so, and let the turn end or the push

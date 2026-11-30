@@ -11,7 +11,7 @@ use std::path::Path;
 
 use sb_core::context::{self, Context, OwnerSummary};
 use sb_core::documents::FileKind;
-use sb_core::proposals::{self, ProposeOutcome};
+use sb_core::proposals;
 use sb_core::scaffold::OWNER_RULES_TEMPLATE;
 use sb_core::session;
 use sb_core::turn::{Change, Core, TurnContext, WriteRequest};
@@ -754,10 +754,7 @@ pub fn delete(ctx: &Ctx, slug: &str, purge: bool) -> Result<Output, Failure> {
     };
     let who = session::current(ctx.session.as_deref());
     let outcome = proposals::propose_purge(&core, &request, &who, &owner)?;
-    Ok(match outcome {
-        ProposeOutcome::Proposed(_) => Output::Done(outcome.to_json()),
-        ProposeOutcome::Refused(_) => Output::Refused(outcome.to_json()),
-    })
+    Ok(crate::tools::proposal_output(&ctx.config, outcome))
 }
 
 #[cfg(test)]

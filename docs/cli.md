@@ -67,6 +67,9 @@ recovery drops the ledger row, and a resend applies the change set again as a ne
 (writes refuse `busy` until it does); an explicit `recover` also drops ledger rows a deleted
 branch left behind, and a resend of such a request applies again as a new write.
 
+With a configured `[governance] on_proposal` program, a new proposal receipt includes
+`on_proposal` with `started` or `not started: <error>`.
+
 ## Index
 
 `index` reports `clean: true` when no document is rejected and no persisted finding blocks. The

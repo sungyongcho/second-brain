@@ -198,10 +198,44 @@ pub fn write(ctx: &Ctx, request: &WriteRequest) -> Result<Output, Failure> {
 pub fn propose(ctx: &Ctx, request: &WriteRequest) -> Result<Output, Failure> {
     let who = session::current(ctx.session.as_deref());
     let outcome = proposals::propose(&ctx.core()?, request, &who)?;
-    Ok(match outcome {
-        ProposeOutcome::Proposed(_) => Output::Done(outcome.to_json()),
-        ProposeOutcome::Refused(_) => Output::Refused(outcome.to_json()),
-    })
+    Ok(proposal_output(&ctx.config, outcome))
+}
+
+pub fn proposal_output(config: &Config, outcome: ProposeOutcome) -> Output {
+    let mut json = outcome.to_json();
+    let ProposeOutcome::Proposed(receipt) = outcome else {
+        return Output::Refused(json);
+    };
+    if !receipt.replayed
+        && let Some((program, args)) = config.governance.on_proposal.split_first()
+    {
+        let status = match start_notification(program, args, &receipt.request_id) {
+            Ok(()) => "started".to_owned(),
+            Err(error) => format!("not started: {error}"),
+        };
+        json["on_proposal"] = status.into();
+    }
+    Output::Done(json)
+}
+
+fn start_notification(program: &str, args: &[String], id: &str) -> std::io::Result<()> {
+    use std::process::{Child, Command, Stdio};
+    // Reserve the waiter before spawning so thread exhaustion cannot orphan a child.
+    let (sender, receiver) = std::sync::mpsc::channel::<Child>();
+    std::thread::Builder::new().spawn(move || {
+        if let Ok(mut child) = receiver.recv() {
+            let _ = child.wait();
+        }
+    })?;
+    let child = Command::new(program)
+        .args(args)
+        .env("SECOND_BRAIN_PROPOSAL_ID", id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let _ = sender.send(child);
+    Ok(())
 }
 
 pub fn withdraw(ctx: &Ctx, id: &str, reason: &str) -> Result<Output, Failure> {

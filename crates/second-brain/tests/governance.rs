@@ -596,3 +596,58 @@ fn dot_segment_request_ids_are_refused() {
     let proposed = ok(&env.run(&["propose", &deletion(&env, "...").to_string()]));
     assert_eq!(proposed["status"], "proposed");
 }
+
+#[cfg(unix)]
+#[test]
+fn new_proposals_notify_once_and_survive_launch_errors() {
+    use std::time::{Duration, Instant};
+    let env = Env::indexed();
+    let config = env.state.path().join("config.toml");
+    let log = env.state.path().join("notifications");
+    let configure = |args: Value| {
+        fs::write(
+            &config,
+            format!(
+                "vault_path = {:?}\n[governance]\non_proposal = {args}\n",
+                env.root()
+            ),
+        )
+        .unwrap()
+    };
+    configure(json!([
+        "sh",
+        "-c",
+        "echo \"$SECOND_BRAIN_PROPOSAL_ID\" >> \"$1\"",
+        "sh",
+        log
+    ]));
+    let propose = |id| {
+        ok(&env.run(&[
+            "--config",
+            config.to_str().unwrap(),
+            "propose",
+            &deletion(&env, id).to_string(),
+        ]))
+    };
+    assert_eq!(propose("first")["on_proposal"], "started");
+    let end = Instant::now() + Duration::from_secs(5);
+    while fs::read_to_string(&log).unwrap_or_default().is_empty() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let replay = propose("first");
+    assert_eq!(replay["replayed"], true);
+    assert!(replay.get("on_proposal").is_none());
+    assert_eq!(fs::read_to_string(log).unwrap(), "first\n");
+    configure(json!(["/missing/proposal-notifier"]));
+    assert!(
+        propose("second")["on_proposal"]
+            .as_str()
+            .unwrap()
+            .starts_with("not started: ")
+    );
+    assert_eq!(
+        ok(&env.run(&["proposals", "show", "second"]))["state"],
+        "pending"
+    );
+}

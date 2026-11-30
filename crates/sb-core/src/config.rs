@@ -82,6 +82,9 @@ pub struct Governance {
     /// Every write needs approval and flows through `propose`.
     #[serde(default)]
     pub gate_all_writes: bool,
+    /// Program and arguments to run when a proposal starts waiting.
+    #[serde(default)]
+    pub on_proposal: Vec<String>,
 }
 
 /// What a gate of the record check does with unrecorded work.
@@ -469,6 +472,7 @@ mod tests {
         );
         assert_eq!((c.context_max_logs, c.context_max_bytes), (10, 24576));
         assert!(!c.embed && !c.allow_non_exchange_rename && !c.governance.gate_all_writes);
+        assert!(c.governance.on_proposal.is_empty());
         assert!(c.vault.sign_in_providers.is_empty());
         assert_eq!(c.judge_rules().unwrap().providers.len(), 4);
         let xdg = Environment {
@@ -494,8 +498,10 @@ services = ['\bExample\b']
 
 [governance]
 gate_all_writes = true
+on_proposal = ["notify", "waiting"]
 "#;
         let c = Config::parse(text, &Environment::default()).unwrap();
+        assert_eq!(c.governance.on_proposal, ["notify", "waiting"]);
         assert!(c.embed && c.governance.gate_all_writes);
         let rules = c.judge_rules().unwrap();
         assert_eq!((rules.soft_doc_chars, rules.max_doc_chars), (4000, 9000));

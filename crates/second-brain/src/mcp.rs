@@ -118,8 +118,8 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "withdraw",
-        description: "Withdraw a pending proposal you submitted, with a one-line reason; closes \
-                      its followups.",
+        description: "Withdraw your pending proposal or close your open followups for a refused \
+                      write. Give a one-line reason.",
         profiles: FULL,
         schema: withdraw_schema,
         call: call_withdraw,
@@ -266,7 +266,7 @@ fn withdraw_schema() -> Json {
     json!({
         "type": "object",
         "properties": {
-            "request_id": {"type": "string", "description": "The proposal's request id."},
+            "request_id": {"type": "string", "description": "The proposal id or the full request id of the refused write."},
             "reason": {"type": "string", "minLength": 1, "maxLength": 500, "description": "One line: why it is withdrawn."}
         },
         "required": ["request_id", "reason"],

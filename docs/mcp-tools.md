@@ -14,7 +14,7 @@
 | 6 | `health` | read-only, full | Errors and advisories (stale verification, stale slices, oversized notes, broken anchors, orphan notes, open followups), for the Vault or one owner. |
 | 7 | `write` | full | Atomically judge and commit a change set (put, move, delete) built on the revisions you read; updates the index synchronously and returns the receipt with soft-limit advisories. |
 | 8 | `propose` | full | Submit a gated change set for the human owner's review: stores the full diff (explicit changes and computed inbound link rewrites) as a pending proposal. |
-| 9 | `withdraw` | full | Withdraw a pending proposal you submitted, with a one-line reason; closes its followups. |
+| 9 | `withdraw` | full | Withdraw your pending proposal or close your open followups for a refused write. |
 
 ## `search_vault`
 
@@ -513,7 +513,7 @@ Input schema:
 
 Profiles: `full`
 
-Withdraw a pending proposal you submitted, with a one-line reason; closes its followups.
+Withdraw your pending proposal or close your open followups for a refused write. Give a one-line reason.
 
 Input schema:
 
@@ -528,7 +528,7 @@ Input schema:
       "type": "string"
     },
     "request_id": {
-      "description": "The proposal's request id.",
+      "description": "The proposal id or the full request id of the refused write.",
       "type": "string"
     }
   },

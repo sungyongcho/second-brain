@@ -46,6 +46,10 @@ second-brain mcp-docs [--output docs/mcp-tools.md]
 second-brain --vault ~/vault embed-pending [--batch-size 32] [--max-threads N] [--offline]  # embed builds
 ```
 
+Use the full request ID to withdraw a refused write. The command closes this session's open
+followups for that request and stores the one-line reason on each closed row. Pending proposals
+also accept a unique proposal ID prefix.
+
 With `ui --until-empty`, the viewer exits after the approval queue has been empty for five seconds. A new pending proposal cancels the countdown.
 
 `approve --all` lists pending proposals oldest first and asks you to type the count once.

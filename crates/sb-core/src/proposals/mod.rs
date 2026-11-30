@@ -1058,9 +1058,10 @@ pub fn approve_proposal_with(
                     params![id, text, at],
                 )?;
                 tx.execute(
-                    "UPDATE followups SET state = 'closed', reason = 'refused', closed_at = ?3 \
-                     WHERE session = ?1 AND request_id = ?2 AND state = 'open'",
-                    params![ctx.session.session, id, at],
+                    "UPDATE followups SET state = 'closed', reason = 'refused', closed_at = ?2 \
+                     WHERE request_id = ?1 AND state = 'open' AND session = \
+                         (SELECT session FROM proposals WHERE request_id = ?1)",
+                    params![id, at],
                 )?;
                 Ok(())
             })?;
@@ -1213,6 +1214,50 @@ pub fn withdraw_proposal(
     caller: &str,
 ) -> Result<Result<Proposal, Refusal>, CoreError> {
     close(core, id, reason, Closer::Proposer, Some(caller))
+}
+
+/// Withdraws an exact refused-write request or a pending proposal (including by unique prefix).
+pub fn withdraw_request(
+    core: &Core,
+    id: &str,
+    reason: &str,
+    caller: &str,
+) -> Result<Result<Json, Refusal>, CoreError> {
+    check_decision_reason(reason)?;
+    let mut state = match open_state(core)? {
+        Ok(conn) => conn,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let reason = reason.trim();
+    let paths = with_immediate_tx(&mut state, |tx| {
+        let mut stmt = tx.prepare(
+            "UPDATE followups SET state = 'closed', reason = ?3, closed_at = ?4 \
+             WHERE session = ?1 AND request_id = ?2 AND state = 'open' AND NOT EXISTS \
+                 (SELECT 1 FROM proposals WHERE request_id = ?2 AND state = 'pending') \
+             RETURNING path",
+        )?;
+        let rows = stmt.query_map(params![caller, id, reason, session::now()], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+    })?;
+    if !paths.is_empty() {
+        let mut paths = paths;
+        paths.sort();
+        return Ok(Ok(json!({
+            "status": "withdrawn", "request_id": id, "withdrawn_by": "proposer",
+            "reason": reason, "paths": paths,
+        })));
+    }
+    Ok(match withdraw_proposal(core, id, reason, caller)? {
+        Ok(p) => Ok(decision_json(&p)),
+        Err(mut refusal) => {
+            if refusal.code == RefusalCode::SourceNotFound && refusal.candidates.is_empty() {
+                refusal
+                    .detail
+                    .push_str(". No open followups of this session match the request.");
+            }
+            Err(refusal)
+        }
+    })
 }
 
 /// A closed proposal as the CLI and MCP report it.

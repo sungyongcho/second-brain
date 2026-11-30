@@ -158,6 +158,16 @@ fn deletion(env: &Env, id: &str) -> Value {
 }
 
 #[test]
+fn cli_withdraws_a_refused_write_without_a_proposal() {
+    let env = Env::indexed();
+    refused(&env.run(&["write", &deletion(&env, "plain").to_string()]));
+    let result = ok(&env.run(&["withdraw", "plain", "Keep the note"]));
+    assert_eq!(result["status"], "withdrawn");
+    assert_eq!(result["reason"], "Keep the note");
+    assert_eq!(result["paths"], json!([LONE]));
+}
+
+#[test]
 fn propose_list_show_and_withdraw_on_the_command_line() {
     let env = Env::indexed();
     // A gated write is refused; propose stores it.
@@ -487,6 +497,12 @@ fn the_full_profile_serves_nine_tools_and_round_trips_writes() {
                 json!({"request_id": "mcp-del", "reason": "Again"}),
             ),
             call(8, "propose", json!({"request_id": "x"})),
+            call(9, "write", deletion(&env, "plain")),
+            call(
+                10,
+                "withdraw",
+                json!({"request_id":"plain", "reason":"Keep it"}),
+            ),
         ],
     );
     assert!(out.status.success());
@@ -533,6 +549,13 @@ fn the_full_profile_serves_nine_tools_and_round_trips_writes() {
     let (bad, err) = payload(&responses[7]);
     assert!(err);
     assert_eq!(bad["code"], "invalid_request");
+    let (plain, err) = payload(&responses[8]);
+    assert!(err);
+    assert_eq!(plain["code"], "approval_required");
+    let (closed, err) = payload(&responses[9]);
+    assert!(!err, "{closed}");
+    assert_eq!(closed["reason"], "Keep it");
+    assert_eq!(closed["paths"], json!([LONE]));
     assert!(env.root().join("Notes/over-mcp.md").exists());
     // Each call is counted under the client's normalized label.
     let counted: i64 = env
@@ -544,7 +567,7 @@ fn the_full_profile_serves_nine_tools_and_round_trips_writes() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(counted, 6);
+    assert_eq!(counted, 8);
     // The read-only profile lists six tools.
     let (responses, _) = env.mcp(
         &["--profile", "read-only"],

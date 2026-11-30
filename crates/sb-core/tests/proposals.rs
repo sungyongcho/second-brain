@@ -66,6 +66,26 @@ fn open_followups(fx: &Fixture, id: &str) -> i64 {
         .unwrap()
 }
 
+fn seed_followup(fx: &Fixture, session: &str, path: &str, id: &str) {
+    fx.db(Db::State)
+        .execute(
+            "INSERT INTO followups(session, boot_id, path, request_id, code, next_step, state) \
+         VALUES (?1, 'persistent', ?2, ?3, 'stale', '', 'open')",
+            [session, path, id],
+        )
+        .unwrap();
+}
+
+fn followup_reason(fx: &Fixture, session: &str, path: &str) -> Option<String> {
+    fx.db(Db::State)
+        .query_row(
+            "SELECT reason FROM followups WHERE session = ?1 AND path = ?2",
+            [session, path],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
 const LOG: &str = "Projects/acme-api/logs/2026-01-15-tokenizer-outage.md";
 const NEW_LOG: &str = "Projects/acme-api/logs/2026-11-28-cache-warmup.md";
 const LONE: &str = "Notes/foo-bar-identifier.md";
@@ -386,6 +406,7 @@ fn an_inbound_link_added_after_propose_makes_the_approval_stale() {
             "# New Link\n\nThe chart: [[Notes/organization-chart]].\n",
         )],
     )));
+    seed_followup(&fx, "other", gone, "req-drift");
     let head = fx.head();
     let out = approve_proposal(&core, "req-drift", ApprovedVia::Ui).unwrap();
     let r = refusal(&out);
@@ -398,6 +419,11 @@ fn an_inbound_link_added_after_propose_makes_the_approval_stale() {
     assert_eq!(fx.head(), head, "nothing committed");
     assert!(fx.exists(gone));
     assert_eq!(proposal_state(&fx, "req-drift").0, "refused");
+    assert_eq!(
+        followup_reason(&fx, SESSION, gone).as_deref(),
+        Some("refused")
+    );
+    assert_eq!(followup_reason(&fx, "other", gone), None);
 }
 
 #[test]
@@ -543,6 +569,79 @@ fn reject_and_withdraw_need_a_reason_and_close_followups() {
         .unwrap_err();
     assert_eq!(missing.code, RefusalCode::SourceNotFound);
     assert!(fx.exists(LONE) && fx.exists(other));
+}
+
+#[test]
+fn the_next_write_turn_repairs_settled_proposal_followups() {
+    let fx = Fixture::corpus(&[]);
+    let core = fx.core();
+    for state in ["refused", "withdrawn", "committed", "pending"] {
+        let path = format!("Notes/{state}.md");
+        fx.db(Db::State).execute(
+            "INSERT INTO proposals(request_id, session, state, input_digest, diff_manifest,
+                approvals, followers, change_set, decided_at, refusal, commit_sha, withdrawn_by, reason)
+             VALUES (?1, ?2, ?1, ?3, '{}', '{}', '[]',
+                iif(?1='pending', '{}', NULL), iif(?1='pending', NULL, 1),
+                iif(?1='refused', '{}', NULL), iif(?1='committed', 'abc', NULL),
+                iif(?1='withdrawn', 'proposer', NULL), iif(?1='withdrawn', 'Done', NULL))",
+            [state, SESSION, &"0".repeat(64)],
+        ).unwrap();
+        seed_followup(&fx, SESSION, &path, state);
+        seed_followup(&fx, "other", &path, state);
+    }
+    let req = request(
+        "next",
+        vec![put("Notes/next.md", None, &note("Next", "A note."))],
+    );
+    committed(
+        &core
+            .write(
+                &req,
+                &TurnContext::new(SessionIdentity::persistent("third")),
+            )
+            .unwrap(),
+    );
+    for state in ["refused", "withdrawn", "committed", "pending"] {
+        let path = format!("Notes/{state}.md");
+        assert_eq!(
+            followup_reason(&fx, SESSION, &path).as_deref(),
+            (state != "pending").then_some("settled")
+        );
+        assert_eq!(followup_reason(&fx, "other", &path), None);
+    }
+}
+
+#[test]
+fn withdrawing_a_refused_write_closes_only_the_callers_matching_rows() {
+    let fx = Fixture::corpus(&[]);
+    let core = fx.core();
+    let req = request("plain", vec![delete(&fx, LONE, None)]);
+    assert_eq!(refusal(&fx.write(&req)).code, RefusalCode::ApprovalRequired);
+    seed_followup(&fx, SESSION, "Notes/second.md", "plain");
+    seed_followup(&fx, "other", LONE, "plain");
+    seed_followup(&fx, SESSION, "Notes/another.md", "unrelated");
+    let withdraw = |reason| proposals::withdraw_request(&core, "plain", reason, SESSION);
+    assert!(withdraw("two\nlines").is_err());
+    let result = withdraw("Keep the notes").unwrap().unwrap();
+    assert_eq!(
+        result["paths"],
+        serde_json::json!([LONE, "Notes/second.md"])
+    );
+    for path in [LONE, "Notes/second.md"] {
+        assert_eq!(
+            followup_reason(&fx, SESSION, path).as_deref(),
+            Some("Keep the notes")
+        );
+    }
+    assert_eq!(open_followups(&fx, "plain"), 1);
+    assert_eq!(open_followups(&fx, "unrelated"), 1);
+    assert!(
+        withdraw("again")
+            .unwrap()
+            .unwrap_err()
+            .detail
+            .contains("No open followups")
+    );
 }
 
 #[test]

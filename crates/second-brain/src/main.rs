@@ -231,7 +231,7 @@ enum Command {
     Write { request: String },
     /// Submit a gated change set for the owner's review: a JSON request, or `-` for stdin.
     Propose { request: String },
-    /// Withdraw a pending proposal this session submitted.
+    /// Withdraw this session’s pending proposal or open followups for a refused write.
     Withdraw { id: String, reason: String },
     /// List pending proposals or show one proposal's diff.
     Proposals {

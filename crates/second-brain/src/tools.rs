@@ -242,8 +242,8 @@ pub fn withdraw(ctx: &Ctx, id: &str, reason: &str) -> Result<Output, Failure> {
     // The caller's session, resolved exactly as `propose` resolves it.
     let who = session::current(ctx.session.as_deref());
     Ok(
-        match proposals::withdraw_proposal(&ctx.core()?, id, reason, &who.session)? {
-            Ok(p) => Output::Done(proposals::decision_json(&p)),
+        match proposals::withdraw_request(&ctx.core()?, id, reason, &who.session)? {
+            Ok(decision) => Output::Done(decision),
             Err(refusal) => Output::Refused(refusal.to_json()),
         },
     )

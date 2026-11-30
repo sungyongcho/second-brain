@@ -277,8 +277,8 @@ pub fn close(
     Ok(closed)
 }
 
-/// Expires open followups of dead processes, other boots, or past the TTL. Persistent
-/// sessions expire only by the TTL.
+/// Closes followups of settled proposals, then expires rows past the TTL or belonging to
+/// dead processes or earlier boots. Persistent sessions expire only by the TTL.
 pub fn reap(
     tx: &Transaction<'_>,
     proc: &ProcSource,
@@ -287,6 +287,13 @@ pub fn reap(
 ) -> rusqlite::Result<usize> {
     let boot = proc.boot_id().unwrap_or_else(|| UNKNOWN_BOOT.to_owned());
     let cutoff = at - f64::from(ttl_days) * 86_400.0;
+    let settled = tx.execute(
+        "UPDATE followups SET state = 'closed', reason = 'settled', closed_at = ?1 \
+         WHERE state = 'open' AND EXISTS (SELECT 1 FROM proposals p \
+             WHERE p.request_id = followups.request_id AND p.session = followups.session \
+             AND p.state IN ('refused', 'withdrawn', 'committed'))",
+        [at],
+    )?;
     let mut expired = tx.execute(
         "UPDATE followups SET state = 'expired', reason = 'ttl', closed_at = ?2 \
          WHERE state = 'open' AND created_at < ?1",
@@ -319,7 +326,7 @@ pub fn reap(
             )?;
         }
     }
-    Ok(expired)
+    Ok(settled + expired)
 }
 
 /// A `/proc`-shaped tree for tests.

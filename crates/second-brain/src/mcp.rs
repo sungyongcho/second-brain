@@ -96,9 +96,9 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "health",
-        description: "Errors and advisories (stale verification, stale slices, oversized \
-                      notes, broken anchors, orphan notes, open followups), for the Vault or \
-                      one owner.",
+        description: "Errors and advisories (stale verification, stale slices, document size, \
+                      broken anchors, orphan notes, open followups) and informational sizes for \
+                      protected documents, for the Vault or one owner.",
         profiles: BOTH,
         schema: owner_schema,
         call: call_health,
@@ -107,7 +107,7 @@ pub const TOOLS: &[Tool] = &[
         name: "write",
         description: "Atomically judge and commit a change set (put, move, delete) built on the \
                       revisions you read; updates the index synchronously and returns the receipt \
-                      with soft-limit advisories. Refuses approval_required for rule changes, \
+                      with role-specific size advisories and information. Refuses approval_required for rule changes, \
                       written-log changes and deletions: use propose for those.",
         profiles: FULL,
         schema: request_schema,

@@ -12,8 +12,8 @@
 | 4 | `context` | read-only, full | Without owner: the owners, pending proposals and open followups. |
 | 5 | `rules` | read-only, full | Role cards and ordered rule paths for one or more documents. |
 | 6 | `history` | read-only, full | A document's commits, newest first, across moves and retirements. |
-| 7 | `health` | read-only, full | Errors and advisories (stale verification, stale slices, oversized notes, broken anchors, orphan notes, open followups), for the Vault or one owner. |
-| 8 | `write` | full | Atomically judge and commit a change set (put, move, delete) built on the revisions you read; updates the index synchronously and returns the receipt with soft-limit advisories. |
+| 7 | `health` | read-only, full | Errors and advisories (stale verification, stale slices, document size, broken anchors, orphan notes, open followups) and informational sizes for protected documents, for the Vault or one owner. |
+| 8 | `write` | full | Atomically judge and commit a change set (put, move, delete) built on the revisions you read; updates the index synchronously and returns the receipt with role-specific size advisories and information. |
 | 9 | `propose` | full | Submit a gated change set for the human owner's review: stores the full diff (explicit changes and computed inbound link rewrites) as a pending proposal. |
 | 10 | `withdraw` | full | Withdraw your pending proposal or close your open followups for a refused write. |
 
@@ -259,7 +259,7 @@ Input schema:
 
 Profiles: `read-only`, `full`
 
-Errors and advisories (stale verification, stale slices, oversized notes, broken anchors, orphan notes, open followups), for the Vault or one owner.
+Errors and advisories (stale verification, stale slices, document size, broken anchors, orphan notes, open followups) and informational sizes for protected documents, for the Vault or one owner.
 
 Input schema:
 
@@ -279,7 +279,7 @@ Input schema:
 
 Profiles: `full`
 
-Atomically judge and commit a change set (put, move, delete) built on the revisions you read; updates the index synchronously and returns the receipt with soft-limit advisories. Refuses approval_required for rule changes, written-log changes and deletions: use propose for those.
+Atomically judge and commit a change set (put, move, delete) built on the revisions you read; updates the index synchronously and returns the receipt with role-specific size advisories and information. Refuses approval_required for rule changes, written-log changes and deletions: use propose for those.
 
 Input schema:
 

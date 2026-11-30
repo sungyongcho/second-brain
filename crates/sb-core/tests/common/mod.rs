@@ -180,11 +180,11 @@ pub fn compare_verdict(verdict: &Verdict, expected: &Value) -> Vec<String> {
         diffs.push(format!("approvals {approvals:?} != {expected_approvals:?}"));
     }
     if let Some(soft) = expected.get("soft_advisory").and_then(Value::as_bool)
-        && soft == verdict.soft_advisory.is_empty()
+        && soft == verdict.size.advisories.is_empty()
     {
         diffs.push(format!(
             "soft_advisory {:?} != {soft}",
-            verdict.soft_advisory
+            verdict.size.advisories
         ));
     }
     diffs

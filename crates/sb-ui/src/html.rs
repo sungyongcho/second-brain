@@ -342,8 +342,8 @@ pub fn status_page(r: &StatusReport, countdown: Countdown) -> String {
     body.push_str("<h2>Health</h2>");
     if r.health.available {
         body.push_str(&format!(
-            "<p class=\"meta\">{} errors, {} advisories</p>",
-            r.health.errors, r.health.advisories
+            "<p class=\"meta\">{} errors, {} advisories, {} informational</p>",
+            r.health.errors, r.health.advisories, r.health.information
         ));
         for (label, findings) in [
             ("Errors", &r.health.top_errors),

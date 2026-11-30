@@ -12,6 +12,7 @@ pub mod markdown;
 pub mod paragraphs;
 pub mod path;
 pub mod roles;
+pub mod size;
 pub mod text;
 pub mod time;
 pub mod types;

@@ -101,6 +101,20 @@ release that derives other rows from the same documents needs no `--rebuild`: th
 the version of its projection, and the first `index`, write or live read of the new binary
 rebuilds an index that an earlier release projected. Until then `index_stale` is true.
 
+## Document size
+
+Above the soft limit (8,000 characters by default, including frontmatter), `health` and
+write receipts report the measured size. For an editable document, review whether it holds
+multiple responsibilities and move all content when splitting it. Plans and TODOs link to
+detail in its owning document. For rules, propose a revision for the principal to approve
+that preserves the obligations and moves procedure to the responsible topic.
+
+Logs, completed or cancelled slices, Life records and notes with a `kept_whole` reason appear
+in `information`. Each entry gives the path, character count, soft limit and reason. A note
+can record, for example, `kept_whole: Received original`. This optional field takes non-empty
+YAML text. The role card describes the policy, and `status` counts advisories and information
+separately. The hard limit defaults to 16,000 characters.
+
 ## Rules
 
 Pass one or more Vault document paths. Each entry in `paths` gives the requested path,

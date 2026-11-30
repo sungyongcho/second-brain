@@ -136,7 +136,7 @@ fn finding_codes_catalog_is_complete() {
     let roles: Vec<&str> = arr(&v, "roles").iter().map(|r| s(r, "role")).collect();
     assert_eq!(roles, ROLES.to_vec());
     assert_eq!(arr(&v, "slice_states").len(), 8);
-    assert_eq!(arr(&v, "field_names").len(), 9);
+    assert_eq!(arr(&v, "field_names").len(), 10);
     assert_eq!(v["lead_max_chars"], 300);
 }
 

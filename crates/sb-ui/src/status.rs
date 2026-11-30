@@ -98,6 +98,7 @@ pub struct HealthCounts {
     pub available: bool,
     pub errors: usize,
     pub advisories: usize,
+    pub information: usize,
     pub top_errors: Vec<Finding>,
     pub top_advisories: Vec<Finding>,
     pub unavailable_reason: Option<String>,
@@ -304,6 +305,7 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
             available: true,
             errors: report.error_count,
             advisories: report.advisory_count,
+            information: report.information_count,
             top_errors: report.errors.into_iter().take(NOTE_LEN).collect(),
             top_advisories: report.advisories.into_iter().take(NOTE_LEN).collect(),
             unavailable_reason: None,
@@ -417,8 +419,8 @@ pub fn render_text(r: &StatusReport) -> String {
     }
     if r.health.available {
         line(format!(
-            "Health  {} errors, {} advisories",
-            r.health.errors, r.health.advisories
+            "Health  {} errors, {} advisories, {} informational",
+            r.health.errors, r.health.advisories, r.health.information
         ));
     } else {
         line(format!(

@@ -41,7 +41,7 @@ pub const SUMMARY_CHARS: usize = 300;
 /// another version, or another generation than its own, holds rows another build projected,
 /// and is rebuilt instead of synced ([`super::refresh`]). Release 1 stamps nothing and raises
 /// `index_generation` on every write: an index it built, or wrote into since, is rebuilt.
-pub const PROJECTION_VERSION: &str = "2";
+pub const PROJECTION_VERSION: &str = "3";
 
 /// Why the index was not updated.
 #[derive(Debug, thiserror::Error)]

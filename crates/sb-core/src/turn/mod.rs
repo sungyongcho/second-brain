@@ -50,6 +50,7 @@ pub use self::request::{
 use crate::config::{Config, ConfigError};
 use crate::documents::links;
 use crate::documents::lint::PLAN_WORK;
+use crate::documents::size::SizeNotice;
 use crate::documents::text::blank_payload;
 use crate::documents::{
     ApprovalKind, Document, Effect, JudgeRules, Reading, Role, check_candidate, link_occurrences,
@@ -479,6 +480,8 @@ impl Core {
             #[serde(default)]
             advisories: Vec<Advisory>,
             #[serde(default)]
+            information: Vec<SizeNotice>,
+            #[serde(default)]
             held_saves: Vec<HeldSave>,
         }
         let stored: Stored = state
@@ -532,6 +535,7 @@ impl Core {
             commit_sha: commit.to_owned(),
             changed_paths: changes.keys().cloned().collect(),
             advisories: stored.advisories,
+            information: stored.information,
             replayed: true,
             rewritten,
             held_saves: stored.held_saves,
@@ -1450,15 +1454,13 @@ impl Core {
         }
 
         let mut advisories: Vec<Advisory> = verdict
-            .soft_advisory
+            .size
+            .advisories
             .iter()
-            .map(|p| Advisory {
+            .map(|size| Advisory {
                 code: "doc_soft_limit".into(),
-                path: p.clone(),
-                detail: format!(
-                    "{p} is over {} characters; consider splitting it or moving history into logs/",
-                    self.opts.rules.soft_doc_chars
-                ),
+                path: size.path.clone(),
+                detail: format!("{} {}", size.measurement(), size.detail),
             })
             .collect();
         advisories.extend(
@@ -1502,7 +1504,7 @@ impl Core {
                 commit: core_commit,
                 paths: named.clone(),
                 receipt: Some(
-                    serde_json::json!({"advisories": advisories, "held_saves": held}).to_string(),
+                    serde_json::json!({"advisories": advisories, "information": verdict.size.information, "held_saves": held}).to_string(),
                 ),
             }];
             match settle(
@@ -1541,6 +1543,7 @@ impl Core {
             commit_sha: commit,
             changed_paths,
             advisories,
+            information: verdict.size.information,
             replayed: false,
             rewritten: composed.rewritten,
             held_saves: held,

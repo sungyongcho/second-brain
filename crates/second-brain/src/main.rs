@@ -287,7 +287,7 @@ enum Command {
         #[arg(long)]
         index_only: bool,
     },
-    /// Errors and advisories, for the Vault or one owner.
+    /// Errors, advisories and informational document sizes for the Vault or one owner.
     Health { owner: Option<String> },
     /// A document's commits, newest first, across moves and retirements.
     History {

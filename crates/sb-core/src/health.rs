@@ -1,4 +1,4 @@
-//! Actionable `health`: errors and advisories read from the persisted judge projection.
+//! Vault health: errors, advisories and informational document sizes from the index.
 //!
 //! Errors are what the Vault must not keep: the document judge's and the Plan Gate's rejecting
 //! and blocking findings, a verbatim paragraph shared by two non-log documents when at least 40
@@ -10,7 +10,7 @@
 //! Advisories are anti-rot hints: `stale_verified` (`verified` older than `verified_days`),
 //! `stale_running_slice` (a running slice whose last commit, `notes.committed_at` and never the
 //! file's mtime, is older than `stale_slice_days`), `stale_todo_plan` (a `TODO.md` linking a
-//! finished plan), `doc_soft_limit` (more than `soft_doc_chars` characters), `broken_anchor` (a
+//! finished plan), `doc_soft_limit` (a document over the soft size that merits a responsibility review), `broken_anchor` (a
 //! resolved link whose heading anchor is gone), `orphan_note` (no body link to or from another
 //! document; hubs, rules, `Accounts/` and `Life/` excepted), `open_followups`, and the judge's
 //! reporting findings (`document_report`).
@@ -23,7 +23,9 @@ use serde_json::Value as Json;
 
 use crate::config::Config;
 use crate::documents::paragraphs::DUPLICATE_MIN_CHARS;
+use crate::documents::size::{SizeNotice, SizeReport};
 use crate::documents::{Code, FileKind, SliceState, place};
+use crate::documents::{load_header, text};
 use crate::session;
 use crate::turn::{CoreOptions, held_saves};
 use crate::view::{
@@ -50,6 +52,8 @@ pub struct HealthReport {
     pub advisory_count: usize,
     pub errors: Vec<Finding>,
     pub advisories: Vec<Finding>,
+    pub information_count: usize,
+    pub information: Vec<SizeNotice>,
     #[serde(flatten)]
     pub index: IndexStatus,
 }
@@ -96,9 +100,6 @@ pub fn next_step(kind: &str) -> &'static str {
              paragraph, using write."
         }
         "stale_todo_plan" => "Remove the finished plan from the TODO order, using write.",
-        "doc_soft_limit" => {
-            "Split the document by responsibility or move its history into logs/, using write."
-        }
         "broken_anchor" => {
             "Point the anchor at an existing heading of the target, or drop the anchor, using \
              write."
@@ -157,9 +158,19 @@ pub fn report(
     };
     let mut errors = Vec::new();
     let mut advisories = Vec::new();
+    let mut information = Vec::new();
     if let (Some(search), true) = (&view.search, view.index.index_ready) {
         persisted_errors(search, view, &mut errors)?;
         persisted_advisories(search, settings, now, &mut advisories)?;
+        let sizes = document_sizes(search, settings.soft_doc_chars)?;
+        information = sizes.information;
+        advisories.extend(sizes.advisories.into_iter().map(|size| Finding {
+            kind: "doc_soft_limit".to_owned(),
+            detail: size.measurement(),
+            paths: vec![size.path],
+            next_step: size.detail,
+            code: None,
+        }));
     } else {
         errors.push(finding(
             "index_not_ready",
@@ -201,6 +212,7 @@ pub fn report(
         let keep = |f: &Finding| f.paths.iter().any(|p| within(p, owner));
         errors.retain(keep);
         advisories.retain(keep);
+        information.retain(|entry| within(&entry.path, owner));
     }
     errors.sort();
     errors.dedup();
@@ -210,6 +222,8 @@ pub fn report(
         owner,
         error_count: errors.len(),
         advisory_count: advisories.len(),
+        information_count: information.len(),
+        information,
         errors,
         advisories,
         index: view.index.clone(),
@@ -459,6 +473,42 @@ fn persisted_errors(
     Ok(())
 }
 
+fn document_sizes(search: &Connection, soft_limit: usize) -> Result<SizeReport, QueryError> {
+    let mut sizes = SizeReport::default();
+    // The frontmatter chunk preserves YAML types that JSON renders as strings, including dates.
+    let rows = query(
+        search,
+        "SELECT n.path, n.char_count, c.text FROM notes n \
+         LEFT JOIN chunks c ON c.note_id = n.id AND c.ord = 0 \
+         WHERE n.char_count > ?1 ORDER BY n.path",
+        [soft_limit as i64],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? as usize,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        },
+    )?;
+    for (path, chars, yaml) in rows {
+        let placed = place(&path).map_err(|e| QueryError::InvalidPath(e.to_string()))?;
+        let header = yaml
+            .as_deref()
+            .map(|raw| {
+                load_header(raw, text::split(raw)).map_err(|(why, _)| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        2,
+                        rusqlite::types::Type::Text,
+                        why.into(),
+                    )
+                })
+            })
+            .transpose()?;
+        sizes.check(placed.role(), &path, header.as_ref(), chars, soft_limit);
+    }
+    Ok(sizes)
+}
+
 fn persisted_advisories(
     search: &Connection,
     settings: &Settings,
@@ -559,22 +609,6 @@ fn persisted_advisories(
             "stale_todo_plan",
             vec![todo.clone(), plan.clone()],
             format!("{todo} still lists {plan}, whose every slice is finished."),
-        ));
-    }
-
-    for (path, chars) in query(
-        search,
-        "SELECT path, char_count FROM notes WHERE char_count > ?1 ORDER BY path",
-        [settings.soft_doc_chars as i64],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-    )? {
-        advisories.push(finding(
-            "doc_soft_limit",
-            vec![path],
-            format!(
-                "The document has {chars} characters, over the soft limit of {}.",
-                settings.soft_doc_chars
-            ),
         ));
     }
 

@@ -8,7 +8,7 @@ Write durable notes in English so search, links and agents work the same in ever
 
 ## Size
 
-The soft limit is 8,000 characters per note and the hard limit is 16,000. Split a growing note by responsibility well before the hard limit, and move dated history into logs.
+The soft limit is 8,000 characters per note and the hard limit is 16,000. Review a growing note for distinct responsibilities. Move detail to the document that owns it and preserve the original material of protected records.
 
 ## Links
 

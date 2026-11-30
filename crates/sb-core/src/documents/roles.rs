@@ -16,6 +16,7 @@ pub enum Shape {
     Links,
     LinkOrLinks,
     State,
+    Text,
     TextOrTexts,
     Observed,
 }
@@ -37,6 +38,7 @@ impl Shape {
                 "one of `planned`, `in_progress`, `implemented`, `deployed`, `observing`, `held`, \
                  `completed`, `cancelled`"
             }
+            Shape::Text => "a non-empty text",
             Shape::TextOrTexts => "a text or a list of texts, or null",
             Shape::Observed => {
                 "a date `YYYY-MM-DD` or an ISO 8601 timestamp with an offset, or null"
@@ -79,8 +81,8 @@ const fn link_field(name: &'static str, shape: Shape, target: Role, same_owner: 
 
 const VERIFIED: Field = field("verified", Shape::Observed);
 
-/// The nine frontmatter keys Core judges; every other key is the person's.
-pub const FIELD_NAMES: [&str; 9] = [
+/// The ten frontmatter keys Core judges; every other key is the person's.
+pub const FIELD_NAMES: [&str; 10] = [
     "status",
     "repositories",
     "order",
@@ -90,6 +92,7 @@ pub const FIELD_NAMES: [&str; 9] = [
     "auth_account",
     "distinct_from",
     "verified",
+    "kept_whole",
 ];
 
 /// The roles on which `status` is the person's key.
@@ -130,7 +133,7 @@ const ACCOUNT_FIELDS: &[Field] = &[
     link_field("distinct_from", Shape::Links, Role::Account, false),
     VERIFIED,
 ];
-const NOTE_FIELDS: &[Field] = &[VERIFIED];
+const NOTE_FIELDS: &[Field] = &[VERIFIED, field("kept_whole", Shape::Text)];
 
 /// The model of a role.
 pub fn model(role: Role) -> RoleModel {

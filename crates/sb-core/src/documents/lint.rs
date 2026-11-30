@@ -69,6 +69,13 @@ pub fn shaped(field: &Field, value: &Value) -> Option<String> {
                 not()
             }
         }
+        Shape::Text => {
+            if super::size::nonempty_text(value).is_some() {
+                None
+            } else {
+                not()
+            }
+        }
         Shape::TextOrTexts => {
             if matches!(value, Value::Null)
                 || (texts(value) && !matches!(value, Value::Seq(v) if v.is_empty()))

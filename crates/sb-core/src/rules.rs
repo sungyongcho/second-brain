@@ -12,7 +12,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::config::Config;
-use crate::documents::card::card;
+use crate::documents::card::card_for;
 use crate::documents::{FileKind, PRINCIPAL, Role, place};
 use crate::vault::{ReadError, Vault, revision};
 use crate::view::QueryError;
@@ -156,7 +156,7 @@ pub fn rules_with(
             path: path.clone(),
             role: role.as_str().into(),
             files: applicable,
-            card: card(role, soft_doc_chars, max_doc_chars),
+            card: card_for(role, path, soft_doc_chars, max_doc_chars),
         });
     }
     Ok(RulesAnswer {

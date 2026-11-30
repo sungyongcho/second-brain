@@ -284,7 +284,8 @@
     "login_method",
     "auth_account",
     "distinct_from",
-    "verified"
+    "verified",
+    "kept_whole"
   ],
   "slice_states": [
     "planned",
@@ -468,6 +469,12 @@
       "fields": [
         {
           "name": "verified",
+          "required": false,
+          "target": null,
+          "same_owner": false
+        },
+        {
+          "name": "kept_whole",
           "required": false,
           "target": null,
           "same_owner": false

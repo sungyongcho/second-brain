@@ -260,6 +260,196 @@ fn health_reports_a_copied_paragraph_but_not_a_repeated_line_of_links() {
     );
 }
 
+fn large_text(path: &str, field: &str) -> String {
+    let header = if field.is_empty() {
+        String::new()
+    } else {
+        format!("---\n{field}\n---\n")
+    };
+    format!(
+        "{header}# Record\n\nSource for {path}.\n\n{}\n",
+        path.repeat(8_001 / path.len() + 1)
+    )
+}
+
+#[test]
+fn size_findings_follow_the_role_state_and_typed_reason() {
+    let env = Env::corpus();
+    let cases = [
+        ("Notes/topic.md", "", "split it by responsibility", false),
+        (
+            "Projects/acme-api/acme-api.md",
+            "",
+            "split it by responsibility",
+            false,
+        ),
+        (
+            "Projects/acme-api/plans/search-index/search-index.md",
+            "",
+            "link it here",
+            false,
+        ),
+        ("Projects/acme-api/TODO.md", "", "link it here", false),
+        (
+            "Projects/acme-api/RULES.md",
+            "",
+            "principal's approval",
+            false,
+        ),
+        (
+            "Projects/acme-api/logs/2026-01-20-move.md",
+            "",
+            "one event",
+            true,
+        ),
+        (
+            "Projects/acme-api/plans/search-index/slices/a.md",
+            "state: completed",
+            "keep their state",
+            true,
+        ),
+        (
+            "Projects/acme-api/plans/search-index/slices/b.md",
+            "state: cancelled",
+            "keep their state",
+            true,
+        ),
+        (
+            "Projects/acme-api/plans/search-index/slices/c.md",
+            "state: planned",
+            "split it by responsibility",
+            false,
+        ),
+        ("Life/record.md", "", "original material", true),
+        (
+            "Notes/source.md",
+            "kept_whole: Received original",
+            "Received original",
+            true,
+        ),
+        (
+            "Notes/empty.md",
+            "kept_whole: '  '",
+            "split it by responsibility",
+            false,
+        ),
+        (
+            "Notes/boolean.md",
+            "kept_whole: true",
+            "split it by responsibility",
+            false,
+        ),
+        (
+            "Notes/date.md",
+            "kept_whole: 2026-01-01",
+            "split it by responsibility",
+            false,
+        ),
+    ];
+    for (path, field, _, _) in cases {
+        let file = env.root().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, large_text(path, field)).unwrap();
+    }
+    env.vault.git(&["add", "."]);
+    env.vault.git(&["commit", "-qm", "Record large documents"]);
+    ok(&env.run(&["index"]));
+    let health = ok(&env.run(&["health"]));
+    let advisories: Vec<_> = health["advisories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["kind"] == "doc_soft_limit")
+        .collect();
+    let information = health["information"].as_array().unwrap();
+    assert_eq!(advisories.len(), 9);
+    assert_eq!(health["information_count"], 5);
+    assert_eq!(information.len(), 5);
+    for (path, field, meaning, protected) in cases {
+        if protected {
+            let item = information.iter().find(|i| i["path"] == path).unwrap();
+            assert!(item["detail"].as_str().unwrap().contains(meaning), "{item}");
+            assert_eq!(item["chars"], large_text(path, field).chars().count());
+            assert_eq!(item["soft_limit"], 8000);
+        } else {
+            let item = advisories.iter().find(|a| a["paths"][0] == path).unwrap();
+            let step = item["next_step"].as_str().unwrap();
+            assert!(step.contains(meaning), "{step}");
+            let rules = ok(&env.run(&["rules", path]));
+            assert!(rules["paths"][0]["card"].as_str().unwrap().contains(step));
+        }
+    }
+    for path in ["Notes/empty.md", "Notes/boolean.md", "Notes/date.md"] {
+        assert!(
+            health["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["code"] == "field_invalid" && e["paths"][0] == path)
+        );
+    }
+    let scoped = ok(&env.run(&["health", "acme-api"]));
+    assert_eq!(scoped["information_count"], 3);
+    let status = ok(&env.run(&["status"]));
+    assert_eq!(status["health"]["advisories"], health["advisory_count"]);
+    assert_eq!(status["health"]["information"], health["information_count"]);
+}
+
+#[test]
+fn a_write_and_its_replay_agree_with_health_and_the_cards_on_size() {
+    let env = Env::corpus();
+    let topic = "Notes/topic.md";
+    let source = "Notes/source.md";
+    let request = json!({
+        "request_id": "cli-large-write", "reason": "Record a topic and its original source",
+        "changes": [
+            {"kind": "put", "path": topic, "revision": null, "text": large_text(topic, "")},
+            {"kind": "put", "path": source, "revision": null, "text": large_text(source, "kept_whole: Received original")}
+        ]
+    });
+    let args = request.to_string();
+    let receipt = ok(&env.run(&["write", &args]));
+    let replay = ok(&env.run(&["write", &args]));
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(receipt["advisories"], replay["advisories"]);
+    assert_eq!(receipt["information"], replay["information"]);
+    let health = ok(&env.run(&["health"]));
+    assert_eq!(health["information"], receipt["information"]);
+    assert_eq!(receipt["information"][0]["detail"], "Received original");
+    let step = health["advisories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["kind"] == "doc_soft_limit")
+        .unwrap();
+    let notes: Vec<_> = receipt["advisories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["code"] == "doc_soft_limit")
+        .collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["path"], topic);
+    assert_eq!(
+        notes[0]["detail"],
+        format!(
+            "{} {}",
+            step["detail"].as_str().unwrap(),
+            step["next_step"].as_str().unwrap()
+        )
+    );
+    let rules = ok(&env.run(&["rules", topic, "Life/record.md"]));
+    let note = rules["paths"][0]["card"].as_str().unwrap();
+    assert!(note.contains(step["next_step"].as_str().unwrap()));
+    assert!(note.contains("`kept_whole`: a non-empty text"));
+    assert!(
+        rules["paths"][1]["card"]
+            .as_str()
+            .unwrap()
+            .contains("reports the size as information")
+    );
+}
+
 #[test]
 fn a_config_file_and_the_default_location_work() {
     let env = Env::corpus();

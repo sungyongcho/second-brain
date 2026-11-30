@@ -482,8 +482,8 @@ pub struct Verdict {
     pub unjudged: BTreeMap<String, Vec<String>>,
     /// Every kind of change of each path the role cards name.
     pub kinds: BTreeMap<String, BTreeSet<ApprovalKind>>,
-    /// The written documents longer than the soft size.
-    pub soft_advisory: Vec<String>,
+    /// Soft-size advisories and information for the written documents.
+    pub size: super::size::SizeReport,
     /// The paths each written document is deleted at.
     pub deleted: Vec<String>,
 }
@@ -722,11 +722,16 @@ pub fn check_candidate(
         }
     }
     let kinds = approvals(corpus, &after, &changed, &rewritten);
-    let soft_advisory = documents
-        .iter()
-        .filter(|(_, d)| d.chars() > corpus.rules.soft_doc_chars)
-        .map(|(p, _)| p.clone())
-        .collect();
+    let mut size = super::size::SizeReport::default();
+    for doc in documents.values() {
+        size.check(
+            doc.role(),
+            doc.path(),
+            Some(&doc.header),
+            doc.chars(),
+            corpus.rules.soft_doc_chars,
+        );
+    }
     let deleted = written
         .iter()
         .filter(|(_, r)| r.is_none())
@@ -739,7 +744,7 @@ pub fn check_candidate(
         existing: dedup(existing_found),
         unjudged,
         kinds,
-        soft_advisory,
+        size,
         deleted,
     }
 }

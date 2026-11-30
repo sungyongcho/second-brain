@@ -31,6 +31,9 @@ fn meaning(role: Role, field: &Field) -> &'static str {
         ("login_method", _) => "how the account signs in",
         ("auth_account", _) => "the account this one signs in through",
         ("distinct_from", _) => "the accounts this one must not be confused with",
+        ("kept_whole", _) => {
+            "why the note is kept whole. With a reason, health reports its size as information"
+        }
         ("verified", _) => "when the content was last checked against its sources",
         _ => "a machine-read field",
     }
@@ -64,6 +67,15 @@ fn article(word: &str) -> String {
 
 /// The card of a role, with the soft and hard document size bounds.
 pub fn card(role: Role, soft_doc_chars: usize, max_doc_chars: usize) -> String {
+    card_for(role, "", soft_doc_chars, max_doc_chars)
+}
+
+pub(crate) fn card_for(
+    role: Role,
+    path: &str,
+    soft_doc_chars: usize,
+    max_doc_chars: usize,
+) -> String {
     let m = model(role);
     let mut lines = vec![
         format!("# Role: {}", role.as_str()),
@@ -132,10 +144,10 @@ pub fn card(role: Role, soft_doc_chars: usize, max_doc_chars: usize) -> String {
         lines.push(format!("- `## {s}`, optional."));
     }
     lines.push(format!(
-        "- At most {} characters, frontmatter included; past {} characters `health` advises \
-         splitting by responsibility.",
+        "- At most {} characters, frontmatter included. The soft limit is {} characters. {}",
         thousands(max_doc_chars),
-        thousands(soft_doc_chars)
+        thousands(soft_doc_chars),
+        super::size::card_text(role, path)
     ));
     lines.push(String::new());
     lines.push("## Needs approval".to_owned());
@@ -170,7 +182,7 @@ mod tests {
             assert!(a.starts_with(&format!("# Role: {}\n", role.as_str())));
             assert!(a.contains("- deletion: deleting or retiring the document."));
             assert!(a.contains("At most 16,000 characters"));
-            assert!(a.contains("past 8,000 characters"));
+            assert!(a.contains("The soft limit is 8,000 characters"));
         }
         let slice = card(Role::Slice, 8000, 16000);
         assert!(slice.contains("- `state`: one of `planned`"));

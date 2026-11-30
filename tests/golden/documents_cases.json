@@ -626,7 +626,7 @@
     },
     {
       "name": "valid_frontmatter_user_keys",
-      "purpose": "user keys outside the nine machine-read fields are never judged",
+      "purpose": "user keys outside the ten machine-read fields are never judged",
       "path": "Notes/yaml-case.md",
       "input": {
         "text": "---\nverified: 2026-01-01\nmy_own_key: [a, b]\n---\n# YAML Case\n\nA synthetic document for conformance tests.\n"
@@ -2023,7 +2023,7 @@
             "field": "state",
             "constraint": null,
             "quantity": null,
-            "detail": "state is no field of a note; a note holds verified"
+            "detail": "state is no field of a note; a note holds verified, kept_whole"
           }
         ],
         "revision": "6bf6e0911d851757596877e927e13af316f00010b9a613dbb7840d836192e3dd"

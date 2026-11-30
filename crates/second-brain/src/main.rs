@@ -266,6 +266,9 @@ enum Command {
         /// Open the one-time link in the browser.
         #[arg(long)]
         open: bool,
+        /// Stop after the approval queue has been empty for five seconds.
+        #[arg(long)]
+        until_empty: bool,
     },
     /// Vault, index, governance, usage and health at a glance.
     Status,
@@ -988,7 +991,7 @@ fn mcp_docs(output: Option<&Path>) -> ExitCode {
 }
 
 #[cfg(feature = "ui")]
-fn ui(cli: &Cli, bind: Option<&str>, port: u16, open: bool) -> ExitCode {
+fn ui(cli: &Cli, bind: Option<&str>, port: u16, open: bool, until_empty: bool) -> ExitCode {
     if let Err(refusal) = presence() {
         print(&refusal.to_json(), cli.json, false);
         return ExitCode::FAILURE;
@@ -1000,7 +1003,14 @@ fn ui(cli: &Cli, bind: Option<&str>, port: u16, open: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match sb_ui::run(config, bind, port, open, &mut std::io::stdout()) {
+    match sb_ui::run(
+        config,
+        bind,
+        port,
+        open,
+        until_empty,
+        &mut std::io::stdout(),
+    ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             print(&Failure::new("ui", e).to_json(), cli.json, true);
@@ -1320,7 +1330,12 @@ fn main() -> ExitCode {
         }
         Command::McpDocs { output } => return mcp_docs(output.as_deref()),
         #[cfg(feature = "ui")]
-        Command::Ui { port, bind, open } => return ui(&cli, bind.as_deref(), *port, *open),
+        Command::Ui {
+            port,
+            bind,
+            open,
+            until_empty,
+        } => return ui(&cli, bind.as_deref(), *port, *open, *until_empty),
         Command::Mcp { profile } => {
             return match load_config(&cli) {
                 Ok(config) => {

@@ -32,6 +32,8 @@ pub const SESSION_COOKIE: &str = "sb-ui-session";
 pub const CSP: &str = "default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; \
     img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
+const EMPTY_GRACE: Duration = Duration::from_secs(5);
+
 const FONT: &[u8] = include_bytes!("../assets/courier-prime-400.woff2");
 const CSS: &[u8] = include_bytes!("../assets/app.css");
 const JS: &[u8] = include_bytes!("../assets/app.js");
@@ -101,6 +103,9 @@ pub struct Ui {
     git_env: Vec<(OsString, OsString)>,
     host: String,
     port: u16,
+    empty_grace: Option<Duration>,
+    deadline: Mutex<Option<Instant>>,
+    queue_check: tokio::sync::Mutex<()>,
     bootstrap: Mutex<Option<String>>,
     /// Session token to CSRF token.
     sessions: Mutex<HashMap<String, String>>,
@@ -121,6 +126,9 @@ impl Ui {
                 git_env: Vec::new(),
                 host: host.to_owned(),
                 port,
+                empty_grace: None,
+                deadline: Mutex::new(None),
+                queue_check: tokio::sync::Mutex::new(()),
                 bootstrap: Mutex::new(Some(token.clone())),
                 sessions: Mutex::new(HashMap::new()),
             }),
@@ -138,6 +146,63 @@ impl Ui {
         let mut ui = Arc::try_unwrap(ui).unwrap_or_else(|_| unreachable!("fresh Arc"));
         ui.git_env = git_env;
         Ok((Arc::new(ui), token))
+    }
+
+    /// Enable automatic shutdown after this grace period with an empty approval queue.
+    pub fn until_empty(&mut self, grace: Duration) {
+        self.empty_grace = Some(grace);
+    }
+
+    fn countdown(&self) -> html::Countdown {
+        if self.empty_grace.is_none() {
+            return html::Countdown::Disabled;
+        }
+        match *self.deadline.lock().unwrap() {
+            None => html::Countdown::Waiting,
+            Some(end) => html::Countdown::Closing(
+                end.saturating_duration_since(Instant::now()).as_millis() as u64,
+            ),
+        }
+    }
+
+    async fn refresh_deadline(self: &Arc<Self>) -> Option<Instant> {
+        let grace = self.empty_grace?;
+        let ui = self.clone();
+        // Serialize checks without holding the rendering lock during disk access.
+        let _check = self.queue_check.lock().await;
+        blocking(move || {
+            let pending = ui.options().and_then(|opts| {
+                let core = Core::open(opts).map_err(|e| e.to_string())?;
+                proposals::list_proposals(&core, true).map_err(|e| e.to_string())
+            });
+            let mut deadline = ui.deadline.lock().unwrap();
+            if pending.is_ok_and(|queue| queue.is_empty()) {
+                deadline.get_or_insert_with(|| Instant::now() + grace);
+            } else {
+                *deadline = None;
+            }
+            *deadline
+        })
+        .await
+        .flatten()
+    }
+
+    async fn wait_until_empty(self: Arc<Self>, mut deadline: Option<Instant>) {
+        loop {
+            let poll = Duration::from_secs(1);
+            let delay = match deadline {
+                Some(end) => {
+                    let left = end.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return;
+                    }
+                    left.min(poll)
+                }
+                None => poll,
+            };
+            tokio::time::sleep(delay).await;
+            deadline = self.refresh_deadline().await;
+        }
     }
 
     pub fn port(&self) -> u16 {
@@ -326,18 +391,26 @@ async fn proposals_page(State(ui): State<Arc<Ui>>, headers: HeaderMap) -> Respon
     match listed {
         Some(Ok(list)) => {
             ui.record("proposals", true, began);
-            html(StatusCode::OK, html::proposals_page(&list, &csrf, now))
+            html(
+                StatusCode::OK,
+                html::proposals_page(&list, &csrf, now, ui.countdown()),
+            )
         }
         Some(Err(e)) => {
             ui.record("proposals", false, began);
             html(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                html::result_page("Proposals unavailable", false, &e),
+                html::result_page("Proposals unavailable", false, &e, ui.countdown()),
             )
         }
         None => html(
             StatusCode::INTERNAL_SERVER_ERROR,
-            html::result_page("Proposals unavailable", false, "the worker failed"),
+            html::result_page(
+                "Proposals unavailable",
+                false,
+                "the worker failed",
+                ui.countdown(),
+            ),
         ),
     }
 }
@@ -356,18 +429,23 @@ async fn status_page(State(ui): State<Arc<Ui>>, headers: HeaderMap) -> Response 
     match report {
         Some(Ok(report)) => {
             ui.record("status", true, began);
-            html(StatusCode::OK, html::status_page(&report))
+            html(StatusCode::OK, html::status_page(&report, ui.countdown()))
         }
         Some(Err(e)) => {
             ui.record("status", false, began);
             html(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                html::result_page("Status unavailable", false, &e),
+                html::result_page("Status unavailable", false, &e, ui.countdown()),
             )
         }
         None => html(
             StatusCode::INTERNAL_SERVER_ERROR,
-            html::result_page("Status unavailable", false, "the worker failed"),
+            html::result_page(
+                "Status unavailable",
+                false,
+                "the worker failed",
+                ui.countdown(),
+            ),
         ),
     }
 }
@@ -414,6 +492,7 @@ async fn approve(
         proposals::approve_proposal(&core, &id, ApprovedVia::Ui).map_err(|e| e.to_string())
     })
     .await;
+    ui.refresh_deadline().await;
     match done {
         Some(Ok(Outcome::Committed(r))) => {
             ui.record("approve", true, began);
@@ -428,6 +507,7 @@ async fn approve(
                         r.commit_sha,
                         html::count(r.changed_paths.len(), "path", "paths")
                     ),
+                    ui.countdown(),
                 ),
             )
         }
@@ -439,6 +519,7 @@ async fn approve(
                     "Not approved",
                     false,
                     &format!("{}: {} {}", r.code.as_str(), r.detail, r.next_step),
+                    ui.countdown(),
                 ),
             )
         }
@@ -446,12 +527,12 @@ async fn approve(
             ui.record("approve", false, began);
             html(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                html::result_page("Not approved", false, &e),
+                html::result_page("Not approved", false, &e, ui.countdown()),
             )
         }
         None => html(
             StatusCode::INTERNAL_SERVER_ERROR,
-            html::result_page("Not approved", false, "the worker failed"),
+            html::result_page("Not approved", false, "the worker failed", ui.countdown()),
         ),
     }
 }
@@ -479,6 +560,7 @@ async fn reject(
         },
     )
     .await;
+    ui.refresh_deadline().await;
     match done {
         Some(Ok(Ok(p))) => {
             ui.record("reject", true, began);
@@ -488,6 +570,7 @@ async fn reject(
                     "Rejected",
                     true,
                     &format!("Proposal {} was rejected.", p.request_id),
+                    ui.countdown(),
                 ),
             )
         }
@@ -495,12 +578,12 @@ async fn reject(
             ui.record("reject", false, began);
             html(
                 StatusCode::CONFLICT,
-                html::result_page("Not rejected", false, &detail),
+                html::result_page("Not rejected", false, &detail, ui.countdown()),
             )
         }
         None => html(
             StatusCode::INTERNAL_SERVER_ERROR,
-            html::result_page("Not rejected", false, "the worker failed"),
+            html::result_page("Not rejected", false, "the worker failed", ui.countdown()),
         ),
     }
 }
@@ -517,9 +600,33 @@ async fn fallback(method: Method) -> Response {
     }
 }
 
+// An authenticated, same-origin script can update open pages under the viewer's CSP.
+async fn countdown_script(State(ui): State<Arc<Ui>>, headers: HeaderMap) -> Response {
+    if ui.session(&headers).is_none()
+        || headers
+            .get("sec-fetch-site")
+            .is_none_or(|site| site != "same-origin")
+    {
+        return forbidden();
+    }
+    let millis = match ui.countdown() {
+        html::Countdown::Closing(ms) => ms.to_string(),
+        _ => "null".to_owned(),
+    };
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        format!("window.updateViewerCountdown({millis});"),
+    )
+        .into_response()
+}
+
 /// The viewer's routes.
 pub fn router(ui: Arc<Ui>) -> Router {
-    Router::new()
+    let mut routes = Router::new();
+    if ui.empty_grace.is_some() {
+        routes = routes.route("/countdown.js", get(countdown_script));
+    }
+    routes
         .route("/", get(index))
         .route("/auth", get(auth))
         .route("/proposals", get(proposals_page))
@@ -554,6 +661,15 @@ pub async fn serve(
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::from_std(listener)?;
+    let monitor = ui.clone();
+    if monitor.empty_grace.is_some() {
+        let deadline = monitor.refresh_deadline().await;
+        return axum::serve(listener, router(ui))
+            .with_graceful_shutdown(async move {
+                tokio::select! { _ = shutdown => (), _ = monitor.wait_until_empty(deadline) => () }
+            })
+            .await;
+    }
     axum::serve(listener, router(ui))
         .with_graceful_shutdown(shutdown)
         .await
@@ -567,6 +683,7 @@ pub fn run(
     bind_host: Option<&str>,
     port: u16,
     open: bool,
+    until_empty: bool,
     out: &mut dyn std::io::Write,
 ) -> Result<(), UiError> {
     let (host, listener) = match bind_host {
@@ -583,7 +700,12 @@ pub fn run(
         }
     };
     let port = listener.local_addr()?.port();
-    let (ui, token) = Ui::on_host(config, &host, port)?;
+    let (mut ui, token) = Ui::on_host(config, &host, port)?;
+    if until_empty {
+        Arc::get_mut(&mut ui)
+            .expect("fresh Arc")
+            .until_empty(EMPTY_GRACE);
+    }
     let url = ui.bootstrap_url(&token);
     writeln!(
         out,

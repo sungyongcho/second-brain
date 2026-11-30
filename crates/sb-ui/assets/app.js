@@ -39,3 +39,40 @@ document.addEventListener("DOMContentLoaded", function () {
   });
   toggle.hidden = false;
 });
+
+document.addEventListener("DOMContentLoaded", function () {
+  var notice = document.getElementById("viewer-countdown");
+  if (!notice) { return; }
+  var end;
+  function render() {
+    notice.hidden = end === null;
+    if (notice.hidden) { return; }
+    var seconds = Math.max(0, Math.ceil((end - performance.now()) / 1000));
+    var message = seconds === 0 ? "The viewer has closed. You can close this page." :
+      "Nothing waits for approval. The viewer closes in " + seconds +
+      (seconds === 1 ? " second." : " seconds.");
+    if (message !== notice.textContent) { notice.textContent = message; }
+  }
+  window.updateViewerCountdown = function (millis) {
+    end = millis === null ? null : performance.now() + millis;
+    render();
+  };
+  window.updateViewerCountdown(notice.dataset.millis === "" ? null : Number(notice.dataset.millis));
+  var pending = false;
+  var timer = setInterval(function () {
+    render();
+    if (pending) { return; }
+    var script = document.createElement("script");
+    script.src = "/countdown.js";
+    script.onload = script.onerror = function (event) {
+      pending = false;
+      script.remove();
+      if (event.type === "error" && end !== null && performance.now() >= end) {
+        render();
+        clearInterval(timer);
+      }
+    };
+    pending = true;
+    document.head.appendChild(script);
+  }, 1000);
+});

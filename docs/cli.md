@@ -38,13 +38,15 @@ second-brain --vault ~/vault proposals [list [--all] | show <id> [--no-color]]
 second-brain --vault ~/vault approve (<id> | --all)       # interactive terminal only
 second-brain --vault ~/vault reject <id> --reason "..."   # interactive terminal only
 second-brain --vault ~/vault withdraw <id> "reason"
-second-brain --vault ~/vault ui [--port 0] [--open]       # interactive terminal only
+second-brain --vault ~/vault ui [--port 0] [--open] [--until-empty]  # interactive terminal only
 second-brain --vault ~/vault status
 second-brain --vault ~/vault mcp [--profile full|read-only]
 second-brain agent-instructions
 second-brain mcp-docs [--output docs/mcp-tools.md]
 second-brain --vault ~/vault embed-pending [--batch-size 32] [--max-threads N] [--offline]  # embed builds
 ```
+
+With `ui --until-empty`, the viewer exits after the approval queue has been empty for five seconds. A new pending proposal cancels the countdown.
 
 `approve --all` lists pending proposals oldest first and asks you to type the count once.
 The command processes the displayed set in order and continues after a refusal. An empty

@@ -343,6 +343,7 @@ fn the_proposals_page_escapes_the_diff_and_posts_need_origin_and_csrf() {
         let page = text(response).await;
         let toggle = r#"<button type="button" id="diff-toggle" aria-describedby="diff-mode" hidden>Scroll long lines</button><span id="diff-mode" hidden>Long lines wrap.</span>"#;
         assert_eq!(page.matches(toggle).count(), 1);
+        assert!(!page.contains("viewer-countdown"));
         assert_eq!(page.matches(r#"<pre class="diff diff-wrap">"#).count(), 2);
         assert!(page.contains("ui-approve") && page.contains("ui-reject"));
         assert!(page.contains("-A note quoting &lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; &quot;quotes&quot; verbatim."));
@@ -516,5 +517,101 @@ fn a_per_launch_viewer_answers_only_its_own_host() {
         let own = format!("127.42.7.9:{PORT}");
         let response = send(&ui, get(&format!("/auth?bootstrap={token}"), &own, None)).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    });
+}
+
+#[test]
+fn until_empty_tracks_external_proposals_and_closes_after_the_last_decision() {
+    use std::time::Duration;
+    let fx = Fixture::new();
+    let (mut ui, token) = fx.ui();
+    Arc::get_mut(&mut ui)
+        .unwrap()
+        .until_empty(Duration::from_secs(2));
+    runtime().block_on(async {
+        let server = tokio::spawn(sb_ui::serve(
+            bind("127.0.0.1", 0).unwrap(),
+            ui.clone(),
+            std::future::pending(),
+        ));
+        let (cookie, _) = login(&ui, &token).await;
+        let list = || async { text(send(&ui, get("/proposals", HOST, Some(&cookie))).await).await };
+        let closing = "Nothing waits for approval. The viewer closes in 2 seconds.";
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !list().await.contains(closing) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        fx.propose_delete("last", XSS);
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        assert!(!server.is_finished());
+        let page = list().await;
+        assert!(!page.contains("Nothing waits for approval."));
+        let csrf = page
+            .split("name=\"csrf\" value=\"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        let response = send(
+            &ui,
+            post(
+                "/proposals/last/reject",
+                Some(&cookie),
+                Some(ORIGIN),
+                &format!("csrf={csrf}&reason=Keep"),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = text(response).await;
+        assert!(page.contains("Rejected") && page.contains(closing));
+        assert!(page.contains(r#"role="status" aria-live="polite""#));
+        let mut request = get("/countdown.js", HOST, Some(&cookie));
+        request
+            .headers_mut()
+            .insert("sec-fetch-site", "same-origin".parse().unwrap());
+        let response = send(&ui, request).await;
+        assert_hardened(&response);
+        let script = text(response).await;
+        let millis: u64 = script
+            .strip_prefix("window.updateViewerCountdown(")
+            .unwrap()
+            .strip_suffix(");")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((1..=2000).contains(&millis));
+        assert_eq!(
+            send(&ui, get("/countdown.js", HOST, None)).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert!(list().await.contains(closing));
+        tokio::time::timeout(Duration::from_secs(4), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    });
+}
+
+#[test]
+fn an_initially_empty_viewer_exits_after_its_grace_period() {
+    use std::time::{Duration, Instant};
+    let fx = Fixture::new();
+    let (mut ui, _) = fx.ui();
+    let grace = Duration::from_millis(150);
+    Arc::get_mut(&mut ui).unwrap().until_empty(grace);
+    runtime().block_on(async {
+        let start = Instant::now();
+        let server = sb_ui::serve(bind("127.0.0.1", 0).unwrap(), ui, std::future::pending());
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start.elapsed() >= grace);
     });
 }

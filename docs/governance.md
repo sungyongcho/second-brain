@@ -51,6 +51,8 @@ Description=Review pending Second Brain proposals
 ExecStart=xterm -e second-brain ui --open
 ```
 
+A launcher can start `second-brain ui --until-empty`, wait for the viewer to exit, and then close the window it opened.
+
 ## Viewer
 
 `second-brain ui` binds a loopback address only (port `0` by default) and prints a one-time link.

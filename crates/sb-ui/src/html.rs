@@ -33,8 +33,38 @@ pub fn encode_segment(text: &str) -> String {
     out
 }
 
-/// The page frame.
-pub fn page(title: &str, current: &str, body: &str) -> String {
+/// The shutdown notice rendered above the page content.
+#[derive(Clone, Copy)]
+pub enum Countdown {
+    Disabled,
+    Waiting,
+    Closing(u64),
+}
+
+impl Countdown {
+    fn notice(self) -> String {
+        let (hidden, message, millis) = match self {
+            Self::Disabled => return String::new(),
+            Self::Waiting => (" hidden", String::new(), String::new()),
+            Self::Closing(ms) => {
+                let seconds = ms.div_ceil(1000);
+                let message = match seconds {
+                    0 => "The viewer has closed. You can close this page.".to_owned(),
+                    1 => "Nothing waits for approval. The viewer closes in 1 second.".to_owned(),
+                    _ => format!(
+                        "Nothing waits for approval. The viewer closes in {seconds} seconds."
+                    ),
+                };
+                ("", message, ms.to_string())
+            }
+        };
+        format!(
+            r#"<p id="viewer-countdown" class="notice" role="status" aria-live="polite" data-millis="{millis}"{hidden}>{message}</p>"#
+        )
+    }
+}
+
+fn page(title: &str, current: &str, body: &str, countdown: Countdown) -> String {
     let link = |href: &str, label: &str| {
         let here = if href == current {
             " aria-current=\"page\""
@@ -52,10 +82,11 @@ pub fn page(title: &str, current: &str, body: &str) -> String {
          <header class=\"bar\"><span class=\"name\">Second Brain</span><nav>{}{}</nav>\
          <span class=\"spacer\"></span>\
          <button type=\"button\" id=\"theme-toggle\" aria-label=\"Toggle light or dark theme\">Theme</button>\
-         </header>\n<main>\n{body}\n</main>\n</body>\n</html>\n",
+         </header>\n<main>\n{notice}{body}\n</main>\n</body>\n</html>\n",
         link("/proposals", "Proposals"),
         link("/status", "Status"),
         title = escape(title),
+        notice = countdown.notice(),
     )
 }
 
@@ -104,7 +135,12 @@ fn diff_block(proposal: &Proposal) -> String {
 }
 
 /// `/proposals`.
-pub fn proposals_page(proposals: &[Proposal], csrf: &str, now: f64) -> String {
+pub fn proposals_page(
+    proposals: &[Proposal],
+    csrf: &str,
+    now: f64,
+    countdown: Countdown,
+) -> String {
     let mut body = String::from("<h1>Pending proposals</h1>");
     if proposals.is_empty() {
         body.push_str("<p class=\"notice\">No proposal is waiting for review.</p>");
@@ -152,11 +188,11 @@ pub fn proposals_page(proposals: &[Proposal], csrf: &str, now: f64) -> String {
             csrf = escape(csrf),
         ));
     }
-    page("Proposals", "/proposals", &body)
+    page("Proposals", "/proposals", &body, countdown)
 }
 
 /// The page after an approval or a rejection.
-pub fn result_page(title: &str, ok: bool, detail: &str) -> String {
+pub fn result_page(title: &str, ok: bool, detail: &str, countdown: Countdown) -> String {
     let class = if ok { "notice" } else { "error" };
     page(
         title,
@@ -166,6 +202,7 @@ pub fn result_page(title: &str, ok: bool, detail: &str) -> String {
             escape(title),
             escape(detail)
         ),
+        countdown,
     )
 }
 
@@ -187,7 +224,7 @@ fn table(head: &[&str], rows: Vec<Vec<String>>) -> String {
 }
 
 /// `/status`.
-pub fn status_page(r: &StatusReport) -> String {
+pub fn status_page(r: &StatusReport, countdown: Countdown) -> String {
     let mut body = String::from("<h1>Status</h1>");
     body.push_str(&format!(
         "<section class=\"card\"><p class=\"mono\">{}</p><p class=\"meta\">Branch {} at {} \
@@ -336,7 +373,7 @@ pub fn status_page(r: &StatusReport) -> String {
         r.pending_proposals.len(),
         r.open_followups
     ));
-    page("Status", "/status", &body)
+    page("Status", "/status", &body, countdown)
 }
 
 /// `n` with the singular or plural noun: `1 path`, `0 paths`, `2 paths`.
@@ -384,12 +421,12 @@ mod tests {
         assert_eq!(count(0, "path", "paths"), "0 paths");
         assert_eq!(count(1, "path", "paths"), "1 path");
         assert_eq!(count(2, "path", "paths"), "2 paths");
-        let one = proposals_page(&[proposal(1, 1)], "t", 0.0);
+        let one = proposals_page(&[proposal(1, 1)], "t", 0.0, Countdown::Disabled);
         assert!(
             one.contains("&middot; 1 path &middot; 1 inbound link rewrite</p>"),
             "{one}"
         );
-        let many = proposals_page(&[proposal(2, 0)], "t", 0.0);
+        let many = proposals_page(&[proposal(2, 0)], "t", 0.0, Countdown::Disabled);
         assert!(
             many.contains("&middot; 2 paths &middot; 0 inbound link rewrites</p>"),
             "{many}"
@@ -426,7 +463,10 @@ mod tests {
             recent_reasons: Vec::new(),
             health: Default::default(),
         };
-        assert!(!status_page(&report).contains("Reasons given instead of a record"));
+        assert!(
+            !status_page(&report, Countdown::Disabled)
+                .contains("Reasons given instead of a record")
+        );
         report.recent_reasons = vec![crate::status::ReasonLine {
             when: "2026-01-01T00:00:00Z".into(),
             repository: "/srv/my projects/app".into(),
@@ -434,7 +474,7 @@ mod tests {
             commit: "0123456789abcdef0123".into(),
             vault_commit: "f".repeat(40),
         }];
-        let rendered = status_page(&report);
+        let rendered = status_page(&report, Countdown::Disabled);
         assert!(
             rendered.contains("<h2>Reasons given instead of a record (7 days)</h2>"),
             "{rendered}"
@@ -442,9 +482,9 @@ mod tests {
         assert!(rendered.contains("Formatting &lt;only&gt;"), "{rendered}");
         assert!(rendered.contains("0123456789ab") && !rendered.contains("0123456789abc"));
         report.recent_reasons.clear();
-        assert!(!status_page(&report).contains("Approval anomalies"));
+        assert!(!status_page(&report, Countdown::Disabled).contains("Approval anomalies"));
         report.approval_anomalies = vec!["deadbeef<1>".into()];
-        let rendered = status_page(&report);
+        let rendered = status_page(&report, Countdown::Disabled);
         assert!(
             rendered.contains("Approval anomalies: deadbeef&lt;1&gt;"),
             "{rendered}"

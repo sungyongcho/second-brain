@@ -170,7 +170,7 @@ pub fn put(path: &str, revision: Option<String>, text: &str) -> Change {
 }
 
 pub fn note(title: &str, body: &str) -> String {
-    format!("# {title}\n\nA short lead for {title}.\n\n## Details\n\n{body}\n")
+    format!("# {title}\n\nA short lead for {title}.\n\n[[PRINCIPAL]]\n\n## Details\n\n{body}\n")
 }
 
 pub fn committed(outcome: &Outcome) -> &sb_core::turn::CommittedReceipt {

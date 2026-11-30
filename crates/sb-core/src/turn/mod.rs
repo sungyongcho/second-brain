@@ -48,13 +48,13 @@ pub use self::request::{
     commit_trailers,
 };
 use crate::config::{Config, ConfigError};
+use crate::documents::corpus::check_candidate_with_blanks;
 use crate::documents::links;
 use crate::documents::lint::PLAN_WORK;
 use crate::documents::size::SizeNotice;
 use crate::documents::text::blank_payload;
 use crate::documents::{
-    ApprovalKind, Document, Effect, JudgeRules, Reading, Role, check_candidate, link_occurrences,
-    parse, place,
+    ApprovalKind, Document, Effect, JudgeRules, Reading, Role, link_occurrences, parse, place,
 };
 use crate::fs_exchange::{Support, probe};
 use crate::git::{
@@ -923,21 +923,9 @@ impl Core {
             })
             .cloned()
             .collect();
-        let judged: Vec<(String, Option<Vec<u8>>)> = composed
-            .changes
-            .iter()
-            .map(|(path, data)| {
-                if blanked.contains(path) {
-                    (path.clone(), None)
-                } else {
-                    (path.clone(), data.clone())
-                }
-            })
-            .collect();
-
         // Step 6: the judge and the Plan Gate.
         let mut began = BTreeMap::new();
-        for (path, _) in &judged {
+        for (path, _) in &composed.changes {
             if snap
                 .reading(path)
                 .and_then(Reading::document)
@@ -949,12 +937,13 @@ impl Core {
             }
         }
         let started = |p: &str| began.get(p).copied().unwrap_or(false);
-        let verdict = check_candidate(
-            &judged,
+        let verdict = check_candidate_with_blanks(
+            &composed.changes,
             &snap.corpus,
             &started,
             &composed.successors,
             &composed.moves,
+            &blanked,
         );
         if !verdict.unjudged.is_empty() {
             let detail = verdict

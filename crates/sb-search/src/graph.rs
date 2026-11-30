@@ -468,14 +468,7 @@ pub fn summary(conn: &Connection) -> rusqlite::Result<GraphSummary> {
     Ok(GraphSummary {
         nodes: graph.node_count(),
         edges: graph.edge_count(),
-        orphan_notes: count(
-            "SELECT count(*) FROM notes n \
-             WHERE n.role NOT IN ('hub', 'rules') AND n.area NOT IN ('Accounts', 'Life') \
-               AND NOT EXISTS (SELECT 1 FROM edges e \
-                    WHERE e.place IS NULL AND e.resolved_path IS NOT NULL \
-                      AND e.resolved_path != e.source \
-                      AND (e.source = n.path OR e.resolved_path = n.path))",
-        )?,
+        orphan_notes: sb_core::documents::isolation::indexed(conn)?.len(),
         broken_links: count("SELECT count(*) FROM edges WHERE reason IS NOT NULL")?,
     })
 }

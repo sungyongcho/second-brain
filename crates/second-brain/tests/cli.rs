@@ -267,7 +267,7 @@ fn large_text(path: &str, field: &str) -> String {
         format!("---\n{field}\n---\n")
     };
     format!(
-        "{header}# Record\n\nSource for {path}.\n\n{}\n",
+        "{header}# Record\n\nSource for {path} under [[PRINCIPAL]].\n\n{}\n",
         path.repeat(8_001 / path.len() + 1)
     )
 }

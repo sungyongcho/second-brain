@@ -639,18 +639,7 @@ fn persisted_advisories(
         ));
     }
 
-    for path in query(
-        search,
-        "SELECT n.path FROM notes n \
-         WHERE n.role NOT IN ('hub', 'rules') AND n.area NOT IN ('Accounts', 'Life') \
-           AND NOT EXISTS (SELECT 1 FROM edges e \
-                WHERE e.place IS NULL AND e.resolved_path IS NOT NULL \
-                  AND e.resolved_path != e.source \
-                  AND (e.source = n.path OR e.resolved_path = n.path)) \
-         ORDER BY n.path",
-        [],
-        |r| r.get::<_, String>(0),
-    )? {
+    for path in crate::documents::isolation::indexed(search)? {
         advisories.push(finding(
             "orphan_note",
             vec![path],

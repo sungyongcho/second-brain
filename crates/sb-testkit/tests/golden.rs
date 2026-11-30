@@ -90,13 +90,13 @@ fn finding_codes_catalog_is_complete() {
     let v = load("finding_codes.json");
     let judge = arr(&v, "judge_codes");
     let gate = arr(&v, "plan_gate_codes");
-    assert_eq!(judge.len(), 28);
+    assert_eq!(judge.len(), 29);
     assert_eq!(gate.len(), 19);
     assert_eq!(
         v["counts"],
-        json!({"judge_codes": 28, "plan_gate_codes": 19})
+        json!({"judge_codes": 29, "plan_gate_codes": 19})
     );
-    assert_eq!(judge_codes().len(), 28, "judge codes are unique");
+    assert_eq!(judge_codes().len(), 29, "judge codes are unique");
     assert_eq!(gate_codes().len(), 19, "gate codes are unique");
     assert!(judge_codes().is_disjoint(&gate_codes()));
     let mut by_effect: BTreeMap<String, usize> = BTreeMap::new();
@@ -107,7 +107,7 @@ fn finding_codes_catalog_is_complete() {
         by_effect,
         BTreeMap::from([
             ("reject".to_owned(), 9),
-            ("block".to_owned(), 18),
+            ("block".to_owned(), 19),
             ("report".to_owned(), 1)
         ])
     );

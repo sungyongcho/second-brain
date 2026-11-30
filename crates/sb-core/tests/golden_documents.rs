@@ -36,7 +36,7 @@ fn case_counts_match_the_fixture() {
         );
     }
     assert_eq!(list(&all, "parse_cases").len(), 75);
-    assert_eq!(list(&all, "corpus_cases").len(), 36);
+    assert_eq!(list(&all, "corpus_cases").len(), 37);
 }
 
 #[test]

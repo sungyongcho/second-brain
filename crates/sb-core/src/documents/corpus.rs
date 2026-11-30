@@ -561,6 +561,25 @@ pub fn check_candidate(
     successors: &BTreeMap<String, String>,
     moves: &BTreeMap<String, String>,
 ) -> Verdict {
+    check_candidate_with_blanks(
+        changes,
+        corpus,
+        started,
+        successors,
+        moves,
+        &BTreeSet::new(),
+    )
+}
+
+/// Blanking keeps a file in the index, but is a deletion for the other document and governance checks.
+pub(crate) fn check_candidate_with_blanks(
+    changes: &[(String, Option<Vec<u8>>)],
+    corpus: &Corpus,
+    started: &dyn Fn(&str) -> bool,
+    successors: &BTreeMap<String, String>,
+    moves: &BTreeMap<String, String>,
+    blanked: &BTreeSet<String>,
+) -> Verdict {
     let mut problems: Vec<Problem> = Vec::new();
     let mut written: BTreeMap<String, Option<Arc<Reading>>> = BTreeMap::new();
     for (name, data) in changes {
@@ -596,7 +615,30 @@ pub fn check_candidate(
         written.insert(path, data.as_ref().map(|d| Arc::new(reading(placed, d))));
     }
 
-    let after = corpus.replace(&written);
+    let mut after = corpus.replace(&written);
+    let previously_isolated = super::isolation::in_corpus(corpus);
+    for path in super::isolation::in_corpus(&after) {
+        let edited = written.contains_key(&path)
+            && corpus.reading(&path).and_then(Reading::revision)
+                != after.reading(&path).and_then(Reading::revision);
+        if edited || !previously_isolated.contains(&path) {
+            problems.push(Problem::new(
+                Code::OrphanNote,
+                path,
+                format!(
+                    "No body link leads to or from another document. {}",
+                    super::isolation::REPAIR
+                ),
+            ));
+        }
+    }
+
+    if !blanked.is_empty() {
+        for path in blanked {
+            written.insert(path.clone(), None);
+        }
+        after = corpus.replace(&written);
+    }
     problems.extend(removed_twins(corpus, &after, &written));
     for (path, successor) in successors {
         let previous = corpus.reading(path);

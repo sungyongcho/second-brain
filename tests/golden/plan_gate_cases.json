@@ -304,7 +304,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -346,7 +346,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -399,7 +399,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -452,7 +452,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -505,7 +505,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -547,7 +547,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -600,7 +600,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -642,7 +642,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -695,7 +695,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -737,7 +737,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -779,7 +779,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -821,7 +821,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -863,7 +863,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -905,7 +905,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -947,7 +947,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1000,7 +1000,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1042,7 +1042,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1084,7 +1084,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1126,7 +1126,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1168,7 +1168,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1210,7 +1210,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1252,7 +1252,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1305,7 +1305,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1347,7 +1347,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1389,7 +1389,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1431,7 +1431,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1473,7 +1473,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1515,7 +1515,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1557,7 +1557,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1610,7 +1610,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1652,7 +1652,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1694,7 +1694,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1736,7 +1736,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1778,7 +1778,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1820,7 +1820,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1862,7 +1862,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1915,7 +1915,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -1957,7 +1957,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2010,7 +2010,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2063,7 +2063,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2116,7 +2116,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2169,7 +2169,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2211,7 +2211,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2267,7 +2267,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2323,7 +2323,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2379,7 +2379,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2435,7 +2435,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2491,7 +2491,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2547,7 +2547,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2603,7 +2603,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2659,7 +2659,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2715,7 +2715,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2771,7 +2771,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2827,7 +2827,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2883,7 +2883,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2939,7 +2939,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -2995,7 +2995,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -3050,7 +3050,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -3094,7 +3094,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -3149,7 +3149,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -3204,7 +3204,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -3257,7 +3257,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -3299,7 +3299,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -3352,7 +3352,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -3405,7 +3405,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -3458,7 +3458,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -3743,7 +3743,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Notes/reference]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -3882,7 +3882,7 @@
       },
       "changes": {
         "Projects/acme/plans/alpha/slices/a2.md": {
-          "text": "---\nstate: in_progress\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nGo.\n"
+          "text": "---\nstate: in_progress\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n## State Changes\n\nGo.\n\n[[Projects/acme/acme]]\n"
         }
       },
       "successors": {},
@@ -3924,7 +3924,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -3980,7 +3980,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -4036,7 +4036,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -4105,7 +4105,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/alpha]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -4174,7 +4174,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/beta/slices/b1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -4222,7 +4222,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/TODO]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -4236,7 +4236,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/plans/beta/beta.md": {
-          "text": "# Beta\n\nThe Beta plan.\n"
+          "text": "# Beta\n\nThe Beta plan.\n\n[[Projects/acme/acme]]\n"
         }
       },
       "successors": {},
@@ -4289,10 +4289,10 @@
       },
       "changes": {
         "Projects/acme/plans/beta/beta.md": {
-          "text": "# Beta\n\nThe Beta plan.\n"
+          "text": "# Beta\n\nThe Beta plan.\n\n[[Projects/acme/acme]]\n"
         },
         "Projects/acme/plans/beta/slices/b1.md": {
-          "text": "---\nstate: planned\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+          "text": "---\nstate: planned\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n[[Projects/acme/acme]]\n"
         }
       },
       "successors": {},
@@ -4334,7 +4334,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/TODO]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -4348,10 +4348,10 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/plans/beta/beta.md": {
-          "text": "# Beta\n\nThe Beta plan.\n"
+          "text": "# Beta\n\nThe Beta plan.\n\n[[Projects/acme/acme]]\n"
         },
         "Projects/acme/plans/beta/slices/b1.md": {
-          "text": "---\nstate: planned\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+          "text": "---\nstate: planned\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n[[Projects/acme/acme]]\n"
         }
       },
       "successors": {},
@@ -4382,7 +4382,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/TODO]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -4396,10 +4396,10 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/beta/beta]]'\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/plans/beta/beta.md": {
-          "text": "# Beta\n\nThe Beta plan.\n"
+          "text": "# Beta\n\nThe Beta plan.\n\n[[Projects/acme/acme]]\n"
         },
         "Projects/acme/plans/beta/slices/b1.md": {
-          "text": "---\nstate: planned\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+          "text": "---\nstate: planned\n---\n# B1\n\nSlice B1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n[[Projects/acme/acme]]\n"
         }
       },
       "successors": {},
@@ -4441,7 +4441,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/TODO]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -4494,7 +4494,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/TODO]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -4571,7 +4571,7 @@
       },
       "changes": {
         "Projects/acme/plans/ghost/slices/g1.md": {
-          "text": "---\nstate: planned\n---\n# G1\n\nSlice G1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+          "text": "---\nstate: planned\n---\n# G1\n\nSlice G1 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n[[Projects/acme/acme]]\n"
         }
       },
       "successors": {},
@@ -4613,7 +4613,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n  - '[[Projects/acme/plans/beta/beta]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/beta/slices/b1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -4672,7 +4672,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a2]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"
@@ -4739,7 +4739,7 @@
       },
       "changes": {
         "Projects/acme/plans/alpha/slices/a2.md": {
-          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n"
+          "text": "---\nstate: planned\n---\n# A2\n\nSlice A2 of the synthetic plan.\n\n## Scope\n\nBuild it.\n\n## Done When\n\nIt runs.\n\n[[Projects/acme/acme]]\n"
         }
       },
       "successors": {},
@@ -4791,7 +4791,7 @@
           "text": "---\norder:\n  - '[[Projects/acme/plans/alpha/alpha]]'\n---\n# Acme TODO\n\nOrder of unfinished acme plans.\n"
         },
         "Projects/acme/acme.md": {
-          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n"
+          "text": "---\nstatus: active\n---\n# Acme\n\nHub of the synthetic acme project.\n\n[[Projects/acme/plans/alpha/slices/a1]]\n"
         },
         "Projects/acme/plans/alpha/alpha.md": {
           "text": "# Alpha\n\nThe Alpha plan.\n"

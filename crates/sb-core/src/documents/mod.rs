@@ -6,6 +6,7 @@
 
 pub mod card;
 pub mod corpus;
+pub mod isolation;
 pub mod links;
 pub mod lint;
 pub mod markdown;

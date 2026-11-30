@@ -5,7 +5,7 @@
   },
   "effects": {
     "reject": "the document is unreadable as a document; it is never indexed and any write naming it is refused",
-    "block": "a write that adds or worsens it is refused; a pre-existing one on a written document is reported as existing",
+    "block": "a write that adds or worsens it is refused; a pre-existing one on a written document is reported as existing unless the change leaves that document isolated",
     "report": "never refuses; reported on written documents only"
   },
   "judge_codes": [
@@ -176,6 +176,12 @@
       "effect": "block",
       "question": false,
       "order": 27
+    },
+    {
+      "code": "orphan_note",
+      "effect": "block",
+      "question": false,
+      "order": 28
     }
   ],
   "plan_gate_codes": [
@@ -487,7 +493,7 @@
     }
   ],
   "counts": {
-    "judge_codes": 28,
+    "judge_codes": 29,
     "plan_gate_codes": 19
   }
 }

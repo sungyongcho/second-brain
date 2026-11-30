@@ -150,7 +150,7 @@ impl Effect {
 
 macro_rules! codes {
     ($($variant:ident => $slug:literal, $effect:ident;)*) => {
-        /// Every finding code: the 28 document-judge codes and the 19 plan-gate codes.
+        /// Every finding code: the 29 document-judge codes and the 19 plan-gate codes.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum Code {
             $($variant,)*
@@ -214,6 +214,7 @@ codes! {
     RetirementNotAllowed => "retirement_not_allowed", Block;
     MarkdownLink => "markdown_link", Report;
     PathCaseCollision => "path_case_collision", Block;
+    OrphanNote => "orphan_note", Block;
     TransitionInvalid => "transition_invalid", Block;
     BackToPlanned => "back_to_planned", Block;
     StateReasonMissing => "state_reason_missing", Block;
@@ -236,14 +237,14 @@ codes! {
 }
 
 impl Code {
-    /// The 28 document-judge codes.
+    /// The 29 document-judge codes.
     pub fn judge_codes() -> &'static [Code] {
-        &Code::ALL[..28]
+        &Code::ALL[..Code::TransitionInvalid as usize]
     }
 
     /// The 19 plan-gate codes.
     pub fn gate_codes() -> &'static [Code] {
-        &Code::ALL[28..]
+        &Code::ALL[Code::TransitionInvalid as usize..]
     }
 
     /// Whether the code belongs to the plan gate.

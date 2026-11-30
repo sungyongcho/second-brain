@@ -70,7 +70,7 @@ cat > change.json <<'JSON'
       "kind": "put",
       "path": "Projects/smoke-app/runbook.md",
       "revision": null,
-      "text": "# Runbook\n\nHow to restart the Smoke App worker after a failed deploy.\n\n## Restart\n\nDrain the queue, restart the worker, then confirm the health endpoint answers.\n"
+      "text": "# Runbook\n\nHow to restart the [[Projects/smoke-app/smoke-app|Smoke App]] worker after a failed deploy.\n\n## Restart\n\nDrain the queue, restart the worker, then confirm the health endpoint answers.\n"
     }
   ]
 }

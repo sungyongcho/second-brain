@@ -189,7 +189,7 @@ fn propose_list_show_and_withdraw_on_the_command_line() {
         "request_id": "req-routine",
         "reason": "Add a note",
         "changes": [{"kind": "put", "path": "Notes/fresh.md", "revision": null,
-                     "text": "# Fresh\n\nA fresh note.\n"}]
+                     "text": "# Fresh\n\nA fresh note for [[System/System]].\n"}]
     });
     let refusal = refused(&env.run(&["propose", &routine.to_string()]));
     assert_eq!(refusal["code"], "approval_not_needed");
@@ -477,7 +477,7 @@ fn the_full_profile_serves_ten_tools_and_round_trips_writes() {
         "request_id": "mcp-note",
         "reason": "Add a note over MCP",
         "changes": [{"kind": "put", "path": "Notes/over-mcp.md", "revision": null,
-                     "text": "# Over MCP\n\nA note written through the stdio server.\n"}]
+                     "text": "# Over MCP\n\nA note for [[System/System]] written through the stdio server.\n"}]
     });
     let (responses, out) = env.mcp(
         &[],
@@ -682,5 +682,94 @@ fn new_proposals_notify_once_and_survive_launch_errors() {
     assert_eq!(
         ok(&env.run(&["proposals", "show", "second"]))["state"],
         "pending"
+    );
+}
+
+#[test]
+fn writes_and_proposals_name_every_document_left_isolated() {
+    let env = Env::indexed();
+    let note = "Notes/new-identifier.md";
+    let log = "Projects/acme-api/logs/2026-04-03-identifiers.md";
+    let change = json!({
+        "request_id": "unlinked", "reason": "Record an identifier decision",
+        "changes": [
+            {"kind":"put", "path":note, "revision":null,
+             "text":"---\nsource: '[[PRINCIPAL]]'\n---\n# Identifier\n\nSee [[Notes/new-identifier]].\n"},
+            {"kind":"put", "path":log, "revision":null,
+             "text":"# Decision\n\nIdentifier decision.\n\n## Outcome\n\nReviewed `Notes/new-identifier.md`.\n"}
+        ]
+    });
+    for command in ["write", "propose"] {
+        let reply = refused(&env.run(&[command, &change.to_string()]));
+        assert_eq!(reply["code"], "judged");
+        assert_eq!(reply["paths"], json!([note, log]));
+        for problem in reply["problems"].as_array().unwrap() {
+            assert_eq!(problem["code"], "orphan_note");
+            assert!(
+                problem["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains("same change set")
+            );
+        }
+    }
+
+    let mut connected = change;
+    connected["request_id"] = json!("linked");
+    connected["changes"][1]["text"] = json!(
+        "# Decision\n\nIdentifier decision.\n\n## Outcome\n\nReviewed [[Notes/new-identifier]].\n"
+    );
+    ok(&env.run(&["write", &connected.to_string()]));
+    let delete = json!({"request_id":"remove-event","reason":"Remove the event",
+        "changes":[{"kind":"delete","path":log,"revision":env.rev(log)}]});
+    let reply = refused(&env.run(&["propose", &delete.to_string()]));
+    assert_eq!(reply["code"], "judged");
+    assert_eq!(reply["paths"], json!([note]));
+    assert_eq!(reply["problems"][0]["code"], "orphan_note");
+}
+
+#[test]
+fn health_graph_and_edits_agree_on_existing_isolation() {
+    let env = Env::indexed();
+    let isolated = || {
+        let health = ok(&env.run(&["health"]));
+        let paths: Vec<String> = health["advisories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| finding["kind"] == "orphan_note")
+            .map(|finding| finding["paths"][0].as_str().unwrap().to_owned())
+            .collect();
+        let status = ok(&env.run(&["status"]));
+        assert_eq!(status["graph"]["orphan_notes"], json!(paths.len()));
+        paths
+    };
+    let before = isolated();
+    assert!(before.iter().any(|path| path == LONE));
+    let life = json!({"request_id":"personal","reason":"Record a personal observation",
+    "changes":[
+        {"kind":"put","path":"Life/day.md","revision":null,"text":"# Day\n\nA personal observation.\n"},
+        {"kind":"put","path":LONE,"revision":env.rev(LONE),"text":fs::read_to_string(env.root().join(LONE)).unwrap()}
+    ]});
+    ok(&env.run(&["write", &life.to_string()]));
+    assert_eq!(isolated(), before);
+
+    let mut edit = json!({"request_id":"edit","reason":"Explain the identifier",
+        "changes":[{"kind":"put","path":LONE,"revision":env.rev(LONE),"text":"# Identifier\n\nA revised explanation.\n"}]});
+    let reply = refused(&env.run(&["write", &edit.to_string()]));
+    assert_eq!(reply["paths"], json!([LONE]));
+    edit["request_id"] = json!("blank");
+    edit["changes"][0]["text"] = json!("");
+    let blank = refused(&env.run(&["propose", &edit.to_string()]));
+    assert_eq!(blank["problems"][0]["code"], "orphan_note");
+    edit["request_id"] = json!("connect");
+    edit["changes"][0]["text"] = json!("# Identifier\n\nThe identifier follows [[PRINCIPAL]].\n");
+    ok(&env.run(&["write", &edit.to_string()]));
+    assert_eq!(
+        isolated(),
+        before
+            .into_iter()
+            .filter(|path| path != LONE)
+            .collect::<Vec<_>>()
     );
 }

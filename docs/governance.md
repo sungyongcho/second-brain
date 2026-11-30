@@ -11,6 +11,13 @@ on `write`:
   (finished slices can never be deleted). A blank payload is still judged as text: a forbidden
   character or a bare CR refuses `judged` (`text_invalid`).
 
+Both `write` and `propose` refuse `judged` with an `orphan_note` problem for each document
+the change creates, edits or strands without a resolved body wikilink in either direction.
+Connect it to its owner's hub, plan, slice, topic or preceding record in the same change set.
+A blanked file still exists and is checked for isolation.
+Self-links and frontmatter links do not count. Hubs, rules, Accounts and Life are exempt.
+Health reports existing isolated documents as advisories. They block a write only when edited.
+
 With `[governance] gate_all_writes = true` in `config.toml`, every write needs `manual_review`.
 `second-brain record skip` is not a change of a document and is never gated: its reason stands
 in the Vault's history, and `status` lists the reasons of the last 7 days

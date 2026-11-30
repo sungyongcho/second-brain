@@ -31,7 +31,7 @@ fn record(sb: &Sandbox, dir: &Path, id: &str) -> Value {
         "request_id": id,
         "reason": format!("Record {id}"),
         "changes": [{"kind": "put", "path": format!("Projects/work/{id}.md"), "revision": null,
-                     "text": format!("# {id}\n\nA record of the work called {id}.\n")}],
+                     "text": format!("# {id}\n\nA record of {id} for [[Projects/work/work]].\n")}],
     });
     let mut child = sb
         .cmd()

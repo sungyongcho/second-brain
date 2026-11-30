@@ -6,7 +6,7 @@ behaviour shows as a changed expectation in review.
 
 | File | Contents |
 |---|---|
-| `finding_codes.json` | The 28 document-judge codes (with effect: reject, block or report) and the 19 plan-gate codes, plus role models, slice states and approval kinds |
+| `finding_codes.json` | The 29 document-judge codes (with effect: reject, block or report) and the 19 plan-gate codes, plus role models, slice states and approval kinds |
 | `documents_cases.json` | Parse cases (strict YAML, text hygiene, NFC paths, roles from paths, body structure), link-rewrite cases with character and byte spans, baseline-aware size cases (8,000 soft / 16,000 hard), corpus judge cases (links, Latin sign-in providers, duplicates, retirement, names that differ only by case) and survey cases |
 | `plan_gate_cases.json` | The full 8 x 7 slice transition table, Done When and State Changes rules, held-slice start history, finished-slice immutability with the mechanical link-rewrite exemption, dependency cycles across plans and slices, and order rules |
 | `digest_cases.json` | Canonical JSON and SHA-256 `input_digest` test vectors |

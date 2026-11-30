@@ -131,6 +131,24 @@ pub(crate) fn card_for(
         "- An H1 title, then a lead: one paragraph right under the title, at most \
          {LEAD_MAX_CHARS} characters."
     ));
+    // A card without a path describes every document of the role.
+    let area = super::path::area_of(path).map_or("", |area| area.as_str());
+    if role != Role::Account && super::isolation::requires_link(role.as_str(), area) {
+        let instruction = match role {
+            Role::Log => {
+                "Link the documents this event concerns in the log body, or link to \
+                the log from one of them."
+            }
+            Role::Note if path.is_empty() => {
+                "Outside Accounts and Life, connect this note to a \
+                related document with a body wikilink in either direction."
+            }
+            _ => {
+                "Connect this document to a related document with a body wikilink in either direction."
+            }
+        };
+        lines.push(format!("- {instruction}"));
+    }
     for s in m.sections {
         lines.push(format!("- `## {s}`."));
     }

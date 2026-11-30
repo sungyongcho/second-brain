@@ -168,7 +168,9 @@ reads (`AGENTS.md`, `CLAUDE.md` or Cursor rules) if the block is missing.
   repository itself says.
 - Before writing, call `rules` with all target `paths` and follow each role card and applicable file.
   Pass `known` only for revisions already read in this task. Write durable notes
-  in English.
+  in English. In the same change set, connect each document you create, change or leave
+  without its last body link to a related document with a body wikilink in either direction.
+  Hubs, rules, Accounts and Life are exempt. Link a log to the documents its event concerns.
 - When `write` answers `approval_required`, send the same change set with `propose` and ask the
   owner to approve it.
 - After changing code in a project's repository, commit, then record what the project needs

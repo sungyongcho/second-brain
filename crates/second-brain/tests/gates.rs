@@ -51,7 +51,7 @@ fn record(sb: &Sandbox, dir: &Path, id: &str) -> Value {
         "request_id": id,
         "reason": format!("Record {id}"),
         "changes": [{"kind": "put", "path": format!("Projects/work/{id}.md"), "revision": null,
-                     "text": format!("# {id}\n\nA record of the work called {id}.\n")}],
+                     "text": format!("# {id}\n\nA record of {id} for [[Projects/work/work]].\n")}],
     });
     let mut cmd = sb.cmd();
     cmd.current_dir(dir).args(["write", "-"]);
@@ -577,7 +577,7 @@ fn a_write_commits_when_a_repository_does_not_answer() {
         "request_id": "slow-repository",
         "reason": "Record while Git hangs",
         "changes": [{"kind": "put", "path": "Projects/work/slow.md", "revision": null,
-                     "text": "# Slow\n\nWritten while the repository did not answer.\n"}],
+                     "text": "# Slow\n\nWritten while [[Projects/work/work]] did not answer.\n"}],
     });
     // The writer works in the repository, so the write reads its state.
     let mut cmd = sb.cmd();

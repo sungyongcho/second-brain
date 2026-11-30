@@ -310,7 +310,7 @@ fn project_delete_cancels_by_default_and_purges_through_a_proposal() {
         "request_id": "late-note",
         "reason": "Add a late note to the scratch project",
         "changes": [{"kind": "put", "path": "Projects/scratch/late-note.md", "revision": null,
-                     "text": "# Late Note\n\nWritten after the purge was proposed.\n"}],
+                     "text": "# Late Note\n\nWritten after the purge of [[Projects/scratch/scratch]] was proposed.\n"}],
     });
     ok(&sb.run(&["write", &added.to_string()]));
     let mut cmd = sb.raw();

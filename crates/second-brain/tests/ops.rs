@@ -665,7 +665,7 @@ fn note_request(id: &str, slug: &str) -> String {
             "kind": "put",
             "path": format!("Notes/{slug}.md"),
             "revision": null,
-            "text": format!("# {slug}\n\nA short lead for {slug}.\n"),
+            "text": format!("# {slug}\n\nA short lead for {slug} under [[System/System]].\n"),
         }],
     })
     .to_string()

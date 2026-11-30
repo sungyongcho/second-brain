@@ -162,24 +162,31 @@ fn routine_writes_auto_commit_and_gated_writes_need_approval() {
 
 #[test]
 fn blanking_a_document_is_a_gated_deletion() {
+    let personal = "Life/reading-list.md";
     let fx = Fixture::corpus(&[]);
     for (id, blank) in [("req-blank-1", ""), ("req-blank-2", "  \n\n\t\n")] {
-        let out = fx.write(&request(id, vec![put(LONE, Some(fx.rev(LONE)), blank)]));
+        let out = fx.write(&request(
+            id,
+            vec![put(personal, Some(fx.rev(personal)), blank)],
+        ));
         let r = refusal(&out);
         assert_eq!(r.code, RefusalCode::ApprovalRequired, "{blank:?}");
-        assert_eq!(kinds(r, LONE), BTreeSet::from([ApprovalKind::Deletion]));
+        assert_eq!(kinds(r, personal), BTreeSet::from([ApprovalKind::Deletion]));
     }
-    assert!(!fx.read(LONE).trim().is_empty());
+    assert!(!fx.read(personal).trim().is_empty());
     // Through propose and approval the blank bytes land.
     let core = fx.core();
-    let req = request("req-blank-3", vec![put(LONE, Some(fx.rev(LONE)), "")]);
+    let req = request(
+        "req-blank-3",
+        vec![put(personal, Some(fx.rev(personal)), "")],
+    );
     let out = propose(&core, &req, &who()).unwrap();
     let p = proposed(&out);
-    assert_eq!(p.approvals[LONE], vec!["deletion"]);
+    assert_eq!(p.approvals[personal], vec!["deletion"]);
     let shown = get_proposal(&core, "req-blank-3").unwrap().unwrap();
     assert!(shown.manifest.as_ref().unwrap().changes[0].blanked);
     committed(&approve_proposal(&core, "req-blank-3", ApprovedVia::Tty).unwrap());
-    assert_eq!(fx.read(LONE), "");
+    assert_eq!(fx.read(personal), "");
     // Blanking or deleting a finished slice stays forbidden.
     let fx = Fixture::corpus(&[(FINISHED_SLICE, FINISHED_SLICE_TEXT)]);
     let out = fx.write(&request(
@@ -226,9 +233,13 @@ fn a_blank_payload_still_passes_text_hygiene() {
 
 #[test]
 fn a_write_never_takes_the_request_id_of_a_proposal() {
+    let personal = "Life/reading-list.md";
     let fx = Fixture::corpus(&[]);
     let core = fx.core();
-    let gated = request("req-shared", vec![put(LONE, Some(fx.rev(LONE)), "")]);
+    let gated = request(
+        "req-shared",
+        vec![put(personal, Some(fx.rev(personal)), "")],
+    );
     proposed(&propose(&core, &gated, &who()).unwrap());
     let unrelated = |id: &str| {
         request(
@@ -245,11 +256,14 @@ fn a_write_never_takes_the_request_id_of_a_proposal() {
     assert!(!fx.exists("Notes/shared-id-other.md"));
     // The owner's approval still executes the proposal.
     committed(&approve_proposal(&core, "req-shared", ApprovedVia::Tty).unwrap());
-    assert_eq!(fx.read(LONE), "");
+    assert_eq!(fx.read(personal), "");
     // A closed proposal keeps its id too.
     let fx = Fixture::corpus(&[]);
     let core = fx.core();
-    let gated = request("req-closed", vec![put(LONE, Some(fx.rev(LONE)), "")]);
+    let gated = request(
+        "req-closed",
+        vec![put(personal, Some(fx.rev(personal)), "")],
+    );
     proposed(&propose(&core, &gated, &who()).unwrap());
     withdraw_proposal(&core, "req-closed", "Not needed", SESSION)
         .unwrap()
@@ -450,7 +464,7 @@ fn a_changed_target_revision_makes_the_approval_stale() {
         vec![put(
             LONE,
             Some(fx.rev(LONE)),
-            &format!("{}\nOne more line.\n", fx.read(LONE)),
+            &format!("{}\nSee [[Notes/foo-and-bar]].\n", fx.read(LONE)),
         )],
     )));
     let out = approve_proposal(&core, "req-target", ApprovedVia::Tty).unwrap();

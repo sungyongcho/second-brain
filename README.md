@@ -20,7 +20,7 @@ rule changes and deletions wait for a human to approve the exact diff.
 
 ![Demo: init-vault, project add, search, pull, an agent's refused rule edit, propose, terminal approval and the resulting Git commit](assets/demo.gif)
 
-> Status: Release 2. Interfaces may change between releases, and there is no in-place schema
+> Status: Release 3. Interfaces may change between releases, and there is no in-place schema
 > upgrade from one release to the next (see [SECURITY.md](SECURITY.md#schema-changes)).
 
 ## Why agent memory rots
@@ -206,7 +206,7 @@ a session cookie, so the address bar carries no token.
 - [docs/install.md](docs/install.md): checking a download, a browser download on macOS, building
   from source and removing Second Brain.
 - [assets/](assets/): the mark, the architecture picture, the screenshots and the demo recording.
-- [docs/releases/r2.md](docs/releases/r2.md): what Release 2 contains and its known limits.
+- [docs/releases/r3.md](docs/releases/r3.md): what Release 3 contains and its known limits; the earlier releases are in [docs/releases/](docs/releases/).
 - [SECURITY.md](SECURITY.md): trust model, approval guard, viewer hardening and network use.
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 

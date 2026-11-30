@@ -1,6 +1,6 @@
 //! The loopback HTTP server (`server` feature). See the crate documentation for its contract.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
@@ -107,6 +107,7 @@ pub struct Ui {
     empty_grace: Option<Duration>,
     deadline: Mutex<Option<Instant>>,
     queue_check: tokio::sync::Mutex<()>,
+    notices: Mutex<VecDeque<(String, html::Notice)>>,
     bootstrap: Mutex<Option<String>>,
     /// Session token to CSRF token.
     sessions: Mutex<HashMap<String, String>>,
@@ -130,6 +131,7 @@ impl Ui {
                 empty_grace: None,
                 deadline: Mutex::new(None),
                 queue_check: tokio::sync::Mutex::new(()),
+                notices: Mutex::default(),
                 bootstrap: Mutex::new(Some(token.clone())),
                 sessions: Mutex::new(HashMap::new()),
             }),
@@ -370,48 +372,88 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     tokio::task::spawn_blocking(work).await.ok()
 }
 
-async fn proposals_page(State(ui): State<Arc<Ui>>, headers: HeaderMap) -> Response {
+#[derive(Deserialize)]
+struct ReviewQuery {
+    notice: Option<String>,
+    #[serde(default)]
+    missing: bool,
+}
+
+async fn proposals_page(
+    State(ui): State<Arc<Ui>>,
+    headers: HeaderMap,
+    Query(query): Query<ReviewQuery>,
+) -> Response {
+    review(ui, headers, None, query).await
+}
+
+async fn proposal_page(
+    State(ui): State<Arc<Ui>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<ReviewQuery>,
+) -> Response {
+    review(ui, headers, Some(id), query).await
+}
+
+async fn review(
+    ui: Arc<Ui>,
+    headers: HeaderMap,
+    id: Option<String>,
+    query: ReviewQuery,
+) -> Response {
     let Some(csrf) = ui.session(&headers) else {
         return forbidden();
     };
     let began = Instant::now();
     let worker = ui.clone();
-    let listed = blocking(move || -> Result<Vec<proposals::Proposal>, String> {
+    let loaded = blocking(move || -> Result<_, String> {
         let core = Core::open(worker.options()?).map_err(|e| e.to_string())?;
-        let ids = proposals::list_proposals(&core, true).map_err(|e| e.to_string())?;
-        let mut full = Vec::new();
-        for p in ids {
-            if let Ok(Ok(found)) = proposals::get_proposal(&core, &p.request_id) {
-                full.push(found);
+        let mut queue = proposals::list_proposals(&core, true).map_err(|e| e.to_string())?;
+        let mut index = None;
+        if let Some(id) = id {
+            let Some(i) = queue.iter().position(|p| p.request_id == id) else {
+                return Ok(None);
+            };
+            match proposals::get_proposal(&core, &id).map_err(|e| e.to_string())? {
+                Ok(p) if p.state == "pending" && p.request_id == id => queue[i] = p,
+                _ => return Ok(None),
             }
+            index = Some(i);
         }
-        Ok(full)
+        Ok(Some((queue, index)))
     })
-    .await;
-    let now = sb_core::session::now();
-    match listed {
-        Some(Ok(list)) => {
-            ui.record("proposals", true, began);
-            html(
-                StatusCode::OK,
-                html::proposals_page(&list, &csrf, now, ui.countdown()),
-            )
+    .await
+    .unwrap_or_else(|| Err("the worker failed".into()));
+    ui.record("proposals", loaded.is_ok(), began);
+    match loaded {
+        Ok(Some((queue, index))) => {
+            let notices = ui.notices.lock().unwrap();
+            let notice = notices
+                .iter()
+                .find(|(key, _)| Some(key) == query.notice.as_ref())
+                .map(|(_, n)| n);
+            let now = sb_core::session::now();
+            let body = match index {
+                Some(i) => html::proposal_page(&queue, i, &csrf, now, notice, ui.countdown()),
+                None => html::proposals_page(&queue, now, notice, query.missing, ui.countdown()),
+            };
+            html(StatusCode::OK, body)
         }
-        Some(Err(e)) => {
-            ui.record("proposals", false, began);
-            html(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                html::result_page("Proposals unavailable", false, &e, ui.countdown()),
-            )
+        Ok(None) => {
+            let destination = query.notice.and_then(|key| {
+                ui.notices
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(k, _)| k == &key)
+                    .then(|| format!("/proposals?notice={key}&missing=true"))
+            });
+            see_other(destination.as_deref().unwrap_or("/proposals?missing=true"))
         }
-        None => html(
+        Err(e) => html(
             StatusCode::INTERNAL_SERVER_ERROR,
-            html::result_page(
-                "Proposals unavailable",
-                false,
-                "the worker failed",
-                ui.countdown(),
-            ),
+            html::result_page("Proposals unavailable", false, &e, ui.countdown()),
         ),
     }
 }
@@ -486,56 +528,7 @@ async fn approve(
     if !post_allowed(&ui, &headers, &form.csrf) {
         return forbidden();
     }
-    let began = Instant::now();
-    let worker = ui.clone();
-    let done = blocking(move || -> Result<Outcome, String> {
-        let core = Core::open(worker.options()?).map_err(|e| e.to_string())?;
-        proposals::approve_proposal(&core, &id, ApprovedVia::Ui).map_err(|e| e.to_string())
-    })
-    .await;
-    ui.refresh_deadline().await;
-    match done {
-        Some(Ok(Outcome::Committed(r))) => {
-            ui.record("approve", true, began);
-            html(
-                StatusCode::OK,
-                html::result_page(
-                    "Approved",
-                    true,
-                    &format!(
-                        "Proposal {} committed as {} ({}).",
-                        r.request_id,
-                        r.commit_sha,
-                        html::count(r.changed_paths.len(), "path", "paths")
-                    ),
-                    ui.countdown(),
-                ),
-            )
-        }
-        Some(Ok(Outcome::Refused(r))) => {
-            ui.record("approve", false, began);
-            html(
-                StatusCode::CONFLICT,
-                html::result_page(
-                    "Not approved",
-                    false,
-                    &format!("{}: {} {}", r.code.as_str(), r.detail, r.next_step),
-                    ui.countdown(),
-                ),
-            )
-        }
-        Some(Err(e)) => {
-            ui.record("approve", false, began);
-            html(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                html::result_page("Not approved", false, &e, ui.countdown()),
-            )
-        }
-        None => html(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            html::result_page("Not approved", false, "the worker failed", ui.countdown()),
-        ),
-    }
+    decide(ui, id, None).await
 }
 
 async fn reject(
@@ -547,46 +540,93 @@ async fn reject(
     if !post_allowed(&ui, &headers, &form.csrf) {
         return forbidden();
     }
+    decide(ui, id, Some(form.reason)).await
+}
+
+async fn decide(ui: Arc<Ui>, id: String, rejection: Option<String>) -> Response {
     let began = Instant::now();
-    let worker = ui.clone();
-    let reason = form.reason;
-    let done = blocking(
-        move || -> Result<Result<proposals::Proposal, String>, String> {
-            let core = Core::open(worker.options()?).map_err(|e| e.to_string())?;
-            match proposals::reject_proposal(&core, &id, &reason) {
-                Ok(Ok(p)) => Ok(Ok(p)),
-                Ok(Err(r)) => Ok(Err(format!("{}: {}", r.code.as_str(), r.detail))),
-                Err(e) => Ok(Err(e.to_string())),
-            }
-        },
-    )
-    .await;
-    ui.refresh_deadline().await;
-    match done {
-        Some(Ok(Ok(p))) => {
-            ui.record("reject", true, began);
-            html(
-                StatusCode::OK,
-                html::result_page(
-                    "Rejected",
-                    true,
-                    &format!("Proposal {} was rejected.", p.request_id),
-                    ui.countdown(),
-                ),
-            )
-        }
-        Some(Ok(Err(detail))) | Some(Err(detail)) => {
-            ui.record("reject", false, began);
-            html(
-                StatusCode::CONFLICT,
-                html::result_page("Not rejected", false, &detail, ui.countdown()),
-            )
-        }
-        None => html(
+    let Ok(key) = random_token() else {
+        return html(
             StatusCode::INTERNAL_SERVER_ERROR,
-            html::result_page("Not rejected", false, "the worker failed", ui.countdown()),
-        ),
+            html::result_page(
+                "Decision unavailable",
+                false,
+                "Could not prepare the confirmation.",
+                ui.countdown(),
+            ),
+        );
+    };
+    let worker = ui.clone();
+    let action = if rejection.is_some() {
+        "reject"
+    } else {
+        "approve"
+    };
+    let done = blocking(move || -> Result<_, String> {
+        let core = Core::open(worker.options()?).map_err(|e| e.to_string())?;
+        let before = proposals::list_proposals(&core, true).map_err(|e| e.to_string())?;
+        let Some(index) = before.iter().position(|p| p.request_id == id) else {
+            return Err("That proposal is no longer pending or does not exist.".into());
+        };
+        let outcome = if let Some(reason) = rejection {
+            match proposals::reject_proposal(&core, &id, &reason) {
+                Err(e) => Err(e.to_string()),
+                Ok(Ok(_)) => Ok(format!("Rejected proposal {id}.")),
+                Ok(Err(r)) => Err(format!("{}: {}", r.code.as_str(), r.detail)),
+            }
+        } else {
+            match proposals::approve_proposal(&core, &id, ApprovedVia::Ui) {
+                Err(e) => Err(e.to_string()),
+                Ok(Outcome::Committed(r)) => Ok(format!(
+                    "Approved proposal {id}, committed as {} ({}).",
+                    r.commit_sha,
+                    html::count(r.changed_paths.len(), "path", "paths")
+                )),
+                Ok(Outcome::Refused(r)) => {
+                    Err(format!("{}: {} {}", r.code.as_str(), r.detail, r.next_step))
+                }
+            }
+        };
+        let notice = match outcome {
+            Ok(message) => html::Notice { ok: true, message },
+            Err(detail) => html::Notice {
+                ok: false,
+                message: format!("Could not {action} proposal {id}. {detail}"),
+            },
+        };
+        // Newly arrived proposals follow the reviewed one. Wrap to older entries at the end.
+        let remaining = proposals::list_proposals(&core, true);
+        let next = remaining
+            .as_ref()
+            .ok()
+            .and_then(|queue| {
+                let earlier: std::collections::HashSet<_> =
+                    before[..=index].iter().map(|p| &p.request_id).collect();
+                queue
+                    .iter()
+                    .find(|p| !earlier.contains(&p.request_id))
+                    .or(queue.first())
+            })
+            .map(html::proposal_url);
+        Ok((notice, next))
+    })
+    .await
+    .unwrap_or_else(|| Err("the worker failed".into()));
+    let (notice, next) = done.unwrap_or_else(|message| (html::Notice { ok: false, message }, None));
+    ui.record(action, notice.ok, began);
+    {
+        // Keep recent confirmations available on refresh and independent across browser tabs.
+        let mut notices = ui.notices.lock().unwrap();
+        if notices.len() == 64 {
+            notices.pop_front();
+        }
+        notices.push_back((key.clone(), notice));
     }
+    ui.refresh_deadline().await;
+    see_other(&format!(
+        "{}?notice={key}",
+        next.as_deref().unwrap_or("/proposals")
+    ))
 }
 
 fn asset(content_type: &'static str, bytes: &'static [u8]) -> Response {
@@ -631,6 +671,7 @@ pub fn router(ui: Arc<Ui>) -> Router {
         .route("/", get(index))
         .route("/auth", get(auth))
         .route("/proposals", get(proposals_page))
+        .route("/proposals/{id}", get(proposal_page))
         .route("/status", get(status_page))
         .route("/proposals/{id}/approve", post(approve))
         .route("/proposals/{id}/reject", post(reject))

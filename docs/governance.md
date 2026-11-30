@@ -64,8 +64,14 @@ servers on `127.0.0.1`; on macOS it binds `127.0.0.1`, where cookies are shared 
 (`--bind` picks a fixed loopback address). See [SECURITY.md](../SECURITY.md#local-viewer). The
 link's bootstrap token works once and is exchanged for an `HttpOnly; SameSite=Strict` session
 cookie and a `303` redirect to `/proposals`. Every private page needs that session; every route
-checks `Host`; every `POST` checks `Origin` and a per-session CSRF token. `/proposals` shows each
-pending proposal's unified diff with Approve and Reject; `/status` shows recent commits, 7- and
+checks `Host`; every `POST` checks `Origin` and a per-session CSRF token. The overview at `/proposals` lists pending proposals oldest first. Select **Review oldest proposal**
+or open an individual request. At `/proposals/{id}`, review its position, paths and unified diff,
+move to a neighboring request, or approve or reject it. A decision redirects to the next pending
+request, wrapping to the oldest when needed. The destination shows the outcome, including Core's
+reason for a refusal. When the queue is empty, the redirect opens the overview and
+`--until-empty` starts its five-second countdown.
+
+`/status` shows recent commits, 7- and
 30-day activity, top-read and never-read notes, graph counts and health findings.
 
 Every page links the README mark as its icon. The viewer serves it without a session at

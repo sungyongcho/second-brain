@@ -189,6 +189,22 @@ fn browser_origin<'a>(policy: &str, origin: &'a str) -> &'a str {
     }
 }
 
+async fn redirected(
+    ui: &Arc<Ui>,
+    response: axum::response::Response,
+    cookie: &str,
+    path: &str,
+) -> String {
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_hardened(&response);
+    let url = response.headers()[header::LOCATION].to_str().unwrap();
+    assert_eq!(url.split('?').next().unwrap(), path);
+    let page = send(ui, get(url, HOST, Some(cookie))).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_hardened(&page);
+    text(page).await
+}
+
 /// Exchanges the bootstrap token for a session cookie and returns `name=value` and the CSRF
 /// token the proposals page carries.
 async fn login(ui: &Arc<Ui>, token: &str) -> (String, String) {
@@ -210,7 +226,16 @@ async fn login(ui: &Arc<Ui>, token: &str) -> (String, String) {
         SESSION_COOKIE.len() + 1 + 64,
         "256-bit session token"
     );
-    let page = text(send(ui, get("/proposals", HOST, Some(&cookie))).await).await;
+    let overview = text(send(ui, get("/proposals", HOST, Some(&cookie))).await).await;
+    let page = if let Some((url, _)) = overview
+        .split(r#"<p><a href=""#)
+        .nth(1)
+        .and_then(|s| s.split_once('"'))
+    {
+        text(send(ui, get(url, HOST, Some(&cookie))).await).await
+    } else {
+        String::new()
+    };
     let csrf = page
         .split("name=\"csrf\" value=\"")
         .nth(1)
@@ -252,7 +277,7 @@ fn unauthenticated_requests_are_forbidden_and_the_bootstrap_works_once() {
         format!("http://127.0.0.1:{PORT}/auth?bootstrap={token}")
     );
     runtime().block_on(async {
-        for path in ["/", "/proposals", "/status"] {
+        for path in ["/", "/proposals", "/proposals/test", "/status"] {
             let response = send(&ui, get(path, HOST, None)).await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
             assert_hardened(&response);
@@ -381,11 +406,24 @@ fn the_proposals_page_escapes_the_diff_and_posts_need_origin_and_csrf() {
         assert_eq!(response.status(), StatusCode::OK);
         assert_hardened(&response);
         let page = text(response).await;
+        assert!(!page.contains("<pre") && !page.contains("<form"));
+        assert!(page.contains("Review oldest proposal"));
+        assert!(page.find("ui-approve").unwrap() < page.find("ui-reject").unwrap());
+        for id in ["unknown","ui-app"] {
+            let response = send(&ui,get(&format!("/proposals/{id}"),HOST,Some(&cookie))).await;
+            assert!(redirected(&ui,response,&cookie,"/proposals").await.contains("no longer pending"));
+        }
+        let second = text(send(&ui,get("/proposals/ui-reject",HOST,Some(&cookie))).await).await;
+        assert!(second.contains("Proposal 2 of 2") && second.contains(r#"href="/proposals/ui-approve">Previous"#));
+        let response = send(&ui,get("/proposals/ui-approve",HOST,Some(&cookie))).await;
+        assert_hardened(&response);
+        let page = text(response).await;
+        assert!(page.contains("Proposal 1 of 2") && page.contains(r#"href="/proposals/ui-reject">Next"#));
         let toggle = r#"<button type="button" id="diff-toggle" aria-describedby="diff-mode" hidden>Scroll long lines</button><span id="diff-mode" hidden>Long lines wrap.</span>"#;
         assert_eq!(page.matches(toggle).count(), 1);
         assert!(!page.contains("viewer-countdown"));
-        assert_eq!(page.matches(r#"<pre class="diff diff-wrap">"#).count(), 2);
-        assert!(page.contains("ui-approve") && page.contains("ui-reject"));
+        assert_eq!(page.matches(r#"<pre class="diff diff-wrap">"#).count(), 1);
+        assert!(!page.contains("/ui-reject/reject"));
         assert!(page.contains("-A note quoting &lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &amp; &quot;quotes&quot; verbatim."));
         assert!(!page.contains("<script>alert"));
         assert!(!page.contains("<footer"));
@@ -434,7 +472,7 @@ fn the_proposals_page_escapes_the_diff_and_posts_need_origin_and_csrf() {
         // A browser derives the `Origin` of a form post from the referrer policy of the page:
         // the header, then the page's own `<meta name="referrer">`, which overrides it. Both
         // must let the browser name its origin, or every Approve and Reject is refused.
-        let response = send(&ui, get("/proposals", HOST, Some(&cookie))).await;
+        let response = send(&ui, get("/proposals/ui-approve", HOST, Some(&cookie))).await;
         let header_policy = response.headers()[header::REFERRER_POLICY]
             .to_str()
             .unwrap()
@@ -464,8 +502,8 @@ fn the_proposals_page_escapes_the_diff_and_posts_need_origin_and_csrf() {
             ),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let page = text(response).await;
+        let page = redirected(&ui,response,&cookie,"/proposals/ui-reject").await;
+        assert!(page.contains("Proposal 1 of 1"));
         assert!(page.contains("committed as"), "{page}");
         // The page links back, and the stylesheet gives a link the colour of the theme: the
         // browser's own blue does not read on the dark background.
@@ -488,7 +526,7 @@ fn the_proposals_page_escapes_the_diff_and_posts_need_origin_and_csrf() {
             post("/proposals/ui-reject/reject", Some(&cookie), Some("http://localhost:47123"), &form),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(redirected(&ui,response,&cookie,"/proposals/ui-reject").await.contains("Could not reject"));
         assert_eq!(fx.state_of("ui-reject"), "pending");
         let response = send(
             &ui,
@@ -500,7 +538,9 @@ fn the_proposals_page_escapes_the_diff_and_posts_need_origin_and_csrf() {
             ),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::OK);
+        assert!(redirected(&ui,response,&cookie,"/proposals").await.contains("Rejected proposal ui-reject"));
+        let response = send(&ui,get("/proposals/ui-reject",HOST,Some(&cookie))).await;
+        assert!(redirected(&ui,response,&cookie,"/proposals").await.contains("no longer pending"));
         let rejected = sb_core::proposals::get_proposal(&fx.core(), "ui-reject")
             .unwrap()
             .unwrap();
@@ -520,6 +560,73 @@ fn the_proposals_page_escapes_the_diff_and_posts_need_origin_and_csrf() {
         )
         .unwrap();
     assert!(ui_calls >= 3, "{ui_calls}");
+}
+
+#[test]
+fn deciding_the_middle_advances_to_its_successor_then_wraps() {
+    let fx = Fixture::new();
+    fx.propose_delete("z-oldest", XSS);
+    fx.propose_delete("a-middle", "Notes/foo-bar-identifier.md");
+    fx.propose_delete("b-newest", "Notes/configuration-files.md");
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let (cookie, csrf) = login(&ui, &token).await;
+        let page = text(send(&ui, get("/proposals/a-middle", HOST, Some(&cookie))).await).await;
+        assert!(page.contains("Proposal 2 of 3"));
+        assert!(page.contains(r#"href="/proposals/z-oldest">Previous"#));
+        assert!(page.contains(r#"href="/proposals/b-newest">Next"#));
+        for (id, successor) in [
+            ("a-middle", "/proposals/b-newest"),
+            ("b-newest", "/proposals/z-oldest"),
+        ] {
+            let response = send(
+                &ui,
+                post(
+                    &format!("/proposals/{id}/reject"),
+                    Some(&cookie),
+                    Some(ORIGIN),
+                    &format!("csrf={csrf}&reason=Keep"),
+                ),
+            )
+            .await;
+            let url = response.headers()[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let page = redirected(&ui, response, &cookie, successor).await;
+            assert!(page.contains(&format!("Rejected proposal {id}.")));
+            let reload = text(send(&ui, get(&url, HOST, Some(&cookie))).await).await;
+            assert!(reload.contains(&format!("Rejected proposal {id}.")));
+            assert_eq!(fx.state_of(id), "withdrawn");
+        }
+    });
+}
+
+#[test]
+fn refused_approval_shows_core_reason_on_next_review() {
+    let fx = Fixture::new();
+    fx.propose_delete("first", XSS);
+    fx.propose_delete("next", "Notes/foo-bar-identifier.md");
+    fs::write(fx.root().join(XSS), "Changed since review.").unwrap();
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let (cookie, csrf) = login(&ui, &token).await;
+        let response = send(
+            &ui,
+            post(
+                "/proposals/first/approve",
+                Some(&cookie),
+                Some(ORIGIN),
+                &format!("csrf={csrf}"),
+            ),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/proposals/next").await;
+        assert!(
+            page.contains("Could not approve proposal first.") && page.contains("manual_edit"),
+            "{page}"
+        );
+    });
 }
 
 #[test]
@@ -589,6 +696,7 @@ fn until_empty_tracks_external_proposals_and_closes_after_the_last_decision() {
         assert!(!server.is_finished());
         let page = list().await;
         assert!(!page.contains("Nothing waits for approval."));
+        let page = text(send(&ui, get("/proposals/last", HOST, Some(&cookie))).await).await;
         let csrf = page
             .split("name=\"csrf\" value=\"")
             .nth(1)
@@ -606,8 +714,7 @@ fn until_empty_tracks_external_proposals_and_closes_after_the_last_decision() {
             ),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let page = text(response).await;
+        let page = redirected(&ui, response, &cookie, "/proposals").await;
         assert!(page.contains("Rejected") && page.contains(closing));
         assert!(page.contains(r#"role="status" aria-live="polite""#));
         let mut request = get("/countdown.js", HOST, Some(&cookie));

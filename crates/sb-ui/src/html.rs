@@ -135,38 +135,104 @@ fn diff_block(proposal: &Proposal) -> String {
     out
 }
 
-/// `/proposals`.
+pub fn proposal_url(p: &Proposal) -> String {
+    format!("/proposals/{}", encode_segment(&p.request_id))
+}
+
+fn kinds(p: &Proposal) -> String {
+    p.approvals
+        .values()
+        .flatten()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(|k| format!("<span>{}</span>", escape(k)))
+        .collect()
+}
+
+pub struct Notice {
+    pub ok: bool,
+    pub message: String,
+}
+
+fn render_notice(notice: Option<&Notice>) -> String {
+    let Some(n) = notice else {
+        return String::new();
+    };
+    let class = if n.ok { "notice" } else { "error" };
+    format!(
+        r#"<p class="{class}" role="status">{}</p>"#,
+        escape(&n.message)
+    )
+}
+
 pub fn proposals_page(
     proposals: &[Proposal],
-    csrf: &str,
     now: f64,
+    notice: Option<&Notice>,
+    missing: bool,
     countdown: Countdown,
 ) -> String {
-    let mut body = String::from("<h1>Pending proposals</h1>");
-    if proposals.is_empty() {
-        body.push_str("<p class=\"notice\">No proposal is waiting for review.</p>");
+    let notice = render_notice(notice);
+    let mut body = format!("<h1>Pending proposals</h1>{notice}");
+    if missing {
+        body.push_str(
+            r#"<p class="error">That proposal is no longer pending or does not exist.</p>"#,
+        );
     }
-    let mut has_diff_control = false;
-    for p in proposals {
-        let diff = diff_block(p);
-        let control = if !diff.is_empty() && !has_diff_control {
-            has_diff_control = true;
-            r#"<button type="button" id="diff-toggle" aria-describedby="diff-mode" hidden>Scroll long lines</button><span id="diff-mode" hidden>Long lines wrap.</span>"#
-        } else {
-            ""
-        };
-        let kinds: String = p
-            .approvals
-            .values()
-            .flatten()
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .map(|k| format!("<span>{}</span>", escape(k)))
-            .collect();
-        let id = escape(&p.request_id);
-        let action = encode_segment(&p.request_id);
+    if let Some(first) = proposals.first() {
         body.push_str(&format!(
-            "<section class=\"card\"><h2 class=\"mono\">{id}</h2>\
+            r#"<p><a href="{}">Review oldest proposal</a></p><ol>"#,
+            proposal_url(first)
+        ));
+        for p in proposals {
+            body.push_str(&format!(r#"<li><a href="{}">{}</a> &middot; {} &middot; {} &middot; {}<div class="kinds">{}</div></li>"#,
+                proposal_url(p), escape(&p.request_id), escape(&p.request_reason), count(p.paths.len(), "path", "paths"), age(now,p.created_at), kinds(p)));
+        }
+        body.push_str("</ol>");
+    } else {
+        body.push_str(r#"<p class="notice">No proposal is waiting for review.</p>"#);
+    }
+    page("Proposals", "/proposals", &body, countdown)
+}
+
+pub fn proposal_page(
+    queue: &[Proposal],
+    index: usize,
+    csrf: &str,
+    now: f64,
+    notice: Option<&Notice>,
+    countdown: Countdown,
+) -> String {
+    let p = &queue[index];
+    let notice = render_notice(notice);
+    let mut body = format!(
+        r#"<h1>Proposal {} of {}</h1>{notice}<nav><a href="/proposals">Back to proposals</a>"#,
+        index + 1,
+        queue.len()
+    );
+    for (neighbor, label) in [
+        (index.checked_sub(1).and_then(|i| queue.get(i)), "Previous"),
+        (queue.get(index + 1), "Next"),
+    ] {
+        if let Some(other) = neighbor {
+            body.push_str(&format!(
+                r#" &middot; <a href="{}">{label}</a>"#,
+                proposal_url(other)
+            ));
+        }
+    }
+    body.push_str("</nav>");
+    let diff = diff_block(p);
+    let control = if !diff.is_empty() {
+        r#"<button type="button" id="diff-toggle" aria-describedby="diff-mode" hidden>Scroll long lines</button><span id="diff-mode" hidden>Long lines wrap.</span>"#
+    } else {
+        ""
+    };
+    let kinds = kinds(p);
+    let id = escape(&p.request_id);
+    let action = encode_segment(&p.request_id);
+    body.push_str(&format!(
+        "<section class=\"card\"><h2 class=\"mono\">{id}</h2>\
              <p>{}</p>\
              <p class=\"meta\">Session <span class=\"mono\">{}</span> &middot; proposed {} \
              &middot; {} &middot; {}</p>\
@@ -181,18 +247,17 @@ pub fn proposals_page(
              placeholder=\"Reason for rejecting\" aria-label=\"Reason for rejecting\">\
              <button type=\"submit\" class=\"reject\">Reject</button></form>\
              </div></section>",
-            escape(&p.request_reason),
-            escape(&p.session),
-            age(now, p.created_at),
-            count(p.paths.len(), "path", "paths"),
-            count(p.rewrites, "inbound link rewrite", "inbound link rewrites"),
-            csrf = escape(csrf),
-        ));
-    }
+        escape(&p.request_reason),
+        escape(&p.session),
+        age(now, p.created_at),
+        count(p.paths.len(), "path", "paths"),
+        count(p.rewrites, "inbound link rewrite", "inbound link rewrites"),
+        csrf = escape(csrf),
+    ));
     page("Proposals", "/proposals", &body, countdown)
 }
 
-/// The page after an approval or a rejection.
+/// A private page that could not be served.
 pub fn result_page(title: &str, ok: bool, detail: &str, countdown: Countdown) -> String {
     let class = if ok { "notice" } else { "error" };
     page(
@@ -422,12 +487,12 @@ mod tests {
         assert_eq!(count(0, "path", "paths"), "0 paths");
         assert_eq!(count(1, "path", "paths"), "1 path");
         assert_eq!(count(2, "path", "paths"), "2 paths");
-        let one = proposals_page(&[proposal(1, 1)], "t", 0.0, Countdown::Disabled);
+        let one = proposal_page(&[proposal(1, 1)], 0, "t", 0.0, None, Countdown::Disabled);
         assert!(
             one.contains("&middot; 1 path &middot; 1 inbound link rewrite</p>"),
             "{one}"
         );
-        let many = proposals_page(&[proposal(2, 0)], "t", 0.0, Countdown::Disabled);
+        let many = proposal_page(&[proposal(2, 0)], 0, "t", 0.0, None, Countdown::Disabled);
         assert!(
             many.contains("&middot; 2 paths &middot; 0 inbound link rewrites</p>"),
             "{many}"

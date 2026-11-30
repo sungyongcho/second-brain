@@ -177,9 +177,9 @@ The image has no viewer and exposes no port; see [docs/cli.md](docs/cli.md#conta
 
 ## Screenshots
 
-The loopback viewer (`second-brain ui`) shows each pending proposal's full diff with Approve and
-Reject, and a local status overview. Each page uses the README mark as its browser icon.
-These were captured from the synthetic
+The loopback viewer (`second-brain ui`) lists pending proposals oldest first. Open one to review its diff, approve or
+reject it, and continue to the next. The Status page shows local activity. Each page uses the README mark as its browser icon.
+The screenshots show the earlier proposals layout and were captured from the synthetic
 [starter Vault](examples/starter-vault/) after the one-time bootstrap link had been exchanged for
 a session cookie, so the address bar carries no token.
 

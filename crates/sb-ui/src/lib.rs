@@ -13,7 +13,7 @@
 //!   consumes it atomically (a replay gets `403`), sets an in-memory session cookie
 //!   (`sb-ui-session`, `HttpOnly; SameSite=Strict; Path=/`) and answers `303 See Other` to
 //!   `/proposals`, so the token leaves the address bar and the history.
-//! - Every private route (`/`, `/proposals`, `/status` and the two `POST` actions) requires a
+//! - Every private route (`/`, `/proposals`, `/proposals/{id}`, `/status` and the two `POST` actions) requires a
 //!   session this process issued; unknown cookies, including those of other ports, get `403`.
 //! - Every `POST` also requires an exact `Origin` and the session's CSRF token in the form.
 //! - Every response carries `Cache-Control: no-store`, `Referrer-Policy: same-origin`,

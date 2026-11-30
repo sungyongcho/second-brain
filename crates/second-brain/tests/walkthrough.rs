@@ -89,6 +89,13 @@ fn approve_second(sb: &Sandbox, id2: &str, _proposal: &Value) {
     let page = http(port, "GET", "/proposals", &[("Cookie", &cookie)], "");
     assert_eq!(page.status, 200);
     assert!(page.body.contains(id2));
+    let page = http(
+        port,
+        "GET",
+        &format!("/proposals/{id2}"),
+        &[("Cookie", &cookie)],
+        "",
+    );
     let csrf = page
         .body
         .split("name=\"csrf\" value=\"")
@@ -119,7 +126,15 @@ fn approve_second(sb: &Sandbox, id2: &str, _proposal: &Value) {
         ],
         &format!("csrf={csrf}"),
     );
-    assert_eq!(approved.status, 200, "{}", approved.body);
+    assert_eq!(approved.status, 303);
+    let approved = http(
+        port,
+        "GET",
+        approved.header("location").unwrap(),
+        &[("Cookie", &cookie)],
+        "",
+    );
+    assert_eq!(approved.status, 200);
     assert!(approved.body.contains("Approved"));
     // SAFETY: signalling the child we spawned.
     unsafe {

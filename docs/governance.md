@@ -52,9 +52,9 @@ same transaction, using the session recorded on the proposal. Each write turn al
 open followups left behind for that session and a settled proposal, recording `settled`.
 A session can withdraw its own refused write by full request ID and give a one-line reason
 that is recorded on each open followup it closes. A transient refusal leaves the proposal pending and its followups open.
-`approve`, `reject` and `ui` refuse `human_presence_required` unless stdin and stdout are a
-terminal and no coding-agent marker (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION`,
-`T3_AGENT`, `CURSOR_AGENT`, `DEVIN_SESSION`, `CI`) is set; `approve` also asks for the proposal
+`approve`, `reject` and `ui` refuse `human_presence_required` when a coding-agent marker (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION`,
+`T3_AGENT`, `CURSOR_AGENT`, `DEVIN_SESSION`, `CI`) is set. All three require terminals on stdin and stdout by default.
+Only the viewer can opt out with `[ui] without_terminal`. The `approve` command also asks for the proposal
 id for a single approval. With `approve --all`, review the list and type its count. Each
 proposal gets its own decision, oldest first. An earlier commit can make a later proposal
 stale, and the batch continues after a refusal. See [SECURITY.md](../SECURITY.md) for what this guard does and does not protect against.
@@ -66,24 +66,42 @@ proposal starts it asynchronously with the inherited environment, the request id
 `SECOND_BRAIN_PROPOSAL_ID`, and all three standard streams disconnected. A replay or
 refusal skips the notification. A launch error leaves the proposal pending.
 
-To open the viewer, hand the launch to the desktop session. The viewer requires a terminal
-and refuses an environment containing an agent marker. For example, use the systemctl
-command in `config.example.toml` with this systemd user unit, `second-brain-approvals.service`,
-in a graphical session with xterm and second-brain on its PATH.
+To open the viewer from a graphical session, configure the notification and allow a
+terminal-free viewer in the owner's `config.toml`:
+
+```toml
+[governance]
+on_proposal = ["systemctl", "--user", "start", "second-brain-approvals.service"]
+
+[ui]
+without_terminal = true
+```
+
+The following systemd user unit, `second-brain-approvals.service`, opens the one-time link
+with the desktop opener. The user manager needs access to the graphical session.
 
 ```ini
 [Unit]
 Description=Review pending Second Brain proposals
 
 [Service]
-ExecStart=xterm -e second-brain ui --open
+ExecStart=second-brain ui --until-empty
 ```
-
-A launcher can start `second-brain ui --until-empty`, wait for the viewer to exit, and then close the window it opened.
 
 ## Viewer
 
-`second-brain ui` binds a loopback address only (port `0` by default) and prints a one-time link.
+`second-brain ui` binds a loopback address only (port `0` by default) and prints a one-time link
+when stdin and stdout are terminals. With `[ui] without_terminal = true`, a launch without
+either terminal sends the link directly to the opener and prints only a token-free notice.
+`ui --open` also opens the link on a terminal. Set `[ui] open` to a program followed by
+arguments, such as `["firefox", "--new-window", "{url}"]`. The viewer substitutes the URL
+wherever `{url}` appears in an argument and executes the command directly.
+
+Set `window = true` only with an opener whose process stays alive for the lifetime of the
+window. Closing that process stops the viewer. When the viewer stops on Ctrl-C, SIGTERM or
+an empty queue, it terminates and reaps that process. The default `window = false` lets a
+desktop opener hand the link to an existing browser and exit independently.
+
 On Linux each launch picks a random address in `127.0.0.0/8`, so the session cookie never reaches
 servers on `127.0.0.1`; on macOS it binds `127.0.0.1`, where cookies are shared across ports
 (`--bind` picks a fixed loopback address). See [SECURITY.md](../SECURITY.md#local-viewer). The

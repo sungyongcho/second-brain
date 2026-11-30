@@ -9,7 +9,7 @@
 //!   whatever its port. Elsewhere (macOS routes only `127.0.0.1` by default) the viewer binds
 //!   `127.0.0.1` and that cross-port boundary remains, as `SECURITY.md` documents. Every route
 //!   requires an exact `Host` of `<address>:<port>` (plus `localhost:<port>` on `127.0.0.1`).
-//! - A single-use 256-bit bootstrap token is printed once. `GET /auth?bootstrap=<token>`
+//! - A single-use 256-bit bootstrap token is printed on a terminal or passed privately to the opener. `GET /auth?bootstrap=<token>`
 //!   consumes it atomically (a replay gets `403`), sets an in-memory session cookie
 //!   (`sb-ui-session`, `HttpOnly; SameSite=Strict; Path=/`) and answers `303 See Other` to
 //!   `/proposals`, so the token leaves the address bar and the history.

@@ -17,8 +17,8 @@
 //! - [`reject_proposal`] (owner) and [`withdraw_proposal`] (proposer) settle a pending row as
 //!   `withdrawn` with a one-line reason and close its followups. A row an approval has claimed
 //!   cannot be withdrawn while that approval holds the writer lock.
-//! - [`check_human_presence`] is the accidental-self-approval guard the CLI and the viewer run
-//!   before an approval: an interactive terminal and no coding-agent environment marker.
+//! - [`check_human_presence`] guards CLI approval and rejection. The viewer checks the same
+//!   agent markers and requires a terminal unless the owner enables terminal-free launch.
 
 pub mod diff;
 
@@ -97,6 +97,17 @@ pub fn agent_marker(env: &dyn Fn(&str) -> Option<String>) -> Option<&'static str
     })
 }
 
+/// Refuse approval commands launched from a marked coding-agent environment.
+pub fn check_agent_marker(env: &dyn Fn(&str) -> Option<String>) -> Result<(), Box<Refusal>> {
+    if let Some(marker) = agent_marker(env) {
+        return Err(Box::new(Refusal::new(
+            RefusalCode::HumanPresenceRequired,
+            format!("the coding-agent environment marker {marker} is set"),
+        )));
+    }
+    Ok(())
+}
+
 /// The human-presence guard: refuses `human_presence_required` unless both standard input and
 /// standard output are terminals and no coding-agent marker is set. Same-UID processes share
 /// OS permissions; this stops accidental or helpful self-approval, not a hostile process.
@@ -105,13 +116,13 @@ pub fn check_human_presence(
     stdin_tty: bool,
     stdout_tty: bool,
 ) -> Result<(), Box<Refusal>> {
-    if let Some(marker) = agent_marker(env) {
-        return Err(Box::new(Refusal::new(
-            RefusalCode::HumanPresenceRequired,
-            format!("the coding-agent environment marker {marker} is set"),
-        )));
-    }
-    if !stdin_tty || !stdout_tty {
+    check_agent_marker(env)?;
+    require_terminal(stdin_tty && stdout_tty)
+}
+
+/// Require a terminal on both standard streams.
+pub fn require_terminal(terminal: bool) -> Result<(), Box<Refusal>> {
+    if !terminal {
         return Err(Box::new(Refusal::new(
             RefusalCode::HumanPresenceRequired,
             "standard input and standard output must both be an interactive terminal",

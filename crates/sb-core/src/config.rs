@@ -14,6 +14,11 @@
 //! [governance]                         # optional
 //! gate_all_writes = false
 //!
+//! [ui]                                 # optional: the native approval viewer
+//! without_terminal = false             # open the link privately when either stream is not a tty
+//! open = []                            # or a program and arguments containing {url}
+//! window = false                       # couple the viewer to the opener process
+//!
 //! [record]                             # optional: the record check
 //! stop = "refuse"                      # the stop hook: refuse, warn or off
 //! pre_push = "refuse"                  # the pre-push hook: refuse, warn or off
@@ -87,6 +92,15 @@ pub struct Governance {
     pub on_proposal: Vec<String>,
 }
 
+/// How the native viewer presents the one-time link.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiConfig {
+    pub without_terminal: bool,
+    pub open: Vec<String>,
+    pub window: bool,
+}
+
 /// What a gate of the record check does with unrecorded work.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -143,6 +157,7 @@ struct Raw {
     allow_non_exchange_rename: Option<bool>,
     vault: Option<VaultConfig>,
     governance: Option<Governance>,
+    ui: Option<UiConfig>,
     record: Option<RecordConfig>,
 }
 
@@ -162,6 +177,7 @@ pub struct Config {
     pub allow_non_exchange_rename: bool,
     pub vault: VaultConfig,
     pub governance: Governance,
+    pub ui: UiConfig,
     pub record: RecordConfig,
 }
 
@@ -329,6 +345,7 @@ impl Config {
                 allow_non_exchange_rename: None,
                 vault: None,
                 governance: None,
+                ui: None,
                 record: None,
             },
             env,
@@ -374,6 +391,15 @@ impl Config {
                 format!("{soft_doc_chars} is over max_doc_chars {max_doc_chars}"),
             ));
         }
+        let ui = raw.ui.unwrap_or_default();
+        if let Some((program, args)) = ui.open.split_first() {
+            if program.trim().is_empty() {
+                return Err(invalid("ui.open", "the program name is empty"));
+            }
+            if !args.iter().any(|arg| arg.contains("{url}")) {
+                return Err(invalid("ui.open", "an argument must contain {url}"));
+            }
+        }
         let mut record = raw.record.unwrap_or_default();
         for file in &mut record.instruction_files {
             *file = checked_path("record.instruction_files", file)?;
@@ -402,6 +428,7 @@ impl Config {
             allow_non_exchange_rename: raw.allow_non_exchange_rename.unwrap_or(false),
             vault: raw.vault.unwrap_or_default(),
             governance: raw.governance.unwrap_or_default(),
+            ui,
             record,
         };
         config.judge_rules()?;
@@ -473,6 +500,7 @@ mod tests {
         assert_eq!((c.context_max_logs, c.context_max_bytes), (10, 24576));
         assert!(!c.embed && !c.allow_non_exchange_rename && !c.governance.gate_all_writes);
         assert!(c.governance.on_proposal.is_empty());
+        assert_eq!(c.ui, UiConfig::default());
         assert!(c.vault.sign_in_providers.is_empty());
         assert_eq!(c.judge_rules().unwrap().providers.len(), 4);
         let xdg = Environment {
@@ -499,13 +527,33 @@ services = ['\bExample\b']
 [governance]
 gate_all_writes = true
 on_proposal = ["notify", "waiting"]
+
+[ui]
+without_terminal = true
+open = ["viewer", "--app={url}"]
+window = true
 "#;
         let c = Config::parse(text, &Environment::default()).unwrap();
         assert_eq!(c.governance.on_proposal, ["notify", "waiting"]);
+        assert!(c.ui.without_terminal && c.ui.window);
+        assert_eq!(c.ui.open, ["viewer", "--app={url}"]);
         assert!(c.embed && c.governance.gate_all_writes);
         let rules = c.judge_rules().unwrap();
         assert_eq!((rules.soft_doc_chars, rules.max_doc_chars), (4000, 9000));
         assert_eq!(rules.providers.len(), 5);
+    }
+
+    #[test]
+    fn invalid_ui_settings() {
+        for entry in [
+            r#"open = ["viewer"]"#,
+            r#"open = ["{url}", "link"]"#,
+            r#"open = ["", "{url}"]"#,
+            "unknown = true",
+        ] {
+            let text = format!("vault_path = '/v'\n[ui]\n{entry}");
+            assert!(Config::parse(&text, &env()).is_err(), "{entry}");
+        }
     }
 
     /// Both gates refuse unless the file says otherwise, and each is set alone.

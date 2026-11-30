@@ -5,8 +5,9 @@
 //! goes to stdout with exit code 0; a structured refusal goes to stdout with exit code 1; an
 //! error goes to stderr as `{"status": "error", "code": ..., "detail": ...}` with exit code 1.
 //!
-//! `approve`, `reject` and `ui` run the human-presence guard first: an interactive terminal on
-//! stdin and stdout and no coding-agent environment marker, else `human_presence_required`.
+//! An active coding-agent marker blocks `approve`, `reject` and `ui`. Each requires a terminal
+//! on stdin and stdout, except that `[ui] without_terminal` allows the viewer to send its
+//! one-time link directly to the opener when either stream lacks a terminal.
 //!
 //! `init-vault` runs before any configuration is loaded, and `hook session-start` prints
 //! nothing and exits 0 whenever it has no context to give. The two gates, `hook stop` and
@@ -252,7 +253,7 @@ enum Command {
         #[arg(long)]
         reason: String,
     },
-    /// Serve the native-only loopback viewer (interactive terminal only): on a per-launch
+    /// Serve the native-only loopback viewer on a per-launch
     /// 127.x.y.z address on Linux, on 127.0.0.1 elsewhere. Absent from builds without the
     /// `ui` feature (the container image).
     #[cfg(feature = "ui")]
@@ -1006,7 +1007,7 @@ fn mcp_docs(output: Option<&Path>) -> ExitCode {
 
 #[cfg(feature = "ui")]
 fn ui(cli: &Cli, bind: Option<&str>, port: u16, open: bool, until_empty: bool) -> ExitCode {
-    if let Err(refusal) = presence() {
+    if let Err(refusal) = proposals::check_agent_marker(&real_env) {
         print(&refusal.to_json(), cli.json, false);
         return ExitCode::FAILURE;
     }
@@ -1017,11 +1018,19 @@ fn ui(cli: &Cli, bind: Option<&str>, port: u16, open: bool, until_empty: bool) -
             return ExitCode::FAILURE;
         }
     };
+    let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if !config.ui.without_terminal
+        && let Err(refusal) = proposals::require_terminal(terminal)
+    {
+        print(&refusal.to_json(), cli.json, false);
+        return ExitCode::FAILURE;
+    }
     match sb_ui::run(
         config,
         bind,
         port,
         open,
+        terminal,
         until_empty,
         &mut std::io::stdout(),
     ) {

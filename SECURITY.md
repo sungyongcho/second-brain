@@ -39,13 +39,20 @@ Rule changes, edits of committed logs and deletions need the owner's approval: a
 `write` refuses `approval_required`, and `propose` stores the change for review. Approval happens
 through `second-brain approve <id>`, `second-brain approve --all` or the local viewer (`second-brain ui`).
 
-`approve`, `reject` and `ui` refuse `human_presence_required` unless both standard input and
+By default, `approve`, `reject` and `ui` refuse `human_presence_required` unless both standard input and
 standard output are an interactive terminal and none of these coding-agent environment markers
 is set: `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION`, `T3_AGENT`, `CURSOR_AGENT`,
 `DEVIN_SESSION`, `CI`. `approve <id>` also asks the operator to type the proposal id (or its first
 twelve characters) before it commits. Bulk approval asks for the displayed queue count. Every approved commit carries `Approved: tty` or
 `Approved: ui` and `Proposal-Id` trailers, and `second-brain status` lists Core commits whose
 trailers disagree.
+
+Setting `[ui] without_terminal = true` relaxes only the viewer's terminal requirement.
+Coding-agent markers still refuse startup, and CLI approval and rejection still require both
+terminals. Without either terminal the viewer sends its link to the opener and never prints or
+logs it. A process that launches the viewer this way cannot obtain the token from its output.
+The opener's arguments are visible to processes of the same user while it runs, and the token
+works only once. Choose an opener you trust with the link.
 
 This guard stops accidental or over-helpful self-approval by a coding agent that runs CLI
 commands on the owner's behalf. It is not isolation: any process running as the same OS user can
@@ -63,7 +70,7 @@ the live Vault under the writer lock and refuses `stale` if anything differs.
 `second-brain ui` is meant for a native host. It binds a loopback address in `127.0.0.0/8` only
 and refuses any other address; do not publish its port from a container or through a proxy.
 
-- A single-use 256-bit bootstrap token is printed once; `GET /auth?bootstrap=<token>` consumes it
+- The viewer issues a single-use 256-bit bootstrap token; `GET /auth?bootstrap=<token>` consumes it
   and sets an in-memory session cookie (`HttpOnly; SameSite=Strict; Path=/`), then redirects to
   `/proposals` so the token leaves the address bar and history. A replay gets `403`.
 - **Cookies are not isolated by port.** Under RFC 6265 a browser sends a cookie set by
@@ -72,7 +79,7 @@ and refuses any other address; do not publish its port from a container or throu
   session is a bearer credential: with it, a page's CSRF token can be read and a proposal
   approved. To keep the cookie out of other servers' reach:
   - On **Linux**, each launch binds a random address such as `127.83.4.201` (the whole
-    `127.0.0.0/8` block is loopback there) and prints a link to it. The browser keys the cookie
+    `127.0.0.0/8` block is loopback there) and uses it in the link. The browser keys the cookie
     to that address, so servers on `127.0.0.1` or on another launch's address never receive it.
     Only a process that binds the same random address and gets the browser to visit it could.
     `--bind <addr>` picks a fixed address in `127.0.0.0/8` instead.

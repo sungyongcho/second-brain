@@ -12,14 +12,15 @@ publish.workspace = true
 [features]
 default = ["server"]
 # The loopback HTTP viewer. Off, the crate keeps only the status report and HTML rendering.
-server = ["dep:axum", "dep:tokio"]
+server = ["dep:axum", "dep:tokio", "dep:libc"]
 
 [dependencies]
 sb-core.workspace = true
 sb-search.workspace = true
 rusqlite.workspace = true
 axum = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true, features = ["process"] }
+libc = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

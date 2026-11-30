@@ -38,7 +38,7 @@ second-brain --vault ~/vault proposals [list [--all] | show <id> [--no-color]]
 second-brain --vault ~/vault approve (<id> | --all)       # interactive terminal only
 second-brain --vault ~/vault reject <id> --reason "..."   # interactive terminal only
 second-brain --vault ~/vault withdraw <id> "reason"
-second-brain --vault ~/vault ui [--port 0] [--open] [--until-empty]  # interactive terminal only
+second-brain --vault ~/vault ui [--bind <addr>] [--port 0] [--open] [--until-empty]
 second-brain --vault ~/vault status
 second-brain --vault ~/vault mcp [--profile full|read-only]
 second-brain agent-instructions
@@ -49,6 +49,17 @@ second-brain --vault ~/vault embed-pending [--batch-size 32] [--max-threads N] [
 Use the full request ID to withdraw a refused write. The command closes this session's open
 followups for that request and stores the one-line reason on each closed row. Pending proposals
 also accept a unique proposal ID prefix.
+
+With stdin and stdout on terminals, `ui` prints its one-time link. Add `--open` to send it
+to the browser too. Set `without_terminal = true` under `[ui]` to allow a desktop launch.
+When either stream lacks a terminal, opening is automatic and the viewer prints only its
+address and a delivery notice. Active coding-agent markers still refuse startup.
+
+The default opener is `xdg-open` on Linux and `open` on macOS. Set `[ui] open` to a program
+and arguments, with `{url}` in at least one argument. Set `window = true` for a foreground
+window process to stop the viewer when the window closes and close the window when the viewer
+stops: SIGTERM, then SIGKILL if it is still open five seconds later. Both Ctrl-C and SIGTERM
+request graceful shutdown.
 
 With `ui --until-empty`, the viewer exits after the approval queue has been empty for five seconds. A new pending proposal cancels the countdown.
 

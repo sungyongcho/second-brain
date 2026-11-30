@@ -1913,6 +1913,7 @@ name = "sb-ui"
 version = "3.0.0"
 dependencies = [
  "axum",
+ "libc",
  "rusqlite",
  "sb-core",
  "sb-search",

@@ -2,8 +2,9 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{self, Read};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,6 +34,9 @@ pub const CSP: &str = "default-src 'none'; style-src 'self'; script-src 'self'; 
     img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 const EMPTY_GRACE: Duration = Duration::from_secs(5);
+/// How long a window may take to close after SIGTERM before it is killed: a browser saves its
+/// profile on the way out, and a killed one may offer to restore its pages on the next start.
+const WINDOW_GRACE: Duration = Duration::from_secs(5);
 
 const FONT: &[u8] = include_bytes!("../assets/courier-prime-400.woff2");
 const LOGO: &[u8] = include_bytes!("../../../assets/logo.svg");
@@ -216,7 +220,7 @@ impl Ui {
         &self.host
     }
 
-    /// The one-time URL printed at start.
+    /// The one-time URL for the terminal or the configured opener.
     pub fn bootstrap_url(&self, token: &str) -> String {
         format!("http://{}:{}/auth?bootstrap={token}", self.host, self.port)
     }
@@ -723,14 +727,49 @@ pub async fn serve(
         .await
 }
 
-/// Binds the per-launch loopback address ([`launch_host`], or `bind_host` when given; falling
-/// back to `127.0.0.1` when the per-launch address cannot be bound), prints the one-time URL to
-/// `out`, optionally opens it, and serves until Ctrl-C.
+fn open_link(settings: &sb_core::config::UiConfig, url: &str) -> io::Result<tokio::process::Child> {
+    let mut command = if let Some((program, args)) = settings.open.split_first() {
+        let mut command = tokio::process::Command::new(program);
+        command.args(args.iter().map(|arg| arg.replace("{url}", url)));
+        command
+    } else {
+        let program = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let mut command = tokio::process::Command::new(program);
+        command.arg(url);
+        command
+    };
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+async fn close_window(child: &mut tokio::process::Child) -> io::Result<()> {
+    if let Some(id) = child.id() {
+        // SAFETY: this handle owns the unreaped child, so its PID cannot be reused.
+        unsafe { libc::kill(id as libc::pid_t, libc::SIGTERM) };
+        match tokio::time::timeout(WINDOW_GRACE, child.wait()).await {
+            Ok(status) => {
+                status?;
+            }
+            Err(_) => child.kill().await?, // Tokio waits for the killed child.
+        }
+    }
+    Ok(())
+}
+
+/// Bind the viewer, deliver its bootstrap link and serve until shutdown.
 pub fn run(
     config: Config,
     bind_host: Option<&str>,
     port: u16,
     open: bool,
+    terminal: bool,
     until_empty: bool,
     out: &mut dyn std::io::Write,
 ) -> Result<(), UiError> {
@@ -755,31 +794,61 @@ pub fn run(
             .until_empty(EMPTY_GRACE);
     }
     let url = ui.bootstrap_url(&token);
-    writeln!(
-        out,
-        "Second Brain viewer on http://{host}:{port}\nOpen this one-time link (it works once):\n{url}\nPress Ctrl-C to stop."
-    )?;
-    out.flush()?;
-    if open {
-        let opener = if cfg!(target_os = "macos") {
-            "open"
-        } else {
-            "xdg-open"
-        };
-        let _ = std::process::Command::new(opener)
-            .arg(&url)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(serve(listener, ui, async {
-        let _ = tokio::signal::ctrl_c().await;
-    }))?;
-    // Let in-flight blocking work finish briefly.
+    runtime.block_on(async {
+        use tokio::signal::unix::{SignalKind, signal};
+        // Install both handlers before a window can be started or a link delivered.
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let mut terminate = signal(SignalKind::terminate())?;
+        if terminal {
+            writeln!(
+                out,
+                "Second Brain viewer on http://{host}:{port}\nOpen this one-time link (it works once):\n{url}\nPress Ctrl-C to stop."
+            )?;
+            out.flush()?;
+        }
+        let mut window = None;
+        if open || !terminal {
+            match open_link(&ui.config.ui, &url) {
+                Ok(child) if ui.config.ui.window => window = Some(child),
+                Ok(mut child) => {
+                    tokio::spawn(async move { child.wait().await });
+                }
+                // A terminal user can still follow the printed link.
+                Err(_) if terminal => (),
+                Err(error) => return Err(error),
+            }
+        }
+        let serving = async {
+            if !terminal {
+                writeln!(out, "Second Brain viewer on http://{host}:{port}. One-time link sent to opener.")?;
+                out.flush()?;
+            }
+            let (closed, window_closed) = tokio::sync::oneshot::channel::<()>();
+            let server = serve(listener, ui, async move {
+                tokio::select! {
+                    _ = interrupt.recv() => (),
+                    _ = terminate.recv() => (),
+                    _ = window_closed => (),
+                }
+            });
+            tokio::pin!(server);
+            if let Some(child) = window.as_mut() {
+                tokio::select! {
+                    result = &mut server => return result,
+                    status = child.wait() => { status?; }
+                }
+                let _ = closed.send(());
+            }
+            server.await
+        }.await;
+        if let Some(mut child) = window {
+            close_window(&mut child).await?;
+        }
+        serving
+    })?;
     runtime.shutdown_timeout(Duration::from_secs(2));
     Ok(())
 }

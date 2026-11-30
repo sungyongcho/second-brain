@@ -230,7 +230,7 @@ jobs:
             | docker run --rm -i -v sb-ci:/data second-brain:ci mcp > mcp.out
           tools=$(jq -r 'select(.id == 2) | .result.tools[].name' mcp.out | sort | tr '\n' ' ')
           echo "MCP tools served by the container: $tools"
-          test "$tools" = "context health history propose pull_note rules search_vault withdraw write "
+          test "$tools" = "context health history list_documents propose pull_note rules search_vault withdraw write "
           # The image is built without the viewer: `ui` must not exist.
           if docker run --rm -v sb-ci:/data second-brain:ci ui; then
             echo "::error::the container must not offer the viewer"

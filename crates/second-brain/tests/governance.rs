@@ -1,6 +1,6 @@
 //! Governance, observability and the full MCP registry through the compiled binary, under an
 //! isolated `HOME`: `propose`, `proposals`, `withdraw`, the human-presence guard of `approve`,
-//! `reject` and `ui`, `status`, `metrics.sqlite` privacy, the nine-tool `full` profile and the
+//! `reject` and `ui`, `status`, `metrics.sqlite` privacy, the ten-tool `full` profile and the
 //! `docs/mcp-tools.md` drift pin.
 
 use std::fs;
@@ -465,7 +465,7 @@ fn payload(response: &Value) -> (Value, bool) {
 }
 
 #[test]
-fn the_full_profile_serves_nine_tools_and_round_trips_writes() {
+fn the_full_profile_serves_ten_tools_and_round_trips_writes() {
     let env = Env::indexed();
     let note = json!({
         "request_id": "mcp-note",
@@ -521,6 +521,7 @@ fn the_full_profile_serves_nine_tools_and_round_trips_writes() {
         names,
         [
             "search_vault",
+            "list_documents",
             "pull_note",
             "context",
             "rules",
@@ -568,12 +569,12 @@ fn the_full_profile_serves_nine_tools_and_round_trips_writes() {
         )
         .unwrap();
     assert_eq!(counted, 8);
-    // The read-only profile lists six tools.
+    // The read-only profile lists seven tools.
     let (responses, _) = env.mcp(
         &["--profile", "read-only"],
         &[rpc(1, "tools/list", json!({}))],
     );
-    assert_eq!(responses[0]["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(responses[0]["result"]["tools"].as_array().unwrap().len(), 7);
 }
 
 #[test]
@@ -587,7 +588,7 @@ fn docs_mcp_tools_md_matches_the_live_registry() {
         "docs/mcp-tools.md drifted from the registry; run \
          `cargo run -p second-brain -- mcp-docs --output docs/mcp-tools.md`"
     );
-    assert!(live.contains("all 9 tools"));
+    assert!(live.contains("all 10 tools"));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tools.md");
     let out = Command::new(BIN)

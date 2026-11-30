@@ -32,7 +32,7 @@ ways every time:
 |---|---|
 | **Junk-drawer drift.** Every session appends another `notes-final-2.md`. Duplicates, stale facts and 40 KB walls of text pile up until nothing can be trusted. | Every write goes through a **document judge**: a fixed Vault schema (areas, roles, frontmatter), wikilink checks, an 8,000-character soft limit that advises splitting and a 16,000-character hard limit that refuses growth. `health` reports stale verification, stale slices, orphans and broken anchors. |
 | **Concurrent write collisions.** Two agents and an Obsidian window save the same file; one edit silently wins. | One **writer lock**, revision-checked change sets and atomic file exchange (`renameat2(RENAME_EXCHANGE)` / `renamex_np(RENAME_SWAP)`). If a person saves while Core is publishing, the person's bytes stay and Core's are kept as a held save. Every turn is one Git commit; `recover` finishes an interrupted turn. |
-| **Tool silos.** Claude Code, Codex, Cursor, Devin and Antigravity each keep a private memory that the others never see. | **One Vault, one stdio MCP server** with nine tools, plus a CLI and a session-start hook. Any MCP client reads and writes the same Markdown and Git history. |
+| **Tool silos.** Claude Code, Codex, Cursor, Devin and Antigravity each keep a private memory that the others never see. | **One Vault, one stdio MCP server** with ten tools, plus a CLI and a session-start hook. Any MCP client reads and writes the same Markdown and Git history. |
 | **Context bloat.** "Just load the whole memory" burns the context window on irrelevant notes. | **Two-stage retrieval**: `search_vault` returns compact previews (path, revision, best section, route), `pull_note` reads one section or line span. Search fuses three axes: BM25 lanes, structural graph Personalized PageRank over wikilinks, and optional pure-Rust cosine over local embeddings. |
 | **Silent, black-box neglect.** Nobody notices that an agent rewrote the rules, or that half the notes were never read. | **Human-gated governance**: rule edits, log edits and deletions become proposals with a full unified diff, approved only at an interactive terminal or in the loopback viewer, and committed with `Approved:` and `Proposal-Id:` trailers. **Local observability** (`metrics.sqlite`, `status`, `/status`) shows activity per client and tool, top-read and never-read notes, without storing queries or note text. |
 
@@ -196,7 +196,7 @@ a session cookie, so the address bar carries no token.
 - [docs/governance.md](docs/governance.md): what needs approval, and the loopback viewer.
 - [docs/setup-agents.md](docs/setup-agents.md): connect Claude Code, Codex, Cursor, Devin,
   Antigravity and other MCP clients.
-- [docs/mcp-tools.md](docs/mcp-tools.md): the nine MCP tools and their input schemas, generated
+- [docs/mcp-tools.md](docs/mcp-tools.md): the ten MCP tools and their input schemas, generated
   from the live registry.
 - [docs/hooks.md](docs/hooks.md): the index-only session-start hook, and the record check
   with its stop and pre-push gates.

@@ -14,6 +14,7 @@ pub mod eligible;
 pub mod fuse;
 pub mod graph;
 pub mod lexical;
+pub mod list;
 pub mod pull;
 pub mod query;
 pub mod search;

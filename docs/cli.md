@@ -200,7 +200,13 @@ resolves them (symlinked ancestors followed, `..` applied), so state and snapsho
 inside the Vault. `init-vault --write-config` validates the configuration before it creates
 anything and writes the resolved paths, so its printed `next_step` works.
 
-## Search and pull
+## List, search and pull
+
+`second-brain list Devices` lists all readable Markdown documents below that area, sorted by path,
+with each role and H1 title followed by the total. Supply a folder such as
+`Devices/workstation` to narrow the list, or add `--role note`. A valid folder with no
+matches has total zero. The global `--json` returns the documents and total. Listing reads the live Vault, including
+readable documents with validation findings. A missing H1 gives an empty title.
 
 `search` returns compact previews (`path`, `revision`, `best_section`, `score`, `route`,
 `outbound_links`, plus `unsearched`, `vectors_used` and `index_stale`); `pull` (alias `read`)
@@ -213,9 +219,9 @@ it.
 
 ## MCP server
 
-`mcp` serves nine tools over stdio (JSON-RPC 2.0, one message per line): the read tools
-`search_vault`, `pull_note`, `context`, `rules`, `history` and `health`, plus `write`, `propose`
-and `withdraw` under the default `full` profile; `--profile read-only` serves the six read tools.
+`mcp` serves ten tools over stdio (JSON-RPC 2.0, one message per line): the read tools
+`search_vault`, `list_documents`, `pull_note`, `context`, `rules`, `history` and `health`, plus `write`, `propose`
+and `withdraw` under the default `full` profile; `--profile read-only` serves the seven read tools.
 `agent-instructions` prints the Markdown memory block in the [agent setup guide](setup-agents.md)
 without loading a configuration or opening a Vault.
 

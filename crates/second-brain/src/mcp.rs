@@ -1,7 +1,7 @@
 //! `second-brain mcp`: the local stdio MCP server (JSON-RPC 2.0, one message per line).
 //!
 //! - The tool registry ([`TOOLS`]) names each tool's profiles. `full` (the default) serves all
-//!   nine tools; `read-only` serves the six read tools, without `write`, `propose` and
+//!   ten tools; `read-only` serves the seven read tools, without `write`, `propose` and
 //!   `withdraw`. [`docs`] renders `docs/mcp-tools.md` from the same registry.
 //! - Each call is counted in `metrics.sqlite` (best effort) under the client label from
 //!   `--client`, else the `clientInfo.name` of `initialize`, normalized to the bounded set.
@@ -27,7 +27,7 @@ pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-2
 /// A tool profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Profile {
-    /// The six read tools.
+    /// The seven read tools.
     ReadOnly,
     /// Every tool, writes included.
     Full,
@@ -54,6 +54,13 @@ pub const TOOLS: &[Tool] = &[
         profiles: BOTH,
         schema: search_schema,
         call: call_search,
+    },
+    Tool {
+        name: "list_documents",
+        description: "List documents under a Vault area or folder in path order, with path, role, title and filtered total. Pass next_offset as offset until it is null.",
+        profiles: BOTH,
+        schema: list_schema,
+        call: call_list,
     },
     Tool {
         name: "pull_note",
@@ -160,6 +167,32 @@ fn search_schema() -> Json {
         "required": ["query"],
         "additionalProperties": false
     })
+}
+
+const LIST_LIMIT: usize = 50;
+const LIST_MAX: usize = 200;
+
+fn list_schema() -> Json {
+    json!({"type":"object", "properties":{
+        "prefix":{"type":"string","description":"Vault area or relative folder, e.g. Devices/workstation."},
+        "role":{"type":"string","enum":sb_search::search::role_names()},
+        "offset":{"type":"integer","minimum":0,"default":0},
+        "limit":{"type":"integer","minimum":1,"maximum":LIST_MAX,"default":LIST_LIMIT}
+    },"required":["prefix"],"additionalProperties":false})
+}
+
+fn call_list(ctx: &Ctx, args: &Map<String, Json>) -> Result<Output, Failure> {
+    let limit = opt_uint(args, "limit")?.unwrap_or(LIST_LIMIT);
+    if !(1..=LIST_MAX).contains(&limit) {
+        return Err(invalid(format!("limit must be between 1 and {LIST_MAX}")));
+    }
+    tools::list(
+        ctx,
+        &req_str(args, "prefix")?,
+        opt_str(args, "role")?.as_deref(),
+        opt_uint(args, "offset")?.unwrap_or(0),
+        Some(limit),
+    )
 }
 
 fn pull_schema() -> Json {

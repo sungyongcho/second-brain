@@ -194,6 +194,7 @@ fn a_read_only_stdio_round_trip() {
         names,
         [
             "search_vault",
+            "list_documents",
             "pull_note",
             "context",
             "rules",
@@ -592,5 +593,92 @@ fn published_schema_constraints_are_enforced() {
         ok.status.success(),
         "{}",
         String::from_utf8_lossy(&ok.stderr)
+    );
+}
+
+#[test]
+fn list_an_area_folder_and_filtered_pages() {
+    let env = Env::indexed();
+    let folder = "Devices/workstation";
+    fs::create_dir(env.root().join("Devices/workstation-old")).unwrap();
+    fs::write(
+        env.root().join("Devices/workstation-old/spare.md"),
+        "# Spare\n",
+    )
+    .unwrap();
+    fs::write(env.root().join(folder).join("inventory.base"), "views: []").unwrap();
+    // Pull can read UTF-8 Markdown even when the index rejects its frontmatter.
+    let rejected = "Devices/workstation-old/rejected.md";
+    fs::write(env.root().join(rejected), "---\n[broken\n---\n# Rejected\n").unwrap();
+    fs::write(
+        env.root().join("Devices/workstation-old/unreadable.md"),
+        [0xff],
+    )
+    .unwrap();
+    assert!(env.run(&["pull", rejected]).status.success());
+    let area = stdout(&env.run(&["list", "Devices"]));
+    assert_eq!(area["total"], 4);
+    assert_eq!(area["documents"][0]["path"], rejected);
+    let list = stdout(&env.run(&["list", folder]));
+    assert_eq!(
+        list["documents"],
+        json!([
+            {"path":"Devices/workstation/workstation-change-history.md","role":"note","title":"Workstation Change History"},
+            {"path":"Devices/workstation/workstation.md","role":"note","title":"Workstation"}
+        ])
+    );
+    let calls = [0, 1, 2].map(|offset| {
+        call(
+            offset + 1,
+            "list_documents",
+            json!({
+                "prefix":folder,"role":"note","limit":1,"offset":offset
+            }),
+        )
+    });
+    let (responses, _) = converse(&env, &["--profile", "read-only"], &calls);
+    assert_eq!(responses.len(), 3);
+    for (i, response) in responses.iter().enumerate() {
+        let (page, error) = tool_payload(response);
+        assert!(!error);
+        assert_eq!(page["total"], 2);
+        assert_eq!(
+            page["documents"],
+            json!(&list["documents"].as_array().unwrap()[i..(i + 1).min(2)])
+        );
+        assert_eq!(
+            page["next_offset"],
+            if i == 0 { json!(1) } else { Value::Null }
+        );
+    }
+    let hubs = stdout(&env.run(&["list", "Projects", "--role", "hub"]));
+    assert!(hubs["total"].as_u64().unwrap() > 0);
+    assert!(
+        hubs["documents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["role"] == "hub")
+    );
+    let empty = stdout(&env.run(&["list", "Devices/absent"]));
+    assert_eq!(empty["documents"], json!([]));
+    assert_eq!(empty["total"], 0);
+    for invalid in ["", "Elsewhere", "Devices/../Notes", ".obsidian"] {
+        assert!(!env.run(&["list", invalid]).status.success());
+    }
+    let text = env
+        .vault
+        .env()
+        .command(BIN)
+        .arg("--vault")
+        .arg(env.root())
+        .arg("--state")
+        .arg(env.state.path().join("state"))
+        .args(["list", folder])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(text.stdout).unwrap(),
+        "Devices/workstation/workstation-change-history.md\tnote\tWorkstation Change History\nDevices/workstation/workstation.md\tnote\tWorkstation\nTotal: 2\n"
     );
 }

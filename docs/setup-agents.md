@@ -17,9 +17,9 @@ second-brain doctor
 the configurations below. The examples rely on the default configuration file; add
 `"--config", "/path/to/config.toml"` before `"mcp"` otherwise.
 
-The `full` profile (default) serves nine tools: `search_vault`, `pull_note`, `context`, `rules`,
+The `full` profile (default) serves ten tools: `search_vault`, `list_documents`, `pull_note`, `context`, `rules`,
 `history`, `health`, `write`, `propose` and `withdraw`. `--profile read-only` serves the first
-six. [mcp-tools.md](mcp-tools.md) documents each tool.
+seven. [mcp-tools.md](mcp-tools.md) documents each tool.
 
 Approvals never happen through MCP: an agent can `propose`, and only the owner approves, in a
 terminal (`second-brain approve <id>`) or the native viewer (`second-brain ui`).
@@ -161,7 +161,8 @@ reads (`AGENTS.md`, `CLAUDE.md` or Cursor rules) if the block is missing.
   nothing a later session needs in a client's own memory.
 - At the start of work on a project, call `context` with the project owner (for example
   `Projects/billing`). Before answering from what you remember about a project, read it:
-  `search_vault`, then `pull_note`; never guess a revision.
+  `search_vault`, then `pull_note`; never guess a revision. To enumerate an area or folder, page through
+  `list_documents`.
 - When a task ends, record once what the project must remember: a decision and its reason, a
   change and where it stands, a fact that will be needed again. Do not record what the
   repository itself says.

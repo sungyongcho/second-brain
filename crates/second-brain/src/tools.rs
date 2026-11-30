@@ -132,6 +132,17 @@ pub fn search(ctx: &Ctx, req: &SearchRequest) -> Result<Output, Failure> {
     Ok(Output::Done(with_status("ok", to_json(found))))
 }
 
+pub fn list(
+    ctx: &Ctx,
+    prefix: &str,
+    role: Option<&str>,
+    offset: usize,
+    limit: Option<usize>,
+) -> Result<Output, Failure> {
+    let page = sb_search::list::list_documents(&ctx.options()?, prefix, role, offset, limit)?;
+    Ok(Output::Done(with_status("ok", to_json(page))))
+}
+
 pub fn pull(ctx: &Ctx, req: &PullRequest) -> Result<Output, Failure> {
     Ok(match sb_search::pull_note(&ctx.options()?, req)? {
         PullOutcome::Pulled(p) => {

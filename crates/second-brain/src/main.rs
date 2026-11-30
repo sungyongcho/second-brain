@@ -319,6 +319,12 @@ enum Command {
         #[arg(long)]
         include_finished: bool,
     },
+    /// List the documents under a Vault area or folder in path order.
+    List {
+        prefix: String,
+        #[arg(long)]
+        role: Option<String>,
+    },
     /// Stage-2 reader: a whole document, one section, or a line span.
     #[command(alias = "read")]
     Pull {
@@ -788,6 +794,7 @@ fn read_tool(ctx: &Ctx, command: &Command) -> Result<Output, Failure> {
         Command::Health { owner } => tools::health(ctx, owner.as_deref()),
         Command::History { path, limit } => tools::history(ctx, path, *limit),
         Command::Rules { path } => tools::rules(ctx, path),
+        Command::List { prefix, role } => tools::list(ctx, prefix, role.as_deref(), 0, None),
         Command::Search {
             query,
             scope,
@@ -963,6 +970,7 @@ fn tool_name(command: &Command) -> Option<&'static str> {
         Command::History { .. } => "history",
         Command::Recover => "recover",
         Command::Rules { .. } => "rules",
+        Command::List { .. } => "list",
         Command::Search { .. } => "search",
         Command::Pull { .. } => "pull",
         Command::EmbedPending { .. } => "embed-pending",
@@ -1278,7 +1286,22 @@ fn finish(cli: &Cli, result: Result<Printed, Failure>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Printed::Output(Output::Done(value))) => {
-            print(&value, cli.json, false);
+            if matches!(cli.command, Command::List { .. }) && !cli.json {
+                for doc in value["documents"]
+                    .as_array()
+                    .expect("list returns documents")
+                {
+                    println!(
+                        "{}\t{}\t{}",
+                        doc["path"].as_str().unwrap(),
+                        doc["role"].as_str().unwrap(),
+                        doc["title"].as_str().unwrap()
+                    );
+                }
+                println!("Total: {}", value["total"]);
+            } else {
+                print(&value, cli.json, false);
+            }
             ExitCode::SUCCESS
         }
         Ok(Printed::Output(Output::Refused(value))) => {

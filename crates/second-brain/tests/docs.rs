@@ -1,6 +1,6 @@
 //! Documentation checks: the published docs stay true to the binary and the repository.
 //!
-//! - `docs/mcp-tools.md` matches what the compiled binary renders and serves (nine tools).
+//! - `docs/mcp-tools.md` matches what the compiled binary renders and serves (ten tools).
 //! - `init-vault` writes exactly `examples/starter-vault/`, byte for byte.
 //! - Every picture `README.md` shows, in Markdown or in HTML, exists under `assets/`, is a real
 //!   PNG, GIF or self-contained SVG and stays under 3 MiB; every file under `assets/` is shown.
@@ -127,7 +127,7 @@ fn the_mcp_reference_matches_the_live_binary() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(served.len(), 9, "{served:?}");
+    assert_eq!(served.len(), 10, "{served:?}");
 
     // The table and the per-tool sections list exactly the served tools, in order.
     let row = Regex::new(r"(?m)^\| (\d+) \| `([a-z_]+)` \|").unwrap();

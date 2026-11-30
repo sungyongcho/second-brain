@@ -26,7 +26,7 @@ second-brain backup [--dest <dir>] [--verify-restore] [--retain N]
 second-brain --vault ~/vault --state ~/.local/state/second-brain index [--rebuild]
 second-brain --vault ~/vault health [owner]
 second-brain --vault ~/vault context [owner] [--index-only]
-second-brain --vault ~/vault rules Notes/topic.md
+second-brain --vault ~/vault rules <path>... [--known <revision>]...
 second-brain --vault ~/vault history Notes/topic.md --limit 20
 echo '{"request_id": "...", "reason": "...", "changes": [...]}' | second-brain --vault ~/vault write -
 second-brain --vault ~/vault recover
@@ -100,6 +100,16 @@ outlived `followup_ttl_days`, is not open work. Where a process cannot be inspec
 release that derives other rows from the same documents needs no `--rebuild`: the index records
 the version of its projection, and the first `index`, write or live read of the new binary
 rebuilds an index that an earlier release projected. Until then `index_stale` is true.
+
+## Rules
+
+Pass one or more Vault document paths. Each entry in `paths` gives the requested path,
+role, role card and ordered list of rule file paths. Look up each rule in the shared
+`files` object by path. An `included` entry carries its revision and text. Repeat
+`--known <revision>` for rule revisions already read during this task. An exact match
+returns `omitted` with its revision. A changed file returns its current text and revision.
+A required file can be `missing` or `unreadable` (with detail). An absent optional
+owner rule does not appear in the list.
 
 ## History
 

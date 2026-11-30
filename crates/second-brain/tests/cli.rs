@@ -143,9 +143,30 @@ fn every_command_runs_end_to_end() {
     assert_eq!(owner["logs_truncated"], false);
 
     let rules = ok(&env.run(&["rules", "Notes/new-note.md"]));
-    assert_eq!(rules["role"], "note");
-    assert_eq!(rules["files"][0]["path"], "PRINCIPAL.md");
-    assert!(rules["card"].as_str().unwrap().starts_with("# Role: note"));
+    assert_eq!(rules["paths"][0]["role"], "note");
+    assert_eq!(rules["paths"][0]["files"][0], "PRINCIPAL.md");
+    assert!(
+        rules["paths"][0]["card"]
+            .as_str()
+            .unwrap()
+            .starts_with("# Role: note")
+    );
+
+    let revision = rules["files"]["PRINCIPAL.md"]["revision"].as_str().unwrap();
+    let batch = ok(&env.run(&[
+        "rules",
+        "Notes/a.md",
+        "Notes/b.md",
+        "--known",
+        revision,
+        "--known",
+        "stale",
+    ]));
+    assert_eq!(batch["paths"][1]["path"], "Notes/b.md");
+    assert_eq!(
+        batch["files"]["PRINCIPAL.md"],
+        json!({"status":"omitted","revision":revision})
+    );
 
     // A write from stdin commits; the same id with another input is a refusal on stdout.
     let request = json!({

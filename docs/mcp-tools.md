@@ -10,7 +10,7 @@
 | 2 | `list_documents` | read-only, full | List documents under a Vault area or folder in path order, with path, role, title and filtered total. |
 | 3 | `pull_note` | read-only, full | Stage-2 reader: a whole document (up to 64 KiB, with revision, committed flag and links), one section by breadcrumb, or a 1-based inclusive line span. |
 | 4 | `context` | read-only, full | Without owner: the owners, pending proposals and open followups. |
-| 5 | `rules` | read-only, full | The rule documents (PRINCIPAL.md, System rules, owner RULES.md) and the role card that apply to a path. |
+| 5 | `rules` | read-only, full | Role cards and ordered rule paths for one or more documents. |
 | 6 | `history` | read-only, full | A document's commits, newest first, across moves and retirements. |
 | 7 | `health` | read-only, full | Errors and advisories (stale verification, stale slices, oversized notes, broken anchors, orphan notes, open followups), for the Vault or one owner. |
 | 8 | `write` | full | Atomically judge and commit a change set (put, move, delete) built on the revisions you read; updates the index synchronously and returns the receipt with soft-limit advisories. |
@@ -196,7 +196,7 @@ Input schema:
 
 Profiles: `read-only`, `full`
 
-The rule documents (PRINCIPAL.md, System rules, owner RULES.md) and the role card that apply to a path.
+Role cards and ordered rule paths for one or more documents. Each rule file appears once. Known revisions are marked omitted.
 
 Input schema:
 
@@ -204,12 +204,23 @@ Input schema:
 {
   "additionalProperties": false,
   "properties": {
-    "path": {
-      "type": "string"
+    "known": {
+      "description": "Rule revisions already read in this task.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "paths": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
     }
   },
   "required": [
-    "path"
+    "paths"
   ],
   "type": "object"
 }

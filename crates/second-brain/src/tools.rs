@@ -187,8 +187,8 @@ pub fn history(ctx: &Ctx, path: &str, limit: usize) -> Result<Output, Failure> {
     Ok(Output::Done(with_status("ok", to_json(report))))
 }
 
-pub fn rules(ctx: &Ctx, path: &str) -> Result<Output, Failure> {
-    let answer = rules::rules(&ctx.config, path)?;
+pub fn rules(ctx: &Ctx, paths: &[String], known: &[String]) -> Result<Output, Failure> {
+    let answer = rules::rules(&ctx.config, paths, known)?;
     Ok(Output::Done(with_status("ok", to_json(answer))))
 }
 

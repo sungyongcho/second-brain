@@ -82,10 +82,9 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "rules",
-        description: "The rule documents (PRINCIPAL.md, System rules, owner RULES.md) and the \
-                      role card that apply to a path.",
+        description: "Role cards and ordered rule paths for one or more documents. Each rule file appears once. Known revisions are marked omitted.",
         profiles: BOTH,
-        schema: path_schema,
+        schema: rules_schema,
         call: call_rules,
     },
     Tool {
@@ -218,11 +217,14 @@ fn owner_schema() -> Json {
     })
 }
 
-fn path_schema() -> Json {
+fn rules_schema() -> Json {
     json!({
         "type": "object",
-        "properties": {"path": {"type": "string"}},
-        "required": ["path"],
+        "properties": {
+            "paths": {"type":"array","items":{"type":"string"},"minItems":1},
+            "known": {"type":"array","items":{"type":"string"},"description":"Rule revisions already read in this task."}
+        },
+        "required": ["paths"],
         "additionalProperties": false
     })
 }
@@ -377,7 +379,14 @@ fn call_context(ctx: &Ctx, args: &Map<String, Json>) -> Result<Output, Failure> 
 }
 
 fn call_rules(ctx: &Ctx, args: &Map<String, Json>) -> Result<Output, Failure> {
-    tools::rules(ctx, &req_str(args, "path")?)
+    #[derive(serde::Deserialize)]
+    struct Args {
+        paths: Vec<String>,
+        #[serde(default)]
+        known: Vec<String>,
+    }
+    let input: Args = serde_json::from_value(Json::Object(args.clone())).map_err(invalid)?;
+    tools::rules(ctx, &input.paths, &input.known)
 }
 
 fn call_history(ctx: &Ctx, args: &Map<String, Json>) -> Result<Output, Failure> {

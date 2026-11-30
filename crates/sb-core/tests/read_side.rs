@@ -958,30 +958,65 @@ fn index_only_context_before_any_index() {
 fn rules_resolve_live_files_and_the_role_card() {
     let plans = "# Plan Rules\n\nHow plans and slices move.\n";
     let fx = Fixture::corpus(&[("System/rules/plans.md", plans)]);
-    let answer = rules_with(&fx.root(), 8_000, 16_000, TOKENIZER).unwrap();
-    let files: Vec<&str> = answer.files.iter().map(|f| f.path.as_str()).collect();
+    use sb_core::rules::RuleFile;
+    let paths = [TOKENIZER.into(), "Notes/a.md".into(), "Notes/b.md".into()];
+    let answer = rules_with(&fx.root(), 8_000, 16_000, &paths, &[]).unwrap();
+    let slice = &answer.paths[0];
     assert_eq!(
-        files,
+        slice.files,
         [
             "PRINCIPAL.md",
             "System/rules/shared.md",
             "System/rules/plans.md",
+            "System/rules/Projects.md",
             "Projects/acme-api/RULES.md"
         ]
     );
-    assert_eq!(answer.missing, ["System/rules/Projects.md"]);
-    assert_eq!(answer.role, "slice");
-    assert!(answer.card.starts_with("# Role: slice\n"));
-    assert_eq!(answer.files[2].text, plans);
-    assert_eq!(answer.files[2].revision, fx.rev("System/rules/plans.md"));
-    // Live disk text, uncommitted edits included.
-    fx.edit("PRINCIPAL.md", "# Principal\n\nEdited just now.\n");
-    let answer = rules_with(&fx.root(), 8_000, 16_000, "Notes/a.md").unwrap();
-    assert_eq!(answer.files[0].text, "# Principal\n\nEdited just now.\n");
-    assert_eq!(answer.missing, ["System/rules/Notes.md"]);
-    assert_eq!(answer.role, "note");
+    assert_eq!(slice.role, "slice");
+    assert!(slice.card.starts_with("# Role: slice\n"));
+    assert_eq!(answer.paths[1].role, "note");
+    assert_eq!(
+        answer.paths[1].files,
+        [
+            "PRINCIPAL.md",
+            "System/rules/shared.md",
+            "System/rules/Notes.md"
+        ]
+    );
+    assert_eq!(answer.paths[1].files, answer.paths[2].files);
+    assert_eq!(answer.files.len(), 6);
+    assert_eq!(answer.files["System/rules/Projects.md"], RuleFile::Missing);
+    assert_eq!(
+        answer.files["System/rules/plans.md"],
+        RuleFile::Included {
+            revision: fx.rev("System/rules/plans.md"),
+            text: plans.into()
+        }
+    );
+
+    let shared = fx.rev("System/rules/shared.md");
+    let known = [fx.rev("PRINCIPAL.md"), shared.clone()];
+    let edited = "# Principal\n\nEdited just now.\n";
+    fx.edit("PRINCIPAL.md", edited);
+    std::fs::write(fx.root().join("System/rules/Notes.md"), [0xff]).unwrap();
+    let answer = rules_with(&fx.root(), 8_000, 16_000, &paths[1..2], &known).unwrap();
+    assert_eq!(
+        answer.files["System/rules/shared.md"],
+        RuleFile::Omitted { revision: shared }
+    );
+    assert_eq!(
+        answer.files["PRINCIPAL.md"],
+        RuleFile::Included {
+            revision: fx.rev("PRINCIPAL.md"),
+            text: edited.into()
+        }
+    );
     assert!(matches!(
-        rules_with(&fx.root(), 8_000, 16_000, "../x.md"),
+        answer.files["System/rules/Notes.md"],
+        RuleFile::Unreadable { .. }
+    ));
+    assert!(matches!(
+        rules_with(&fx.root(), 8_000, 16_000, &["../x.md".into()], &[]),
         Err(QueryError::InvalidPath(_))
     ));
 }

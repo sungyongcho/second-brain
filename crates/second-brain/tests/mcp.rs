@@ -157,7 +157,11 @@ fn a_read_only_stdio_round_trip() {
                 json!({"path": "Notes/repeated-headings.md", "start_line": 7, "end_line": 9}),
             ),
             call(6, "context", json!({})),
-            call(7, "rules", json!({"path": "Notes/x.md"})),
+            call(
+                7,
+                "rules",
+                json!({"paths": ["Notes/x.md","Life/y.md"], "known":["stale"]}),
+            ),
             call(
                 8,
                 "history",
@@ -232,6 +236,31 @@ fn a_read_only_stdio_round_trip() {
     assert_eq!(responses[11]["error"]["code"], -32601);
     assert_eq!(responses[12]["result"], json!({}));
     assert_eq!(responses[13]["error"]["code"], -32700);
+}
+
+#[test]
+fn rules_batch_matches_the_cli_and_rejects_the_old_shape() {
+    let env = Env::indexed();
+    let first = stdout(&env.run(&["rules", "Notes/a.md"]));
+    let known = first["files"]["PRINCIPAL.md"]["revision"].as_str().unwrap();
+    let cli = stdout(&env.run(&["rules", "Notes/a.md", "Life/b.md", "--known", known]));
+    let (responses, out) = converse(
+        &env,
+        &["--profile", "read-only"],
+        &[
+            call(
+                1,
+                "rules",
+                json!({"paths":["Notes/a.md","Life/b.md"], "known":[known]}),
+            ),
+            call(2, "rules", json!({"path":"Notes/a.md"})),
+        ],
+    );
+    assert!(out.status.success());
+    assert_eq!(tool_payload(&responses[0]), (cli, false));
+    let (old, error) = tool_payload(&responses[1]);
+    assert!(error);
+    assert_eq!(old["code"], "invalid_request");
 }
 
 #[test]
@@ -390,7 +419,10 @@ fn unknown_tool_arguments_are_refused_on_every_tool() {
         ),
         ("pull_note", json!({"path": "Notes/x.md", "sectionn": "A"})),
         ("context", json!({"owner": "Projects/a", "extra": 1})),
-        ("rules", json!({"path": "Projects/a/a.md", "extra": true})),
+        (
+            "rules",
+            json!({"paths": ["Projects/a/a.md"], "extra": true}),
+        ),
         ("history", json!({"path": "Projects/a/a.md", "since": "x"})),
         ("health", json!({"verbose": true})),
         (
@@ -518,7 +550,8 @@ fn published_schema_constraints_are_enforced() {
             json!({"path": "Notes/x.md", "start_line": 0}),
             "start_line must be at least 1",
         ),
-        ("rules", json!({}), "path is required"),
+        ("rules", json!({}), "paths is required"),
+        ("rules", json!({"paths":[]}), "at least 1"),
         ("context", json!({"owner": 7}), "owner must be string"),
     ];
     let lines: Vec<String> = cases

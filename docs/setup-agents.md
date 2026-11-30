@@ -166,7 +166,8 @@ reads (`AGENTS.md`, `CLAUDE.md` or Cursor rules) if the block is missing.
 - When a task ends, record once what the project must remember: a decision and its reason, a
   change and where it stands, a fact that will be needed again. Do not record what the
   repository itself says.
-- Before writing, call `rules` for the target path and follow its answer. Write durable notes
+- Before writing, call `rules` with all target `paths` and follow each role card and applicable file.
+  Pass `known` only for revisions already read in this task. Write durable notes
   in English.
 - When `write` answers `approval_required`, send the same change set with `propose` and ask the
   owner to approve it.

@@ -297,8 +297,14 @@ enum Command {
     },
     /// Finish an interrupted write turn.
     Recover,
-    /// The rule documents and the role card for a path.
-    Rules { path: String },
+    /// The applicable rules and role card for each Vault path.
+    Rules {
+        #[arg(required = true, num_args = 1..)]
+        paths: Vec<String>,
+        /// Omit the body of this already-read revision (repeatable).
+        #[arg(long, value_name = "REVISION")]
+        known: Vec<String>,
+    },
     /// Stage-1 hybrid search: compact previews, never full bodies.
     Search {
         /// The query (several words are joined with spaces).
@@ -793,7 +799,7 @@ fn read_tool(ctx: &Ctx, command: &Command) -> Result<Output, Failure> {
         }
         Command::Health { owner } => tools::health(ctx, owner.as_deref()),
         Command::History { path, limit } => tools::history(ctx, path, *limit),
-        Command::Rules { path } => tools::rules(ctx, path),
+        Command::Rules { paths, known } => tools::rules(ctx, paths, known),
         Command::List { prefix, role } => tools::list(ctx, prefix, role.as_deref(), 0, None),
         Command::Search {
             query,

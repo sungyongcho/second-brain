@@ -254,7 +254,8 @@ fn hold_into(
         HoldData::File(dir, entry) => match dir.rename_noreplace(entry, &held, &name) {
             Ok(()) => {
                 // A moved file keeps its mode: narrowed like the held saves Core writes.
-                held.restrict(&name, PRIVATE_MODE)?;
+                // Best-effort so a chmod error never leaves an already-moved file without its record.
+                let _ = held.restrict(&name, PRIVATE_MODE);
                 dir.sync()?;
             }
             Err(e) if is_cross_device(&e) => {

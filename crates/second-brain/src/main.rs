@@ -1,11 +1,12 @@
 //! `second-brain`: one local-first binary for Vault writes, search, MCP and CLI.
 //!
-//! Every command prints one JSON document, except the human-facing `status`, `list`,
-//! `project list`, `proposals list` and `proposals show`, which print text unless `--json` is
-//! given, and `version`, `agent-instructions` and `mcp-docs` without `--output`, which always
-//! print text. Success goes to stdout with exit code 0; a structured refusal goes to stdout with
-//! exit code 1; an error goes to stderr as `{"status": "error", "code": ..., "detail": ...}`
-//! with exit code 1.
+//! Every command prints one JSON document, except the human-facing `status`, `doctor`, `list`,
+//! `project list`, `proposals list`, `proposals show` and `approve --all`, which print text
+//! unless `--json` is given, and `version`, `agent-instructions` and `mcp-docs` without
+//! `--output`, which always print text. Success goes to stdout with exit code 0; a structured
+//! refusal goes to stdout with exit code 1 (except `hook stop --format text`, which exits 2 on
+//! refusal, `hook stop --format json`, which exits 0, and `doctor`, which exits 0 on `warn`);
+//! an error goes to stderr as `{"status": "error", "code": ..., "detail": ...}` with exit code 1.
 //!
 //! An active coding-agent marker blocks `approve`, `reject` and `ui`. Each requires a terminal
 //! on stdin and stdout, except that `[ui] without_terminal` allows the viewer to send its

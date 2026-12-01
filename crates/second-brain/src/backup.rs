@@ -407,7 +407,18 @@ fn verify_restore(snapshot: &Path, manifest: &Json) -> Result<Json, Failure> {
     // Every ledger commit must exist in the restored history.
     let missing: Vec<&String> = ledger
         .iter()
-        .filter(|sha| run_git(&vault, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_err())
+        .filter(|sha| {
+            run_git(
+                &vault,
+                &[
+                    "cat-file",
+                    "-e",
+                    "--end-of-options",
+                    &format!("{sha}^{{commit}}"),
+                ],
+            )
+            .is_err()
+        })
         .collect();
     record(
         "request_ledger",

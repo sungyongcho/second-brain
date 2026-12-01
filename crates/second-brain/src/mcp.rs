@@ -21,7 +21,6 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::tools::{self, Ctx, Failure, Output};
 
-/// The protocol versions this server speaks, newest first.
 /// The `initialize` answer's instructions: the MCP side of `agent-instructions.md`.
 pub const INSTRUCTIONS: &str = "Second Brain is the project's durable memory, shared by every agent. \
     Search it before relying on what you remember: search_vault returns note previews; call \
@@ -34,6 +33,7 @@ pub const INSTRUCTIONS: &str = "Second Brain is the project's durable memory, sh
     body wikilink in either direction; hubs, rules, Accounts and Life are exempt. Send the same \
     change set with propose when write answers approval_required.";
 
+/// The protocol versions this server speaks, newest first.
 pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// A tool profile.

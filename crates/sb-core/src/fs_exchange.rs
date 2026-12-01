@@ -705,8 +705,11 @@ impl AnchoredDir {
             libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
             mode as libc::mode_t,
         )?;
-        io::copy(&mut source, &mut out)?;
-        out.sync_all()?;
+        if let Err(e) = io::copy(&mut source, &mut out).and_then(|_| out.sync_all()) {
+            drop(out);
+            let _ = dest.unlink(to);
+            return Err(e);
+        }
         Ok(true)
     }
 

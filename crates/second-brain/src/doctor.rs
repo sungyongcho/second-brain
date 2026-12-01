@@ -454,19 +454,46 @@ fn invokes(words: &[String], sub: &[&str]) -> bool {
     positional == sub
 }
 
+/// The argument words of an entry's `command` and `args`: `command` is a whole command line,
+/// or a list of words as OpenCode writes it. `None` when either is of another type.
+fn entry_words(entry: &Json) -> Option<Vec<String>> {
+    match &entry["command"] {
+        Json::Null => command_words("", entry.get("args")),
+        Json::String(command) => command_words(command, entry.get("args")),
+        Json::Array(list) => {
+            let mut words: Vec<String> = list
+                .iter()
+                .map(|w| w.as_str().map(str::to_owned))
+                .collect::<Option<_>>()?;
+            words.extend(command_words("", entry.get("args"))?);
+            Some(words)
+        }
+        _ => None,
+    }
+}
+
 /// Whether an MCP server entry (a JSON or TOML table) runs `second-brain mcp`.
 fn runs_second_brain(entry: &Json) -> bool {
-    let command = entry["command"].as_str().unwrap_or_default();
-    command_words(command, entry.get("args")).is_some_and(|w| invokes(&w, &["mcp"]))
+    entry_words(entry).is_some_and(|w| invokes(&w, &["mcp"]))
+}
+
+/// The MCP profile an entry that runs `second-brain mcp` serves: `read-only` when it passes
+/// `--profile read-only` (or `--profile=read-only`), else `full`.
+fn mcp_profile(entry: &Json) -> &'static str {
+    let words = entry_words(entry).unwrap_or_default();
+    let read_only = words.iter().any(|w| w == "--profile=read-only")
+        || words
+            .windows(2)
+            .any(|pair| pair[0] == "--profile" && pair[1] == "read-only");
+    if read_only { "read-only" } else { "full" }
 }
 
 /// Whether an entry is meant to be Second Brain: by its name or its program.
 fn names_second_brain(name: &str, entry: &Json) -> bool {
-    let program = entry["command"]
-        .as_str()
-        .and_then(|c| c.split_whitespace().next())
+    let program = entry_words(entry)
+        .and_then(|w| w.into_iter().next())
         .map(|c| {
-            Path::new(c)
+            Path::new(&c)
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
@@ -479,17 +506,20 @@ fn disabled(entry: &Json) -> bool {
     entry["disabled"].as_bool() == Some(true) || entry["enabled"].as_bool() == Some(false)
 }
 
-/// The state of the `second-brain` entry among MCP server tables.
-fn servers_state(servers: Option<&Json>) -> ClientState {
+/// The state of the `second-brain` entry among MCP server tables, with the profile it serves
+/// when it is configured: `full` when any enabled entry serves every tool.
+fn servers_state(servers: Option<&Json>) -> (ClientState, Option<&'static str>) {
     let Some(Json::Object(map)) = servers else {
-        return ClientState::NotConfigured;
+        return (ClientState::NotConfigured, None);
     };
     let mut found = ClientState::NotConfigured;
+    let mut profile = None;
     for (name, entry) in map {
         let state = if runs_second_brain(entry) {
             if disabled(entry) {
                 ClientState::Disabled
             } else {
+                profile = merge_profile(profile, Some(mcp_profile(entry)));
                 ClientState::Configured
             }
         } else if names_second_brain(name, entry) {
@@ -499,49 +529,98 @@ fn servers_state(servers: Option<&Json>) -> ClientState {
         };
         found = merge(found, state);
     }
-    found
+    (found, profile.filter(|_| found == ClientState::Configured))
 }
 
-/// Whether a Claude Code style hook configuration runs `second-brain hook session-start` as a
-/// `SessionStart` command hook: `hooks.SessionStart[].hooks[]` with `type: "command"`.
-fn hook_present(value: &Json) -> bool {
-    let Some(groups) = value["hooks"]["SessionStart"].as_array() else {
-        return false;
+/// Two MCP profiles together: `full` beats `read-only`.
+fn merge_profile(a: Option<&'static str>, b: Option<&'static str>) -> Option<&'static str> {
+    match (a, b) {
+        (Some("full"), _) | (_, Some("full")) => Some("full"),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Where a client's hook configuration keeps its hooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookShape {
+    /// Claude Code and Codex: `hooks.<Event>[]`, groups whose `hooks[]` hold handlers with
+    /// `type: "command"`.
+    Grouped,
+    /// Devin's `config.json`: `hooks.<Event>[]`, groups or handlers.
+    UnderHooks,
+    /// Devin's `hooks.v1.json`: `<Event>[]` at the top, groups or handlers.
+    TopLevel,
+    /// Antigravity's `hooks.json`: named hooks, `{"<name>": {"enabled"?: bool, "<Event>":
+    /// [...]}}`; a name with `"enabled": false` runs nothing.
+    Named,
+    /// A file whose client is not known (a T3 Code provider profile): any of the above.
+    Any,
+}
+
+/// The `SessionStart` event and the subcommand its hook runs.
+const SESSION_START: (&str, &[&str]) = ("SessionStart", &["hook", "session-start"]);
+/// The `Stop` event and the subcommand its hook runs.
+const STOP: (&str, &[&str]) = ("Stop", &["hook", "stop"]);
+
+/// Whether a hook handler runs this binary with the subcommand path `sub`. A strict handler
+/// says `type: "command"`; another may leave the type out.
+fn handler_runs(handler: &Json, sub: &[&str], strict: bool) -> bool {
+    let command = match handler.get("type") {
+        None => !strict,
+        Some(kind) => kind == "command",
     };
-    groups.iter().any(|group| {
-        group["hooks"].as_array().is_some_and(|hooks| {
-            hooks.iter().any(|h| {
-                h["type"] == "command"
-                    && h["command"].as_str().is_some_and(|c| {
-                        command_words(c, None)
-                            .is_some_and(|w| invokes(&w, &["hook", "session-start"]))
-                    })
-            })
-        })
+    command && entry_words(handler).is_some_and(|w| invokes(&w, sub))
+}
+
+/// Whether a list of hook groups (`{"hooks": [handler...]}`), or with `strict` unset of
+/// handlers, runs this binary with `sub`.
+fn list_runs(list: &Json, sub: &[&str], strict: bool) -> bool {
+    list.as_array().into_iter().flatten().any(|item| {
+        match item.get("hooks").and_then(Json::as_array) {
+            Some(handlers) => handlers.iter().any(|h| handler_runs(h, sub, strict)),
+            None => !strict && handler_runs(item, sub, strict),
+        }
     })
 }
 
-/// Whether a Claude Code style hook configuration runs `second-brain hook stop` as a `Stop`
-/// command hook: `hooks.Stop[].hooks[]` with `type: "command"`.
-fn stop_hook_present(value: &Json) -> bool {
-    let Some(groups) = value["hooks"]["Stop"].as_array() else {
-        return false;
-    };
-    groups.iter().any(|group| {
-        group["hooks"].as_array().is_some_and(|hooks| {
-            hooks.iter().any(|h| {
-                h["type"] == "command"
-                    && h["command"].as_str().is_some_and(|c| {
-                        command_words(c, None).is_some_and(|w| invokes(&w, &["hook", "stop"]))
-                    })
-            })
+/// Whether a hook configuration of a shape runs this binary for an event.
+fn hook_runs(value: &Json, shape: HookShape, (event, sub): (&str, &[&str])) -> bool {
+    let under = |strict| list_runs(&value["hooks"][event], sub, strict);
+    let top = || list_runs(&value[event], sub, false);
+    let named = || {
+        value.as_object().into_iter().flatten().any(|(_, hook)| {
+            hook.is_object()
+                && hook["enabled"].as_bool() != Some(false)
+                && list_runs(&hook[event], sub, false)
         })
-    })
+    };
+    match shape {
+        HookShape::Grouped => under(true),
+        HookShape::UnderHooks => under(false),
+        HookShape::TopLevel => top(),
+        HookShape::Named => named(),
+        HookShape::Any => under(false) || top() || named(),
+    }
 }
 
-/// Whether the settings file at `path` configures the stop gate.
-fn stop_hook_in(path: &Path) -> bool {
-    matches!(parse_file(path), Ok(Some(value)) if stop_hook_present(&value))
+/// Whether the hook file at `path` configures the stop gate.
+fn stop_hook_in(path: &Path, shape: HookShape) -> bool {
+    matches!(parse_file(path), Ok(Some(value)) if hook_runs(&value, shape, STOP))
+}
+
+/// How a hook of a parsed hook file stands: `configured`, `not_configured`, `missing` or
+/// `malformed`.
+fn hook_state(
+    parsed: &Result<Option<Json>, ()>,
+    shape: HookShape,
+    event: (&str, &[&str]),
+) -> &'static str {
+    match parsed {
+        Err(()) => "malformed",
+        Ok(None) => "missing",
+        Ok(Some(value)) if hook_runs(value, shape, event) => "configured",
+        Ok(Some(_)) => "not_configured",
+    }
 }
 
 /// How the `pre-push` hook of a checkout stands: `installed` (it runs the push gate),
@@ -589,7 +668,7 @@ fn rule_paragraphs(
 }
 
 /// The record check as `doctor` sees it: the gates' settings, each registered repository
-/// with its pre-push hook and the Claude Code stop hook, and every paragraph of an agent
+/// with its pre-push hook and the stop hook of each client, and every paragraph of an agent
 /// instruction file that stands verbatim in a rule document of the Vault. The instruction
 /// files are those the configuration names plus `AGENTS.md` and `CLAUDE.md` of each
 /// registered repository; the paragraph test is the judge's own
@@ -612,7 +691,8 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
     };
     let claims = registry::claims_of_index(&search).unwrap_or_default();
     let registered = registry::registered(&claims, &config.vault_path);
-    let user_stop = home.is_some_and(|h| stop_hook_in(&h.join(".claude/settings.json")));
+    let user_stops = home.map(user_stop_hooks).unwrap_or_default();
+    let user_stop = |client: &str| user_stops.get(client).copied().unwrap_or(false);
     let mut repositories = Vec::new();
     let mut files: Vec<PathBuf> = config.record.instruction_files.clone();
     let mut hooked = 0;
@@ -628,16 +708,25 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
         }
         let (state, hook) = pre_push_state(&root);
         hooked += usize::from(state == "installed");
-        let stop = if user_stop {
+        let stop = if user_stop("claude-code") {
             "configured"
         } else if [".claude/settings.json", ".claude/settings.local.json"]
             .iter()
-            .any(|rel| stop_hook_in(&root.join(rel)))
+            .any(|rel| stop_hook_in(&root.join(rel), HookShape::Grouped))
         {
             "configured_in_repository"
         } else {
             "not_configured"
         };
+        let mut stops = serde_json::Map::new();
+        for client in STOP_HOOK_CLIENTS {
+            let state = match client {
+                "claude-code" => stop,
+                _ if user_stop(client) => "configured",
+                _ => "not_configured",
+            };
+            stops.insert(client.to_owned(), json!(state));
+        }
         repositories.push(json!({
             "owner": claim.owner,
             "repository": claim.repository,
@@ -645,6 +734,7 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
             "pre_push_hook": state,
             "hook": hook,
             "claude_code_stop_hook": stop,
+            "stop_hooks": stops,
         }));
         for name in ["AGENTS.md", "CLAUDE.md"] {
             let file = root.join(name);
@@ -674,14 +764,18 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
             }
         }
     }
+    let configured: Vec<&str> = STOP_HOOK_CLIENTS
+        .iter()
+        .copied()
+        .filter(|c| user_stop(c))
+        .collect();
     let checks = vec![
         check(
             "record_gates",
             Level::Info,
             format!(
                 "stop {}, pre-push {}; {} registered {}, {hooked} with the pre-push hook; \
-                 Claude Code stop hook {} in the user settings (no other client's stop hook \
-                 is read)",
+                 stop hook configured in the user settings of {} (read for {})",
                 config.record.stop.as_str(),
                 config.record.pre_push.as_str(),
                 registered.len(),
@@ -690,11 +784,12 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
                 } else {
                     "repositories"
                 },
-                if user_stop {
-                    "configured"
+                if configured.is_empty() {
+                    "no client".to_owned()
                 } else {
-                    "not configured"
+                    configured.join(", ")
                 },
+                STOP_HOOK_CLIENTS.join(", "),
             ),
         ),
         if copies.is_empty() {
@@ -729,7 +824,14 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
         json!({
             "available": true,
             "gates": gates,
-            "stop_hook_read_for": ["claude-code"],
+            "stop_hook_read_for": STOP_HOOK_CLIENTS,
+            "stop_hooks": STOP_HOOK_CLIENTS
+                .iter()
+                .map(|c| (
+                    (*c).to_owned(),
+                    json!(if user_stop(c) { "configured" } else { "not_configured" })
+                ))
+                .collect::<serde_json::Map<_, _>>(),
             "repositories": repositories,
             "instruction_files": read,
             "copies": copies,
@@ -737,71 +839,210 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
     )
 }
 
-/// Reads a client configuration file: JSON, or TOML for `.toml` files.
+/// JSON with comments (`//` and `/* */`) and trailing commas, as JSONC allows, made plain
+/// JSON. Text inside strings is kept as it is.
+fn jsonc_to_json(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut stripped = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut in_string = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_string {
+            stripped.push(c);
+            if c == '\\' && i + 1 < chars.len() {
+                stripped.push(chars[i + 1]);
+                i += 1;
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if c == '"' {
+            in_string = true;
+            stripped.push(c);
+        } else if c == '/' && chars.get(i + 1) == Some(&'/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        } else if c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i < chars.len() && !(chars[i] == '*' && chars.get(i + 1) == Some(&'/')) {
+                i += 1;
+            }
+            i += 2;
+            stripped.push(' ');
+            continue;
+        } else {
+            stripped.push(c);
+        }
+        i += 1;
+    }
+    // A comma before a closing bracket, outside strings.
+    let chars: Vec<char> = stripped.chars().collect();
+    let mut out = String::with_capacity(stripped.len());
+    let mut in_string = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_string {
+            out.push(c);
+            if c == '\\' && i + 1 < chars.len() {
+                out.push(chars[i + 1]);
+                i += 1;
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if c == '"' {
+            in_string = true;
+            out.push(c);
+        } else if c == ',' {
+            let next = chars[i + 1..].iter().find(|c| !c.is_whitespace());
+            if !matches!(next, Some('}' | ']')) {
+                out.push(c);
+            }
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Reads a client configuration file: JSON, TOML for `.toml` files, and JSONC for `.jsonc`
+/// files and OpenCode's `opencode.json`, which takes comments too.
 fn parse_file(path: &Path) -> Result<Option<Json>, ()> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return if path.exists() { Err(()) } else { Ok(None) };
     };
+    let jsonc = path.extension().is_some_and(|e| e == "jsonc")
+        || path.file_name().is_some_and(|n| n == "opencode.json");
     if path.extension().is_some_and(|e| e == "toml") {
         let value: toml::Value = toml::from_str(&text).map_err(|_| ())?;
         serde_json::to_value(value).map(Some).map_err(|_| ())
+    } else if jsonc {
+        serde_json::from_str(&jsonc_to_json(&text))
+            .map(Some)
+            .map_err(|_| ())
     } else {
         serde_json::from_str(&text).map(Some).map_err(|_| ())
     }
 }
 
-/// The MCP server table key of a configuration file.
+/// The MCP server table of a configuration file. OpenCode's is `mcp`, or `mcp.servers`.
 fn servers_of(value: &Json) -> Option<&Json> {
     value
         .get("mcpServers")
         .or_else(|| value.get("mcp_servers"))
         .or_else(|| value.get("servers"))
+        .or_else(|| {
+            let mcp = value.get("mcp").filter(|v| v.is_object())?;
+            Some(mcp.get("servers").filter(|v| v.is_object()).unwrap_or(mcp))
+        })
 }
 
-/// The state of one client configuration file.
-pub fn file_state(path: &Path) -> (ClientState, bool) {
-    match parse_file(path) {
-        Err(()) => (ClientState::Malformed, false),
-        Ok(None) => (ClientState::Missing, false),
-        Ok(Some(value)) => (servers_state(servers_of(&value)), hook_present(&value)),
+/// How the `second-brain` MCP entry of a parsed configuration file stands, with the profile
+/// it serves when it is configured.
+fn mcp_state(parsed: &Result<Option<Json>, ()>) -> (ClientState, Option<&'static str>) {
+    match parsed {
+        Err(()) => (ClientState::Malformed, None),
+        Ok(None) => (ClientState::Missing, None),
+        Ok(Some(value)) => servers_state(servers_of(value)),
     }
+}
+
+/// What a client configuration file holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holds {
+    /// MCP server entries.
+    Mcp,
+    /// Hooks, kept in this shape.
+    Hooks(HookShape),
 }
 
 /// One client configuration file doctor looks at.
 pub struct ClientFile {
     pub client: &'static str,
     pub path: PathBuf,
-    /// Whether the file carries hooks (and not MCP servers).
-    pub hooks: bool,
+    pub holds: Holds,
+}
+
+/// The clients whose stop hook `doctor` reads.
+pub const STOP_HOOK_CLIENTS: [&str; 4] = ["claude-code", "codex", "antigravity", "devin"];
+
+/// For each client of [`STOP_HOOK_CLIENTS`], whether a hook file of it under `home` runs the
+/// stop gate.
+fn user_stop_hooks(home: &Path) -> std::collections::BTreeMap<&'static str, bool> {
+    let mut found: std::collections::BTreeMap<&'static str, bool> =
+        STOP_HOOK_CLIENTS.iter().map(|c| (*c, false)).collect();
+    for file in client_files(home) {
+        if let Holds::Hooks(shape) = file.holds
+            && stop_hook_in(&file.path, shape)
+        {
+            found.insert(file.client, true);
+        }
+    }
+    found
 }
 
 /// The well-known configuration files of the supported clients under a home directory: for each
 /// client the file its own `mcp add` command writes. A client that moved its file between
 /// releases lists both places, newest first, and the first one that exists is the one checked.
 pub fn client_files(home: &Path) -> Vec<ClientFile> {
-    let f = |client, candidates: &[&str], hooks| ClientFile {
+    let f = |client, candidates: &[&str], holds| ClientFile {
         client,
         path: candidates
             .iter()
             .map(|rel| home.join(rel))
             .find(|path| path.exists())
             .unwrap_or_else(|| home.join(candidates[0])),
-        hooks,
+        holds,
     };
     vec![
-        f("claude-code", &[".claude.json"], false),
-        f("claude-code", &[".claude/settings.json"], true),
-        f("codex", &[".codex/config.toml"], false),
+        f("claude-code", &[".claude.json"], Holds::Mcp),
+        f(
+            "claude-code",
+            &[".claude/settings.json"],
+            Holds::Hooks(HookShape::Grouped),
+        ),
+        f("codex", &[".codex/config.toml"], Holds::Mcp),
+        f(
+            "codex",
+            &[".codex/hooks.json"],
+            Holds::Hooks(HookShape::Grouped),
+        ),
         f(
             "antigravity",
             &[
                 ".gemini/config/mcp_config.json",
                 ".gemini/antigravity/mcp_config.json",
             ],
-            false,
+            Holds::Mcp,
         ),
-        f("devin", &[".config/devin/mcp_config.json"], false),
-        f("cursor", &[".cursor/mcp.json"], false),
+        f(
+            "antigravity",
+            &[".gemini/config/hooks.json"],
+            Holds::Hooks(HookShape::Named),
+        ),
+        f("devin", &[".config/devin/mcp_config.json"], Holds::Mcp),
+        f(
+            "devin",
+            &[".config/devin/config.json"],
+            Holds::Hooks(HookShape::UnderHooks),
+        ),
+        f(
+            "devin",
+            &[".config/devin/hooks.v1.json"],
+            Holds::Hooks(HookShape::TopLevel),
+        ),
+        f(
+            "opencode",
+            &[
+                ".config/opencode/opencode.jsonc",
+                ".config/opencode/opencode.json",
+            ],
+            Holds::Mcp,
+        ),
+        f("cursor", &[".cursor/mcp.json"], Holds::Mcp),
     ]
 }
 
@@ -813,22 +1054,23 @@ pub fn client_checks(home: Option<&Path>) -> Vec<Json> {
     client_files(home)
         .into_iter()
         .map(|cf| {
-            let (state, hook) = file_state(&cf.path);
+            let parsed = parse_file(&cf.path);
             let mut entry = json!({
                 "client": cf.client,
                 "file": cf.path,
             });
-            if cf.hooks {
-                let hook_state = |configured: bool| match state {
-                    ClientState::Missing => "missing",
-                    ClientState::Malformed => "malformed",
-                    _ if configured => "configured",
-                    _ => "not_configured",
-                };
-                entry["session_start_hook"] = json!(hook_state(hook));
-                entry["stop_hook"] = json!(hook_state(stop_hook_in(&cf.path)));
-            } else {
-                entry["mcp"] = json!(state);
+            match cf.holds {
+                Holds::Hooks(shape) => {
+                    entry["session_start_hook"] = json!(hook_state(&parsed, shape, SESSION_START));
+                    entry["stop_hook"] = json!(hook_state(&parsed, shape, STOP));
+                }
+                Holds::Mcp => {
+                    let (state, profile) = mcp_state(&parsed);
+                    entry["mcp"] = json!(state);
+                    if let Some(profile) = profile {
+                        entry["profile"] = json!(profile);
+                    }
+                }
             }
             entry
         })
@@ -846,8 +1088,9 @@ fn profile_label(name: &str) -> String {
 
 /// MCP configuration files inside a T3 Code provider profile, bounded in depth and count.
 fn profile_configs(dir: &Path) -> Vec<PathBuf> {
-    const NAMES: [&str; 5] = [
+    const NAMES: [&str; 6] = [
         "config.toml",
+        "hooks.json",
         "mcp.json",
         "mcp_config.json",
         "settings.json",
@@ -908,22 +1151,53 @@ pub fn t3_checks(root: &Path) -> Json {
             }
             let files = profile_configs(&profile.path());
             let mut state = ClientState::Missing;
+            let mut mcp_profile = None;
+            let mut hooks: Option<(bool, bool)> = None;
             let mut checked = Vec::new();
             for file in &files {
-                let (s, _) = file_state(file);
                 let rel = file
                     .strip_prefix(profile.path())
                     .map(|p| p.display().to_string())
                     .unwrap_or_default();
-                checked.push(json!({"file": rel, "mcp": s}));
+                let parsed = parse_file(file);
+                if file.file_name().is_some_and(|n| n == "hooks.json") {
+                    let start = hook_state(&parsed, HookShape::Any, SESSION_START);
+                    let stop = hook_state(&parsed, HookShape::Any, STOP);
+                    checked.push(json!({
+                        "file": rel,
+                        "session_start_hook": start,
+                        "stop_hook": stop,
+                    }));
+                    let (a, b) = hooks.unwrap_or_default();
+                    hooks = Some((a || start == "configured", b || stop == "configured"));
+                    continue;
+                }
+                let (s, p) = mcp_state(&parsed);
+                let mut entry = json!({"file": rel, "mcp": s});
+                if let Some(p) = p {
+                    entry["profile"] = json!(p);
+                }
+                checked.push(entry);
                 state = merge(state, s);
+                mcp_profile = merge_profile(mcp_profile, p);
             }
-            profiles.push(json!({
+            let mut entry = json!({
                 "provider": provider_name,
                 "profile": profile_label(&profile.file_name().to_string_lossy()),
                 "mcp": state,
                 "files": checked,
-            }));
+            });
+            if state == ClientState::Configured
+                && let Some(p) = mcp_profile
+            {
+                entry["mcp_profile"] = json!(p);
+            }
+            if let Some((start, stop)) = hooks {
+                let shown = |on: bool| if on { "configured" } else { "not_configured" };
+                entry["session_start_hook"] = json!(shown(start));
+                entry["stop_hook"] = json!(shown(stop));
+            }
+            profiles.push(entry);
         }
     }
     json!({ "root_found": true, "profiles": profiles })
@@ -1020,7 +1294,10 @@ pub fn render_text(report: &Json) -> String {
     for c in report["clients"].as_array().into_iter().flatten() {
         let state = c["mcp"]
             .as_str()
-            .map(|s| format!("mcp {s}"))
+            .map(|s| match c["profile"].as_str() {
+                Some(profile) => format!("mcp {s} ({profile})"),
+                None => format!("mcp {s}"),
+            })
             .or_else(|| {
                 c["session_start_hook"].as_str().map(|s| {
                     format!(
@@ -1044,10 +1321,14 @@ pub fn render_text(report: &Json) -> String {
         let _ = writeln!(out, "\nRecord check:");
         for r in record["repositories"].as_array().into_iter().flatten() {
             let state = if r["registered"] == true {
+                let stops = STOP_HOOK_CLIENTS
+                    .iter()
+                    .map(|c| format!("{c} {}", r["stop_hooks"][c].as_str().unwrap_or("?")))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 format!(
-                    "pre-push hook {}, Claude Code stop hook {}",
+                    "pre-push hook {}; stop hook: {stops}",
                     r["pre_push_hook"].as_str().unwrap_or("?"),
-                    r["claude_code_stop_hook"].as_str().unwrap_or("?")
                 )
             } else {
                 "no Git work tree here".to_owned()
@@ -1077,13 +1358,23 @@ pub fn render_text(report: &Json) -> String {
             let _ = writeln!(out, "  none found");
         }
         for p in profiles {
-            let _ = writeln!(
-                out,
+            let mut line = format!(
                 "  {:<12} profile {}  mcp {}",
                 p["provider"].as_str().unwrap_or(""),
                 p["profile"].as_str().unwrap_or(""),
                 p["mcp"].as_str().unwrap_or("")
             );
+            if let Some(profile) = p["mcp_profile"].as_str() {
+                let _ = write!(line, " ({profile})");
+            }
+            if let Some(start) = p["session_start_hook"].as_str() {
+                let _ = write!(
+                    line,
+                    ", session-start hook {start}, stop hook {}",
+                    p["stop_hook"].as_str().unwrap_or("?")
+                );
+            }
+            let _ = writeln!(out, "{line}");
         }
     }
     out

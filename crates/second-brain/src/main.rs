@@ -5,7 +5,8 @@
 //! unless `--json` is given, and `version`, `agent-instructions` and `mcp-docs` without
 //! `--output`, which always print text. Success goes to stdout with exit code 0; a structured
 //! refusal goes to stdout with exit code 1 (except `hook stop --format text`, which exits 2 on
-//! refusal, `hook stop --format json`, which exits 0, and `doctor`, which exits 0 on `warn`);
+//! refusal, `hook stop --format json` and `--format antigravity`, which exit 0, and `doctor`,
+//! which exits 0 on `warn`);
 //! an error goes to stderr as `{"status": "error", "code": ..., "detail": ...}` with exit code 1.
 //!
 //! An active coding-agent marker blocks `approve`, `reject` and `ui`. Each requires a terminal
@@ -13,9 +14,9 @@
 //! one-time link directly to the opener when either stream lacks a terminal.
 //!
 //! `init-vault` runs before any configuration is loaded, and `hook session-start` prints
-//! nothing and exits 0 whenever it has no context to give. The two gates, `hook stop` and
-//! `hook pre-push`, never fail: whatever goes wrong, a wrong argument and a panic included,
-//! they print a warning and let the turn end or the push pass.
+//! nothing (`{}` with `--format antigravity`) and exits 0 whenever it has no context to give.
+//! The two gates, `hook stop` and `hook pre-push`, never fail: whatever goes wrong, a wrong
+//! argument and a panic included, they print a warning and let the turn end or the push pass.
 
 mod backup;
 mod bulk;
@@ -1103,13 +1104,17 @@ fn init_vault(cli: &Cli, dest: &Path, write_config: Option<&Path>) -> ExitCode {
 }
 
 fn hook_session_start(cli: &Cli, format: hook::HookFormat) -> ExitCode {
-    let Ok(config) = load_config(cli) else {
-        return ExitCode::SUCCESS;
+    let input = hook::SessionInput::parse(
+        &read_stdin(hook::INPUT_WAIT, Until::JsonValue).unwrap_or_default(),
+    );
+    // The workspace the client names comes first: a global hook may run in the client's own
+    // configuration folder.
+    let cwd = input.cwd.or_else(|| std::env::current_dir().ok());
+    let session = cli.session.as_deref().or(input.session_id.as_deref());
+    let out = match (load_config(cli), cwd) {
+        (Ok(config), Some(cwd)) => hook::session_start(&config, &cwd, session, format),
+        _ => hook::nothing(format).to_owned(),
     };
-    let Ok(cwd) = std::env::current_dir() else {
-        return ExitCode::SUCCESS;
-    };
-    let out = hook::session_start(&config, &cwd, cli.session.as_deref(), format);
     if !out.is_empty() {
         let mut stdout = std::io::stdout().lock();
         let _ = stdout.write_all(out.as_bytes());
@@ -1139,22 +1144,59 @@ fn invocation(cli: &Cli) -> Result<gate::Invocation, Failure> {
 /// How long a gate waits for its standard input.
 const INPUT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// What a hook was given on standard input, read within [`INPUT_WAIT`]: a client that keeps
-/// the pipe open never keeps the hook. `None` when the input did not end in time; a terminal
-/// gives none.
-fn hook_input() -> Option<String> {
+/// How much of standard input a hook waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Until {
+    /// The end of the input.
+    End,
+    /// The end of the input, or as soon as what was read is one whole JSON value: a client
+    /// that writes its JSON and keeps the pipe open is not waited for.
+    JsonValue,
+}
+
+/// What a hook was given on standard input, read within `wait` and at most 1 MiB: a client
+/// that keeps the pipe open never keeps the hook. `None` when the input did not end in time;
+/// a terminal gives none.
+fn read_stdin(wait: std::time::Duration, until: Until) -> Option<String> {
     if std::io::stdin().is_terminal() {
         return Some(String::new());
     }
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut text = Vec::new();
-        let _ = std::io::stdin().lock().take(1 << 20).read_to_end(&mut text);
+        let mut chunk = [0u8; 8192];
+        let mut stdin = std::io::stdin().lock().take(1 << 20);
+        loop {
+            match stdin.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    text.extend_from_slice(&chunk[..n]);
+                    // A JSON object or array ends in `}` or `]`: only then is it parsed.
+                    if until == Until::JsonValue
+                        && text
+                            .iter()
+                            .rev()
+                            .find(|b| !b.is_ascii_whitespace())
+                            .is_some_and(|b| matches!(b, b'}' | b']'))
+                        && serde_json::from_slice::<serde_json::Value>(&text).is_ok()
+                    {
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
         let _ = tx.send(text);
     });
-    rx.recv_timeout(INPUT_WAIT)
+    rx.recv_timeout(wait)
         .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// What a gate was given on standard input, read until it ends within [`INPUT_WAIT`].
+fn hook_input() -> Option<String> {
+    read_stdin(INPUT_WAIT, Until::End)
 }
 
 /// Runs a gate so that nothing it does can keep its owner out: a panic is a warning.
@@ -1166,7 +1208,8 @@ fn guarded(what: &str, gate: impl FnOnce() -> gate::Verdict) -> gate::Verdict {
 
 fn hook_stop(cli: &Cli, format: gate::StopFormat) -> ExitCode {
     let verdict = guarded("the turn ends", || {
-        let input = gate::StopInput::parse(&hook_input().unwrap_or_default());
+        let input =
+            gate::StopInput::parse(&read_stdin(INPUT_WAIT, Until::JsonValue).unwrap_or_default());
         let cwd = std::env::current_dir().unwrap_or_default();
         // The session a client names in its environment, when neither the command line nor
         // the hook's input names one.

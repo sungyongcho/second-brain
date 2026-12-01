@@ -238,11 +238,236 @@ fn doctor_checks_what_an_entry_runs_not_its_spelling() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|c| c["client"] == "antigravity")
+        .filter(|c| c["client"] == "antigravity" && c.get("mcp").is_some())
         .collect();
     assert_eq!(antigravity.len(), 1, "{report}");
     assert_eq!(antigravity[0]["file"], "~/.gemini/config/mcp_config.json");
     assert_eq!(antigravity[0]["mcp"], "misconfigured");
+}
+
+/// `doctor` reads the hooks of Claude Code, Codex, Antigravity (named hooks, a disabled one
+/// running nothing) and Devin (both files), OpenCode's JSONC `mcp` table, and the MCP profile
+/// each configured entry serves, in the client list and in T3 Code provider profiles.
+#[test]
+fn doctor_reads_every_clients_hooks_and_mcp_profile() {
+    let sb = Sandbox::new();
+    sb.init();
+    ok(&sb.run(&["index"]));
+    let home = sb.env.home().to_owned();
+    let write = |rel: &str, body: &str| {
+        let path = home.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    };
+    write(
+        ".claude.json",
+        r#"{"mcpServers": {"second-brain": {"command": "second-brain", "args": ["mcp", "--profile", "read-only"]}}}"#,
+    );
+    write(
+        ".codex/config.toml",
+        "[mcp_servers.second-brain]\ncommand = \"second-brain\"\nargs = [\"mcp\"]\n",
+    );
+    write(
+        ".codex/hooks.json",
+        r#"{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "second-brain hook session-start"}]}],
+                      "Stop": [{"hooks": [{"type": "command", "command": "second-brain hook stop"}]}]}}"#,
+    );
+    // Antigravity: a disabled named hook runs nothing; an enabled one runs session-start.
+    write(
+        ".gemini/config/hooks.json",
+        r#"{"memory-off": {"enabled": false, "Stop": [{"command": "second-brain hook stop --format antigravity"}]},
+            "memory": {"SessionStart": [{"type": "command", "command": "second-brain", "args": ["hook", "session-start", "--format", "antigravity"]}]}}"#,
+    );
+    write(
+        ".gemini/config/mcp_config.json",
+        r#"{"mcpServers": {"second-brain": {"command": "second-brain mcp --profile=read-only"}}}"#,
+    );
+    write(
+        ".config/devin/config.json",
+        r#"{"hooks": {"Stop": [{"command": "second-brain hook stop"}]}}"#,
+    );
+    write(
+        ".config/devin/hooks.v1.json",
+        r#"{"SessionStart": [{"hooks": [{"type": "command", "command": "second-brain hook session-start --format text"}]}]}"#,
+    );
+    // OpenCode: JSONC with comments, a trailing comma and a command list.
+    write(
+        ".config/opencode/opencode.jsonc",
+        "{\n  // Second Brain, read-only\n  \"mcp\": {\n    \"second-brain\": {\"type\": \"local\", /* list */ \"command\": [\"second-brain\", \"mcp\", \"--profile\", \"read-only\"], \"enabled\": true,},\n  },\n  \"theme\": \"a // b\"\n}\n",
+    );
+    let report = ok(&sb.run(&["doctor"]));
+    let client = |file: &str| {
+        report["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["file"] == file)
+            .cloned()
+            .unwrap_or_else(|| panic!("no client {file}: {report}"))
+    };
+    let hooks = |file: &str| {
+        let c = client(file);
+        (
+            c["session_start_hook"].as_str().unwrap().to_owned(),
+            c["stop_hook"].as_str().unwrap().to_owned(),
+        )
+    };
+    let configured = || ("configured".to_owned(), "configured".to_owned());
+    assert_eq!(hooks("~/.codex/hooks.json"), configured());
+    assert_eq!(
+        hooks("~/.gemini/config/hooks.json"),
+        ("configured".into(), "not_configured".into())
+    );
+    assert_eq!(
+        hooks("~/.config/devin/config.json"),
+        ("not_configured".into(), "configured".into())
+    );
+    assert_eq!(
+        hooks("~/.config/devin/hooks.v1.json"),
+        ("configured".into(), "not_configured".into())
+    );
+    assert_eq!(
+        hooks("~/.claude/settings.json"),
+        ("missing".into(), "missing".into())
+    );
+    for (file, profile) in [
+        ("~/.claude.json", "read-only"),
+        ("~/.codex/config.toml", "full"),
+        ("~/.gemini/config/mcp_config.json", "read-only"),
+        ("~/.config/opencode/opencode.jsonc", "read-only"),
+    ] {
+        assert_eq!(client(file)["mcp"], "configured", "{file}: {report}");
+        assert_eq!(client(file)["profile"], profile, "{file}");
+    }
+    assert_eq!(client("~/.config/devin/mcp_config.json")["mcp"], "missing");
+    assert!(
+        client("~/.config/devin/mcp_config.json")
+            .get("profile")
+            .is_none()
+    );
+    assert_eq!(client("~/.config/devin/mcp_config.json")["client"], "devin");
+    assert_eq!(
+        client("~/.config/opencode/opencode.jsonc")["client"],
+        "opencode"
+    );
+    // The stop hook of every client is read.
+    let record = &report["record_check"];
+    assert_eq!(
+        record["stop_hook_read_for"],
+        json!(["claude-code", "codex", "antigravity", "devin"])
+    );
+    assert_eq!(
+        record["stop_hooks"],
+        json!({"claude-code": "not_configured", "codex": "configured",
+               "antigravity": "not_configured", "devin": "configured"})
+    );
+    // `opencode.json` takes comments too, and its servers may stand under `mcp.servers`.
+    fs::remove_file(home.join(".config/opencode/opencode.jsonc")).unwrap();
+    write(
+        ".config/opencode/opencode.json",
+        "{\"mcp\": {\"servers\": {\"second-brain\": {\"type\": \"local\", // local\n\"command\": [\"second-brain\", \"mcp\", \"--client\", \"opencode\"]}}}}\n",
+    );
+    let report = ok(&sb.run(&["doctor"]));
+    let opencode = report["clients"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["client"] == "opencode")
+        .cloned()
+        .unwrap();
+    assert_eq!(opencode["file"], "~/.config/opencode/opencode.json");
+    assert_eq!(opencode["mcp"], "configured", "{opencode}");
+    assert_eq!(opencode["profile"], "full", "{opencode}");
+    fs::remove_file(home.join(".config/opencode/opencode.json")).unwrap();
+    // An OpenCode entry that is turned off, and a malformed JSONC file.
+    write(
+        ".config/opencode/opencode.jsonc",
+        r#"{"mcp": {"memory": {"command": ["second-brain", "mcp"], "enabled": false}}}"#,
+    );
+    assert_eq!(
+        ok(&sb.run(&["doctor"]))["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["client"] == "opencode")
+            .unwrap()["mcp"],
+        "disabled"
+    );
+    write(".config/opencode/opencode.jsonc", "{\"mcp\": /* open");
+    assert_eq!(
+        ok(&sb.run(&["doctor"]))["clients"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["client"] == "opencode")
+            .unwrap()["mcp"],
+        "malformed"
+    );
+
+    // T3 Code provider profiles: hooks.json and the profile an MCP entry serves.
+    let profile_dir = home.join(".t3/userdata/providers/antigravity/profile-one");
+    fs::create_dir_all(profile_dir.join(".gemini/config")).unwrap();
+    fs::write(
+        profile_dir.join(".gemini/config/hooks.json"),
+        r#"{"memory": {"SessionStart": [{"command": "second-brain hook session-start --format antigravity"}],
+                      "Stop": [{"command": "second-brain hook stop --format antigravity"}]}}"#,
+    )
+    .unwrap();
+    fs::write(
+        profile_dir.join(".gemini/config/mcp_config.json"),
+        r#"{"mcpServers": {"second-brain": {"command": "second-brain", "args": ["mcp", "--profile", "read-only"]}}}"#,
+    )
+    .unwrap();
+    let codex_dir = home.join(".t3/userdata/providers/codex/profile-two");
+    fs::create_dir_all(&codex_dir).unwrap();
+    fs::write(
+        codex_dir.join("config.toml"),
+        "[mcp_servers.second-brain]\ncommand = \"second-brain\"\nargs = [\"mcp\"]\n",
+    )
+    .unwrap();
+    let report = ok(&sb.run(&["doctor", "--t3"]));
+    let profiles = report["t3"]["profiles"].as_array().unwrap();
+    let of = |provider: &str| {
+        profiles
+            .iter()
+            .find(|p| p["provider"] == provider)
+            .cloned()
+            .unwrap_or_else(|| panic!("{report}"))
+    };
+    let ag = of("antigravity");
+    assert_eq!(ag["mcp"], "configured", "{ag}");
+    assert_eq!(ag["mcp_profile"], "read-only", "{ag}");
+    assert_eq!(ag["session_start_hook"], "configured", "{ag}");
+    assert_eq!(ag["stop_hook"], "configured", "{ag}");
+    let files = ag["files"].as_array().unwrap();
+    assert!(
+        files.contains(&json!({"file": ".gemini/config/hooks.json",
+                               "session_start_hook": "configured", "stop_hook": "configured"})),
+        "{ag}"
+    );
+    assert!(
+        files.contains(&json!({"file": ".gemini/config/mcp_config.json",
+                               "mcp": "configured", "profile": "read-only"})),
+        "{ag}"
+    );
+    let codex = of("codex");
+    assert_eq!(codex["mcp_profile"], "full", "{codex}");
+    assert!(codex.get("session_start_hook").is_none(), "{codex}");
+    let human = text(
+        &sb.raw()
+            .arg("--config")
+            .arg(sb.config())
+            .args(["doctor", "--t3"])
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        human.contains(
+            "mcp configured (read-only), session-start hook configured, stop hook configured"
+        ),
+        "{human}"
+    );
+    assert!(human.contains("mcp configured (read-only)"), "{human}");
 }
 
 #[test]

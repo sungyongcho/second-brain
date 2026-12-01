@@ -556,7 +556,12 @@ fn doctor_reports_the_gates_and_the_instructions_that_copy_a_rule() {
     assert_eq!(stop_hook_of_claude(&report), "missing");
     assert_eq!(
         report["record_check"]["stop_hook_read_for"],
-        json!(["claude-code"])
+        json!(["claude-code", "codex", "antigravity", "devin"])
+    );
+    assert_eq!(
+        report["record_check"]["stop_hooks"],
+        json!({"claude-code": "not_configured", "codex": "not_configured",
+               "antigravity": "not_configured", "devin": "not_configured"})
     );
     assert_eq!(report["record_check"]["available"], true);
     assert_eq!(
@@ -567,7 +572,18 @@ fn doctor_reports_the_gates_and_the_instructions_that_copy_a_rule() {
     assert_eq!(row(&report)["repository"], repo.to_str().unwrap());
     assert_eq!(row(&report)["pre_push_hook"], "missing");
     assert_eq!(row(&report)["claude_code_stop_hook"], "not_configured");
+    assert_eq!(row(&report)["stop_hooks"]["codex"], "not_configured");
     assert_eq!(check(&report, "record_gates")["level"], "info");
+    assert!(
+        check(&report, "record_gates")["detail"]
+            .as_str()
+            .unwrap()
+            .contains(
+                "stop hook configured in the user settings of no client (read for \
+                       claude-code, codex, antigravity, devin)"
+            ),
+        "{report}"
+    );
     assert_eq!(check(&report, "instruction_copies")["level"], "ok");
     assert_eq!(report["record_check"]["copies"], json!([]));
 
@@ -595,7 +611,43 @@ fn doctor_reports_the_gates_and_the_instructions_that_copy_a_rule() {
     fs::create_dir_all(&user).unwrap();
     fs::write(user.join("settings.json"), stop.to_string()).unwrap();
     assert_eq!(row(&doctor())["claude_code_stop_hook"], "configured");
+    assert_eq!(row(&doctor())["stop_hooks"]["claude-code"], "configured");
     assert_eq!(stop_hook_of_claude(&doctor()), "configured");
+    // Another client's stop hook in the user's settings: Antigravity's named hooks, where a
+    // disabled name runs nothing, and Codex's hooks file.
+    let gemini = sb.env.home().join(".gemini/config");
+    fs::create_dir_all(&gemini).unwrap();
+    let antigravity = |enabled: bool| {
+        json!({"record": {"enabled": enabled, "Stop": [
+            {"command": "second-brain hook stop --format antigravity"}]}})
+        .to_string()
+    };
+    fs::write(gemini.join("hooks.json"), antigravity(false)).unwrap();
+    assert_eq!(
+        row(&doctor())["stop_hooks"]["antigravity"],
+        "not_configured"
+    );
+    fs::write(gemini.join("hooks.json"), antigravity(true)).unwrap();
+    let codex = sb.env.home().join(".codex");
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(codex.join("hooks.json"), stop.to_string()).unwrap();
+    let report = doctor();
+    assert_eq!(row(&report)["stop_hooks"]["antigravity"], "configured");
+    assert_eq!(row(&report)["stop_hooks"]["codex"], "configured");
+    assert_eq!(row(&report)["stop_hooks"]["devin"], "not_configured");
+    assert_eq!(
+        report["record_check"]["stop_hooks"]["antigravity"],
+        "configured"
+    );
+    assert!(
+        check(&report, "record_gates")["detail"]
+            .as_str()
+            .unwrap()
+            .contains("in the user settings of claude-code, codex, antigravity (read for"),
+        "{report}"
+    );
+    fs::remove_file(gemini.join("hooks.json")).unwrap();
+    fs::remove_file(codex.join("hooks.json")).unwrap();
     // A session-start hook alone is not the stop hook.
     let start = json!({"hooks": {"SessionStart": [{"hooks": [
         {"type": "command", "command": "second-brain hook session-start"}]}]}});

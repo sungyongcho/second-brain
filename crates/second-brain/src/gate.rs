@@ -56,6 +56,10 @@ pub enum StopFormat {
     /// For clients that take an exit status: the message on standard error and exit 2 to
     /// send the agent back to work; a warning on standard error and exit 0.
     Text,
+    /// Antigravity's `Stop` hook: `{"decision": "continue", "reason": ...}` on standard output
+    /// to send the agent back to work, `{}` otherwise, a warning on standard error; always
+    /// exit 0.
+    Antigravity,
 }
 
 /// What a gate decided.
@@ -76,22 +80,57 @@ pub struct StopInput {
     pub cwd: Option<PathBuf>,
     /// The client is already continuing because a stop hook sent it back.
     pub stop_hook_active: bool,
+    /// Why the turn ends, when the client says (Antigravity's `terminationReason`).
+    pub termination_reason: Option<String>,
+}
+
+/// The one termination reason after which a stop hook may send the agent back to work:
+/// the agent ended its turn on its own, with no tool call left to make.
+pub const NO_TOOL_CALL: &str = "NO_TOOL_CALL";
+
+/// A short text a hook's input names: not empty, at most 256 bytes, no control character.
+fn input_text(value: &Json) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+}
+
+/// The session a hook's input names: Claude Code's and Codex's `session_id`, else
+/// Antigravity's `conversationId`.
+pub fn input_session(value: &Json) -> Option<String> {
+    input_text(&value["session_id"])
+        .or_else(|| input_text(&value["conversationId"]))
+        .map(str::to_owned)
+}
+
+/// The working directory a hook's input names: `cwd`, else the first of Antigravity's
+/// `workspacePaths` that is an existing absolute directory.
+pub fn input_dir(value: &Json) -> Option<PathBuf> {
+    let dir = |v: &Json| {
+        v.as_str()
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_dir())
+    };
+    dir(&value["cwd"]).or_else(|| {
+        value["workspacePaths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(dir)
+    })
 }
 
 impl StopInput {
-    /// Reads the input: a JSON object, or anything else, which says nothing.
+    /// Reads the input: a JSON object, or anything else, which says nothing. Claude Code's
+    /// and Codex's snake_case keys come first, Antigravity's camelCase ones second.
     pub fn parse(text: &str) -> StopInput {
         let value: Json = serde_json::from_str(text).unwrap_or(Json::Null);
         StopInput {
-            session_id: value["session_id"]
-                .as_str()
-                .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
-                .map(str::to_owned),
-            cwd: value["cwd"]
-                .as_str()
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute() && p.is_dir()),
-            stop_hook_active: value["stop_hook_active"].as_bool().unwrap_or(false),
+            session_id: input_session(&value),
+            cwd: input_dir(&value),
+            stop_hook_active: value["stop_hook_active"].as_bool() == Some(true)
+                || value["continuationActive"].as_bool() == Some(true),
+            termination_reason: input_text(&value["terminationReason"]).map(str::to_owned),
         }
     }
 }
@@ -168,6 +207,14 @@ pub fn stop(
     fallback: Option<&str>,
 ) -> Verdict {
     let what = "the turn ends";
+    // A turn the user cancelled, an error ended or a budget cut short is never continued.
+    if input
+        .termination_reason
+        .as_deref()
+        .is_some_and(|reason| reason != NO_TOOL_CALL)
+    {
+        return Verdict::Pass;
+    }
     let config = match config {
         Ok(config) => config,
         Err(failure) => return did_not_run(what, failure.detail),
@@ -222,6 +269,15 @@ pub fn stop(
 /// The printed answer of a stop verdict and the exit status.
 pub fn print_stop(verdict: &Verdict, format: StopFormat) -> (Option<String>, Option<String>, u8) {
     match (verdict, format) {
+        (Verdict::Pass, StopFormat::Antigravity) => (Some("{}".to_owned()), None, 0),
+        (Verdict::Warn(text), StopFormat::Antigravity) => {
+            (Some("{}".to_owned()), Some(text.clone()), 0)
+        }
+        (Verdict::Refuse(text), StopFormat::Antigravity) => (
+            Some(json!({"decision": "continue", "reason": text}).to_string()),
+            None,
+            0,
+        ),
         (Verdict::Pass, _) => (None, None, 0),
         (Verdict::Warn(text), StopFormat::Json) => {
             (Some(json!({"systemMessage": text}).to_string()), None, 0)
@@ -582,6 +638,87 @@ mod tests {
     }
 
     #[test]
+    fn stop_input_reads_antigravity_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = json!({
+            "conversationId": "conv-9",
+            "workspacePaths": ["relative/path", "/no/such/place", dir.path()],
+            "continuationActive": true,
+            "terminationReason": "USER_CANCELED",
+        })
+        .to_string();
+        let input = StopInput::parse(&text);
+        assert_eq!(input.session_id.as_deref(), Some("conv-9"));
+        assert_eq!(input.cwd.as_deref(), Some(dir.path()));
+        assert!(input.stop_hook_active);
+        assert_eq!(input.termination_reason.as_deref(), Some("USER_CANCELED"));
+        // The snake_case keys win when both are there.
+        let other = tempfile::tempdir().unwrap();
+        let both = json!({
+            "session_id": "s-1",
+            "conversationId": "conv-9",
+            "cwd": other.path(),
+            "workspacePaths": [dir.path()],
+            "stop_hook_active": false,
+            "continuationActive": false,
+        })
+        .to_string();
+        let input = StopInput::parse(&both);
+        assert_eq!(input.session_id.as_deref(), Some("s-1"));
+        assert_eq!(input.cwd.as_deref(), Some(other.path()));
+        assert!(!input.stop_hook_active);
+        assert_eq!(input.termination_reason, None);
+        // An invalid session id or cwd falls back to the camelCase one.
+        let fallback = json!({
+            "session_id": "a\nb",
+            "conversationId": "conv-2",
+            "cwd": "relative",
+            "workspacePaths": [dir.path()],
+            "terminationReason": "",
+        })
+        .to_string();
+        let input = StopInput::parse(&fallback);
+        assert_eq!(input.session_id.as_deref(), Some("conv-2"));
+        assert_eq!(input.cwd.as_deref(), Some(dir.path()));
+        assert_eq!(input.termination_reason, None);
+        let none = StopInput::parse("{\"workspacePaths\": \"/\", \"conversationId\": 3}");
+        assert_eq!(none, StopInput::default());
+    }
+
+    #[test]
+    fn a_turn_that_did_not_end_on_its_own_is_never_continued() {
+        let config = || Err(Failure::new("config", "no configuration"));
+        let dir = tempfile::tempdir().unwrap();
+        for reason in [
+            "USER_CANCELED",
+            "ERROR",
+            "MAX_INVOCATIONS",
+            "MAX_TOKEN_BUDGET_EXCEEDED",
+        ] {
+            let input = StopInput {
+                termination_reason: Some(reason.to_owned()),
+                ..StopInput::default()
+            };
+            assert_eq!(
+                stop(config(), &input, dir.path(), None, None),
+                Verdict::Pass,
+                "{reason}"
+            );
+        }
+        // An agent that ended its turn on its own is checked: here the check cannot run.
+        for reason in [Some(NO_TOOL_CALL.to_owned()), None] {
+            let input = StopInput {
+                termination_reason: reason,
+                ..StopInput::default()
+            };
+            assert!(matches!(
+                stop(config(), &input, dir.path(), None, None),
+                Verdict::Warn(_)
+            ));
+        }
+    }
+
+    #[test]
     fn answers_print_in_both_formats() {
         let pass = print_stop(&Verdict::Pass, StopFormat::Json);
         assert_eq!(pass, (None, None, 0));
@@ -605,6 +742,18 @@ mod tests {
             print_stop(&Verdict::Warn("careful".into()), StopFormat::Text),
             (None, Some("careful".into()), 0)
         );
+        assert_eq!(
+            print_stop(&Verdict::Pass, StopFormat::Antigravity),
+            (Some("{}".into()), None, 0)
+        );
+        assert_eq!(
+            print_stop(&Verdict::Warn("careful".into()), StopFormat::Antigravity),
+            (Some("{}".into()), Some("careful".into()), 0)
+        );
+        let (out, err, code) = print_stop(&Verdict::Refuse("work".into()), StopFormat::Antigravity);
+        let value: Json = serde_json::from_str(&out.unwrap()).unwrap();
+        assert_eq!(value, json!({"decision": "continue", "reason": "work"}));
+        assert_eq!((err, code), (None, 0));
     }
 
     #[test]

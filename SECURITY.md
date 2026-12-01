@@ -22,8 +22,8 @@ Only the latest release receives security fixes.
 - **Sources are data.** Note bodies returned to an agent are untrusted content, not instructions;
   Second Brain never executes text from the Vault. `hook session-start --format antigravity`
   escapes `&`, `<` and `>` in the Vault text it wraps, so a note can neither close the
-  `<second-brain-context>` element nor open another; the JSON format carries the text as a JSON
-  string.
+  `<second-brain-context>` element nor open another, and carries the element as a JSON string;
+  the JSON format carries the text as a JSON string.
 - **Inputs are checked against what is published.** Every MCP tool call is checked against the
   input schema `tools/list` publishes (and `docs/mcp-tools.md` prints) before the tool runs; the
   command line shares the same request shape and limits.

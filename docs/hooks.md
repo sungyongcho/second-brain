@@ -18,7 +18,13 @@ starting in, before the first prompt. It is built to run on every session start:
 - **Bounded.** The output is at most 4,000 characters: the hub, running slices, open plans in
   order, recent logs, a health summary and the next steps.
 - **Never in the way.** It always exits 0. A missing configuration, an index that was never
-  built or any error prints nothing.
+  built or any error prints nothing (`{}` in the `antigravity` format).
+- **Told where it runs.** A client may run a global hook in its own configuration folder and
+  name the workspace only in the hook's JSON input. The hook reads that input from standard
+  input, for at most 100 ms and no longer than it takes the JSON to be whole, so a pipe that
+  stays open never holds the session: the directory is `cwd`, else the first existing absolute
+  directory of `workspacePaths` (Antigravity), else the process's working directory. The
+  session is `--session`, else `session_id`, else `conversationId`.
 - **Fast.** On a synthetic 500-note Vault the release binary answers with a p95 under 30 ms warm
   and under 50 ms with a cold page cache. `crates/second-brain/tests/hook_latency.rs` enforces
   both bounds in an optimized build (`cargo test --release`), and CI runs it that way. A cold
@@ -77,7 +83,7 @@ the repository it belongs to.
 |---|---|---|
 | `json` (default) | `{"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "..."}}` | Claude Code and other clients that read a JSON `SessionStart` hook response |
 | `text` | The context as plain text | Clients that inject a hook's standard output verbatim |
-| `antigravity` | The context wrapped in `<second-brain-context>` ... `</second-brain-context>`, with `&`, `<` and `>` written as `&amp;`, `&lt;` and `&gt;` | Antigravity and clients that splice a tagged block into the prompt |
+| `antigravity` | `{"injectSteps": [{"systemMessage": {"systemMessage": "<second-brain-context>\n...</second-brain-context>"}}]}`, with `&`, `<` and `>` in the context written as `&amp;`, `&lt;` and `&gt;`; `{}` when there is no context to give | Antigravity's `SessionStart` hook |
 
 Every format respects the 4,000-character bound, wrapper included. Vault text is data: in the
 `antigravity` format it is escaped, so a note can neither close the element nor open another.
@@ -107,13 +113,39 @@ In `~/.claude/settings.json`:
 }
 ```
 
+Codex reads the same shape from `~/.codex/hooks.json`.
+
+### Antigravity
+
+In `~/.gemini/config/hooks.json`, a map of named hooks; a name with `"enabled": false` runs
+nothing:
+
+```json
+{
+  "second-brain": {
+    "SessionStart": [
+      { "type": "command", "command": "second-brain hook session-start --format antigravity" }
+    ],
+    "Stop": [
+      { "type": "command", "command": "second-brain hook stop --format antigravity" }
+    ]
+  }
+}
+```
+
+The hook runs in `~/.gemini/config/`, and both commands take the workspace from the JSON input
+(`workspacePaths`).
+
 ### Other clients
 
 Clients without a session-start hook still get the same context on demand: the `context` MCP
 tool with the owner (for example `Projects/billing`) returns the full working set, and the
 agent instructions in [setup-agents.md](setup-agents.md) tell the agent to call it first.
 
-`second-brain doctor` reports whether the Claude Code hook is configured.
+`second-brain doctor` reports whether the session-start and stop hooks are configured for
+Claude Code (`~/.claude/settings.json`), Codex (`~/.codex/hooks.json`), Antigravity
+(`~/.gemini/config/hooks.json`) and Devin (`hooks` in `~/.config/devin/config.json`, or
+`~/.config/devin/hooks.v1.json`).
 
 ## The record check
 
@@ -152,16 +184,23 @@ reason. `git push --no-verify` and a client without a stop hook go around it.
 registered repository with unrecorded work it refuses, naming the unrecorded commits, the
 edited files and the two ways out. It refuses **once for each state** of the repository
 (`HEAD` and the tracked changes) in a session, never twice, and never when the client says it
-is already continuing because of a stop hook (`stop_hook_active`), so a turn always ends.
+is already continuing because of a stop hook (`stop_hook_active`, or Antigravity's
+`continuationActive`), so a turn always ends. A turn that did not end on its own is never
+continued either: when the input carries `terminationReason` and it is not `NO_TOOL_CALL`
+(`USER_CANCELED`, `ERROR`, `MAX_INVOCATIONS`, `MAX_TOKEN_BUDGET_EXCEEDED` and any other),
+the turn ends.
 Everywhere else it prints nothing and exits 0.
 
 | `--format` | A refusal | A warning | For |
 |---|---|---|---|
 | `json` (default) | `{"decision": "block", "reason": "..."}` on standard output, exit 0 | `{"systemMessage": "..."}`, exit 0 | Claude Code's `Stop` hook |
 | `text` | The message on standard error, exit 2 | The message on standard error, exit 0 | Clients that take an exit status |
+| `antigravity` | `{"decision": "continue", "reason": "..."}` on standard output, exit 0 | `{}`, the message on standard error, exit 0 | Antigravity's `Stop` hook (`{}` when it passes) |
 
-It reads the client's JSON input from standard input when there is one: `session_id`, `cwd`
-and `stop_hook_active`. The session is `--session`, else that `session_id`, else
+It reads the client's JSON input from standard input when there is one, until the JSON is
+whole or the input ends: `session_id` (else `conversationId`), `cwd` (else the first existing
+absolute directory of `workspacePaths`), `stop_hook_active` (or `continuationActive`) and
+`terminationReason`. The session is `--session`, else that session id, else
 `SECOND_BRAIN_SESSION` or `CLAUDE_CODE_SESSION_ID` of the environment; calls that name none
 share one. The states a session was refused are kept in one small file per session under
 `<state_path>/stop-hook/`, removed 30 days after its last refusal.
@@ -227,5 +266,5 @@ ends, a command line that does not parse, a gate that crashes or is killed, the 
 binary gone.
 
 `second-brain doctor` says, for each registered repository, whether the pre-push hook is
-installed and whether Claude Code's stop hook is configured. It reads the stop hook of no
-other client.
+installed and whether the stop hook of Claude Code, Codex, Antigravity and Devin is
+configured ([cli.md](cli.md#doctor)).

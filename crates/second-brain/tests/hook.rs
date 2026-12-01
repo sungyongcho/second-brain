@@ -4,7 +4,10 @@
 mod support;
 
 use std::fs;
+use std::io::Write as _;
 use std::path::Path;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use support::{Sandbox, ok, text};
@@ -26,6 +29,41 @@ fn hook_cmd(
         cmd.env("PATH", p);
     }
     cmd
+}
+
+/// The context an Antigravity answer injects, or `None` for the empty object.
+fn antigravity_message(printed: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(printed).unwrap_or_else(|e| panic!("{e}: {printed}"));
+    if v == serde_json::json!({}) {
+        return None;
+    }
+    assert_eq!(v["injectSteps"].as_array().map(Vec::len), Some(1), "{v}");
+    Some(
+        v["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    )
+}
+
+/// Runs the hook with `input` on a standard input that stays open after it, as a client may
+/// leave it: the hook must answer without waiting for the end of the input.
+fn hook_with_input(cmd: &mut std::process::Command, input: &str) -> (String, Duration) {
+    let began = Instant::now();
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    stdin.flush().unwrap();
+    let out = child.wait_with_output().unwrap();
+    let took = began.elapsed();
+    drop(stdin);
+    assert_eq!(out.status.code(), Some(0));
+    (String::from_utf8(out.stdout).unwrap(), took)
 }
 
 #[test]
@@ -70,15 +108,84 @@ fn hook_is_silent_outside_owned_repositories_and_bounded_inside() {
     let plain = text(&hook_cmd(&sb, &repo, "text", None).output().unwrap());
     assert!(plain.starts_with("Second Brain: this repository belongs to the owner Projects/work"));
     let ag = text(&hook_cmd(&sb, &repo, "antigravity", None).output().unwrap());
+    assert!(ag.chars().count() <= 4_000);
+    let message = antigravity_message(&ag).expect("a context");
     assert!(
-        ag.starts_with("<second-brain-context>\n") && ag.ends_with("</second-brain-context>\n")
+        message.starts_with("<second-brain-context>\nSecond Brain: this repository")
+            && message.ends_with("</second-brain-context>"),
+        "{message}"
     );
+
+    // Antigravity always reads a JSON object: `{}` where there is no context to give.
+    let out = hook_cmd(&sb, &elsewhere, "antigravity", None)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(text(&out), "{}\n");
+    let out = sb
+        .raw()
+        .current_dir(&repo)
+        .args(["hook", "session-start", "--format", "antigravity"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(text(&out), "{}\n");
 
     // A cancelled project no longer claims its repository.
     ok(&sb.run(&["project", "archive", "work", "--status", "cancelled"]));
     let out = hook_cmd(&sb, &repo, "text", None).output().unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert!(out.stdout.is_empty());
+    let out = hook_cmd(&sb, &repo, "antigravity", None).output().unwrap();
+    assert_eq!(text(&out), "{}\n");
+}
+
+/// A global hook runs in the client's own folder and names the workspace on standard input:
+/// Claude Code's `cwd`, or Antigravity's `workspacePaths`. The hook answers for that workspace
+/// as soon as the JSON is whole, even while the client keeps the pipe open.
+#[test]
+fn the_workspace_named_on_standard_input_wins_over_the_working_directory() {
+    let sb = Sandbox::new();
+    sb.init();
+    ok(&sb.run(&["index"]));
+    let repo = sb.scratch_repo("named");
+    ok(&sb.run(&["project", "add", "named", "--repo", repo.to_str().unwrap()]));
+    let unrelated = sb.scratch_repo("config-folder");
+    let missing = repo.join("no-such-dir");
+    for (format, input) in [
+        (
+            "json",
+            serde_json::json!({"cwd": repo, "session_id": "s-1"}),
+        ),
+        (
+            "antigravity",
+            serde_json::json!({
+                "workspacePaths": ["relative", missing, repo],
+                "conversationId": "conv-1",
+            }),
+        ),
+        (
+            "text",
+            serde_json::json!({"cwd": "relative", "workspacePaths": [repo]}),
+        ),
+    ] {
+        let (printed, took) = hook_with_input(
+            &mut hook_cmd(&sb, &unrelated, format, None),
+            &format!("{input}\n"),
+        );
+        assert!(printed.contains("Projects/named"), "{format}: {printed}");
+        assert!(took < Duration::from_secs(2), "{format}: {took:?}");
+        if format == "antigravity" {
+            assert!(antigravity_message(&printed).is_some());
+        }
+    }
+    // Input that names nothing usable falls back to the working directory.
+    for input in ["", "not json", "{\"cwd\": \"/no/such/place\"}"] {
+        let (printed, _) = hook_with_input(&mut hook_cmd(&sb, &unrelated, "text", None), input);
+        assert!(printed.is_empty(), "{input:?}: {printed}");
+        let (printed, _) = hook_with_input(&mut hook_cmd(&sb, &repo, "text", None), input);
+        assert!(printed.contains("Projects/named"), "{input:?}: {printed}");
+    }
 }
 
 /// An index an earlier release projected still answers the hook, which says that it lags; the
@@ -139,10 +246,13 @@ fn antigravity_output_escapes_vault_markup() {
             repo.display()
         ),
     );
-    let ag = text(&hook_cmd(&sb, &repo, "antigravity", None).output().unwrap());
+    let ag = antigravity_message(&text(
+        &hook_cmd(&sb, &repo, "antigravity", None).output().unwrap(),
+    ))
+    .expect("a context");
     assert_eq!(ag.matches("<second-brain-context>").count(), 1, "{ag}");
     assert_eq!(ag.matches("</second-brain-context>").count(), 1, "{ag}");
-    assert!(ag.ends_with("</second-brain-context>\n"), "{ag}");
+    assert!(ag.ends_with("</second-brain-context>"), "{ag}");
     assert!(!ag.contains("<system>"), "{ag}");
     assert!(
         ag.contains(

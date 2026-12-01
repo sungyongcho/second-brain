@@ -71,9 +71,12 @@ This writes `~/.gemini/config/mcp_config.json`:
 `second-brain doctor` reads that file. When it does not exist, doctor reads the earlier
 location, `~/.gemini/antigravity/mcp_config.json`.
 
-For a context block in Antigravity rules or workflows, `second-brain hook session-start
---format antigravity` prints the current project's context wrapped in a
-`<second-brain-context>` element.
+Antigravity's hooks live in `~/.gemini/config/hooks.json`, a map of named hooks. Its
+`SessionStart` hook runs `second-brain hook session-start --format antigravity`, which injects
+the current project's context, wrapped in a `<second-brain-context>` element, as a system
+message, and its `Stop` hook runs `second-brain hook stop --format antigravity`. Both read the
+workspace from the hook's JSON input, since a global hook runs in `~/.gemini/config/`.
+[hooks.md](hooks.md#antigravity) has the file; `second-brain doctor` reads it.
 
 ## Cursor
 
@@ -144,7 +147,8 @@ second-brain doctor --t3 --t3-root <dir>    # another T3 Code data directory
 For each provider profile, doctor reports whether a `second-brain` MCP server is `configured`
 (its `command` and `args` run `second-brain mcp`), `disabled`, `misconfigured` (an entry named for
 Second Brain that runs something else), `not_configured` (the file parses but has no such entry),
-`malformed` or `missing`. The output is redacted: profiles
+`malformed` or `missing`, with the profile a configured entry serves (`mcp_profile`), and the
+session-start and stop hooks of a `hooks.json` it finds. The output is redacted: profiles
 appear as short hashes, and no command line, environment value or token is ever printed.
 
 ## Agent instructions
@@ -188,6 +192,8 @@ that stands verbatim in a rule document of the Vault.
 
 `second-brain doctor` checks the runtime (Git 2.38 or newer, SQLite 3.51.3 or newer), the Vault
 repository, the writer lock, atomic exchange, the Vault id of every database, the MCP and
-hook configuration of Claude Code, Codex, Antigravity, Devin and Cursor, and the gates of the
-record check in each registered repository. `second-brain status`
+hook configuration of Claude Code, Codex, Antigravity, Devin, OpenCode and Cursor, with the
+profile (`full` or `read-only`) each configured MCP entry serves, and the gates of the record
+check in each registered repository, including the stop hook of Claude Code, Codex,
+Antigravity and Devin. `second-brain status`
 shows per-client tool usage once agents have connected.

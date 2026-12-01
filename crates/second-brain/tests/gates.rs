@@ -215,6 +215,97 @@ fn stop_refuses_once_for_each_state_in_a_session() {
     passed(&stop(&sb, &repo, "session-d"));
 }
 
+/// Antigravity's `Stop` hook: camelCase input from a global hook that runs in the client's own
+/// folder, `{"decision": "continue"}` to send the agent back, `{}` otherwise, always exit 0,
+/// and never a continuation of a turn the agent did not end on its own.
+#[test]
+fn stop_speaks_antigravity() {
+    let sb = Sandbox::new();
+    let repo = project(&sb);
+    let folder = sb.root().join("antigravity-config");
+    fs::create_dir_all(&folder).unwrap();
+    let ag = || stop_cmd(&sb, &folder, &["--format", "antigravity"]);
+    let input = |conversation: &str, extra: Value| {
+        let mut value = json!({
+            "conversationId": conversation,
+            "workspacePaths": [repo],
+        });
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        value.to_string()
+    };
+    let answer = |out: &Output| -> Value {
+        assert_eq!(out.status.code(), Some(0));
+        serde_json::from_slice(&out.stdout)
+            .unwrap_or_else(|e| panic!("{e}: {:?}", String::from_utf8_lossy(&out.stdout)))
+    };
+
+    // Recorded: `{}` and nothing on standard error.
+    let out = piped(ag(), &input("conv-a", json!({})));
+    assert_eq!(answer(&out), json!({}));
+    assert!(out.stderr.is_empty());
+
+    commit(&sb, &repo, "a.rs", "Add a");
+    // A turn the user cancelled, an error ended or a budget cut short ends as it is.
+    for reason in [
+        "USER_CANCELED",
+        "ERROR",
+        "MAX_INVOCATIONS",
+        "MAX_TOKEN_BUDGET_EXCEEDED",
+    ] {
+        let out = piped(ag(), &input("conv-a", json!({"terminationReason": reason})));
+        assert_eq!(answer(&out), json!({}), "{reason}");
+    }
+    // The client is already continuing because of a stop hook.
+    let out = piped(ag(), &input("conv-a", json!({"continuationActive": true})));
+    assert_eq!(answer(&out), json!({}));
+    // The agent ended its turn on its own: back to work, once for this state.
+    let out = piped(
+        ag(),
+        &input("conv-a", json!({"terminationReason": "NO_TOOL_CALL"})),
+    );
+    let value = answer(&out);
+    assert_eq!(value["decision"], "continue", "{value}");
+    assert!(
+        value["reason"]
+            .as_str()
+            .unwrap()
+            .contains("1 commit is unrecorded"),
+        "{value}"
+    );
+    assert_eq!(value.as_object().unwrap().len(), 2, "{value}");
+    let out = piped(
+        ag(),
+        &input("conv-a", json!({"terminationReason": "NO_TOOL_CALL"})),
+    );
+    assert_eq!(answer(&out), json!({}));
+    // Another conversation is told once too, with no termination reason at all.
+    assert_eq!(
+        answer(&piped(ag(), &input("conv-b", json!({}))))["decision"],
+        "continue"
+    );
+
+    // A warning: `{}` on standard output, the warning on standard error.
+    set_gates(&sb, "warn", "refuse");
+    commit(&sb, &repo, "b.rs", "Add b");
+    let out = piped(ag(), &input("conv-c", json!({})));
+    assert_eq!(answer(&out), json!({}));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("2 commits are unrecorded"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // Without a configuration the check did not run: still `{}` and exit 0.
+    let mut cmd = sb.raw();
+    cmd.current_dir(&folder)
+        .args(["hook", "stop", "--format", "antigravity"]);
+    let out = piped(cmd, &input("conv-d", json!({})));
+    assert_eq!(answer(&out), json!({}));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("did not run"));
+}
+
 #[test]
 fn stop_honours_the_clients_flag_and_stays_silent_elsewhere() {
     let sb = Sandbox::new();

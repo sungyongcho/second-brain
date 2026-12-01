@@ -5,8 +5,8 @@ Most commands print one JSON document (`--json` for a single line). The `status`
 a human summary unless `--json` is given. `version` always prints text; `agent-instructions` and
 `mcp-docs` produce Markdown.
 Success exits 0. A structured refusal prints on stdout and exits 1, except `hook stop`: with
-`--format text` a refusal prints on stderr and exits 2, while `--format json` prints the hook's
-JSON decision and exits 0. `doctor` exits 0 when its worst finding is `warn` and 1 only when it
+`--format text` a refusal prints on stderr and exits 2, while `--format json` and
+`--format antigravity` print the hook's JSON decision and exit 0. `doctor` exits 0 when its worst finding is `warn` and 1 only when it
 is `fail`. An error prints `{"status": "error", ...}` on stderr and exits 1.
 
 ## Commands
@@ -21,7 +21,7 @@ second-brain project delete <slug> [--purge]
 second-brain record status [--repo <path> | --all]
 second-brain record skip --reason "<one line>" [--repo <path>]
 second-brain hook session-start [--format json|text|antigravity]
-second-brain hook stop [--format json|text]               # a client's stop hook
+second-brain hook stop [--format json|text|antigravity]   # a client's stop hook
 second-brain hook pre-push [<remote> <url>]               # Git's pre-push hook
 second-brain hook install [--repo <path>]                 # writes the pre-push hook
 second-brain doctor [--t3] [--t3-root <dir>]
@@ -211,8 +211,15 @@ an approval, acknowledge nothing.
 `doctor` checks the configuration, Git (2.38 or newer), SQLite (3.51.3 or newer), the Vault
 repository, the writer lock, atomic exchange, the Vault id of every database, that every request
 ledger row names a commit a ref reaches (what `backup --verify-restore` checks) and the MCP and
-hook configuration of Claude Code, Codex, Antigravity, Devin and Cursor; `--t3` also audits T3
-Code provider profiles, and `--t3-root <dir>` implies `--t3`. It never prints a configuration
+hook configuration of Claude Code, Codex, Antigravity, Devin, OpenCode and Cursor; `--t3` also
+audits T3 Code provider profiles, and `--t3-root <dir>` implies `--t3`. The hook files it reads
+are `~/.claude/settings.json`, `~/.codex/hooks.json`, `~/.gemini/config/hooks.json`
+(Antigravity's named hooks; a name with `"enabled": false` runs nothing),
+`~/.config/devin/config.json` and `~/.config/devin/hooks.v1.json`; OpenCode's MCP entry is read
+from `~/.config/opencode/opencode.jsonc` or `opencode.json`, comments allowed. A `configured`
+MCP entry carries `profile`: `read-only` when it passes `--profile read-only`, else `full`. In
+`--t3`, each profile's `files` also lists a `hooks.json` with its `session_start_hook` and
+`stop_hook`, and a configured profile carries `mcp_profile`. It never prints a configuration
 value: paths under `HOME` appear as `~`
 in every string of the report, error texts included and also when a path is resolved through a
 symlinked `HOME`; profiles appear as short hashes. `check-config` validates the configuration,
@@ -220,14 +227,16 @@ the Vault repository and the paths without creating anything.
 
 For the [record check](hooks.md#the-record-check) the report says three things:
 
-- **Claude Code's stop hook.** The Claude Code settings entry of `clients` carries `stop_hook`
-  beside `session_start_hook`. `doctor` reads the stop hook of no other client:
-  `record_check.stop_hook_read_for` names the clients it reads.
+- **Each client's stop hook.** Every hook file of `clients` carries `stop_hook` beside
+  `session_start_hook`. `record_check.stop_hook_read_for` names the clients whose stop hook
+  `doctor` reads (`claude-code`, `codex`, `antigravity`, `devin`), and
+  `record_check.stop_hooks` says for each whether its user settings configure it.
 - **The gates of each repository.** `record_check.repositories` lists every repository an
   `active` or `planned` hub names, with its pre-push hook (`installed`, `other_hook`,
-  `not_executable`, `missing`, or `unknown` when Git does not name the hooks directory) and
-  Claude Code's stop hook (`configured` in the user settings, `configured_in_repository`,
-  `not_configured`).
+  `not_executable`, `missing`, or `unknown` when Git does not name the hooks directory),
+  Claude Code's stop hook (`claude_code_stop_hook`: `configured` in the user settings,
+  `configured_in_repository`, `not_configured`) and `stop_hooks`, the stop hook of each client
+  `stop_hook_read_for` names.
 - **Instructions that copy a rule.** `record_check.copies` lists every paragraph of an agent
   instruction file that stands verbatim in a rule document of the Vault, as two places (`file`
   and `line`, `rule` and `rule_line`), never as text. The instruction files are `AGENTS.md` and

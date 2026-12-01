@@ -9,6 +9,13 @@
 //! exits 0: a missing configuration, a Vault without an index or any error also prints nothing,
 //! so a hook can never block an agent session.
 //!
+//! The directory is the one the hook's JSON input on standard input names (`cwd`, or the first
+//! existing directory of Antigravity's `workspacePaths`), else the process's working directory:
+//! a client that runs a global hook from its own configuration folder names the workspace only
+//! there. The input is read for at most [`INPUT_WAIT`], so a pipe that never closes never keeps
+//! the session waiting. With `--format antigravity` every answer is one JSON object, `{}` when
+//! there is no context to give.
+//!
 //! A linked work tree of a listed repository is that repository: it is matched by the Git
 //! common directory its `.git` file names. The context ends with one sentence of the record
 //! check when the commit `HEAD` names, read from the checkout's ref files, is not a commit the
@@ -16,7 +23,8 @@
 //! to look.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use sb_core::config::Config;
 use sb_core::context::{self, Context, OwnerContext};
@@ -30,6 +38,29 @@ use serde_json::json;
 /// The longest output, in Unicode scalar values.
 pub const MAX_CHARS: usize = 4_000;
 
+/// How long `hook session-start` waits for its JSON input on standard input.
+pub const INPUT_WAIT: Duration = Duration::from_millis(100);
+
+/// What a `SessionStart` hook was given on standard input; every field is optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionInput {
+    /// `cwd`, or the first existing absolute directory of `workspacePaths`.
+    pub cwd: Option<PathBuf>,
+    /// `session_id`, or `conversationId`.
+    pub session_id: Option<String>,
+}
+
+impl SessionInput {
+    /// Reads the input: a JSON object, or anything else, which says nothing.
+    pub fn parse(text: &str) -> SessionInput {
+        let value: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        SessionInput {
+            cwd: crate::gate::input_dir(&value),
+            session_id: crate::gate::input_session(&value),
+        }
+    }
+}
+
 /// How the context is printed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum HookFormat {
@@ -38,10 +69,11 @@ pub enum HookFormat {
     Json,
     /// Plain text for hooks that inject standard output verbatim.
     Text,
-    /// Markdown wrapped in a `<second-brain-context>` element, for Antigravity rules and other
-    /// clients that splice a context block into the prompt. `&`, `<` and `>` in the body are
-    /// written as `&amp;`, `&lt;` and `&gt;`, so Vault text can neither close the element nor
-    /// open another.
+    /// An Antigravity `SessionStart` hook response: the context wrapped in a
+    /// `<second-brain-context>` element and injected as a system message,
+    /// `{"injectSteps": [{"systemMessage": {"systemMessage": ...}}]}`, or `{}` when there is
+    /// no context to give. `&`, `<` and `>` in the body are written as `&amp;`, `&lt;` and
+    /// `&gt;`, so Vault text can neither close the element nor open another.
     Antigravity,
 }
 
@@ -218,7 +250,11 @@ pub fn emit(text: &str, format: HookFormat) -> String {
         HookFormat::Text => body.to_owned(),
         HookFormat::Antigravity => {
             let body = escape_markup(body);
-            format!("<second-brain-context>\n{body}</second-brain-context>\n")
+            let message = format!("<second-brain-context>\n{body}</second-brain-context>");
+            format!(
+                "{}\n",
+                json!({"injectSteps": [{"systemMessage": {"systemMessage": message}}]})
+            )
         }
         HookFormat::Json => format!(
             "{}\n",
@@ -241,6 +277,15 @@ pub fn emit(text: &str, format: HookFormat) -> String {
     }
 }
 
+/// What the hook prints when it has no context to give: nothing, except for Antigravity, whose
+/// hook runner reads every answer as a JSON object.
+pub fn nothing(format: HookFormat) -> &'static str {
+    match format {
+        HookFormat::Antigravity => "{}\n",
+        HookFormat::Json | HookFormat::Text => "",
+    }
+}
+
 /// `body` with the markup characters `&`, `<` and `>` written as entities.
 fn escape_markup(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
@@ -255,8 +300,8 @@ fn escape_markup(body: &str) -> String {
     out
 }
 
-/// The hook's output for a configuration and a working directory; empty when no owner matches
-/// or anything fails.
+/// The hook's output for a configuration and a working directory; [`nothing`] when no owner
+/// matches or anything fails.
 pub fn session_start(
     config: &Config,
     cwd: &Path,
@@ -269,10 +314,10 @@ pub fn session_start(
         &config.state_path,
         ProcSource::default(),
     ) else {
-        return String::new();
+        return nothing(format).to_owned();
     };
     let Ok(search) = view.search() else {
-        return String::new();
+        return nothing(format).to_owned();
     };
     // A linked work tree of a listed repository is that repository.
     let located = registry::claims_of_index(search)
@@ -281,7 +326,7 @@ pub fn session_start(
     let Some(owner) = owner_of(search, cwd, root.as_deref())
         .or_else(|| located.as_ref().map(|l| l.claim.owner.clone()))
     else {
-        return String::new();
+        return nothing(format).to_owned();
     };
     let settings = Settings::from_config(config);
     match context::answer(&view, &settings, Some(&owner), session, session::now()) {
@@ -291,7 +336,7 @@ pub fn session_start(
                 .and_then(|l| unrecorded_note(config, &view, l));
             emit(&render(&ctx, note.as_deref()), format)
         }
-        _ => String::new(),
+        _ => nothing(format).to_owned(),
     }
 }
 
@@ -385,6 +430,67 @@ mod tests {
             assert!(printed.contains("record it once with `write` under this owner."));
             // The tail did go.
             assert!(!printed.contains("Health:"), "{format:?}");
+        }
+    }
+
+    /// Antigravity reads one JSON object: the context as an injected system message, escaped
+    /// inside its element, and bounded with the wrapper counted.
+    #[test]
+    fn antigravity_prints_one_bounded_json_object() {
+        let printed = emit("Hub <b>bold</b> & more\n", HookFormat::Antigravity);
+        assert!(printed.ends_with("}\n"), "{printed}");
+        let value: serde_json::Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(
+            value["injectSteps"][0]["systemMessage"]["systemMessage"],
+            "<second-brain-context>\nHub &lt;b&gt;bold&lt;/b&gt; &amp; more\n</second-brain-context>"
+        );
+        assert_eq!(value["injectSteps"].as_array().unwrap().len(), 1);
+        let long = render(&long_context(), None).replace('-', "<&>");
+        let printed = emit(&long, HookFormat::Antigravity);
+        assert!(printed.chars().count() <= MAX_CHARS);
+        let value: serde_json::Value = serde_json::from_str(&printed).unwrap();
+        let message = value["injectSteps"][0]["systemMessage"]["systemMessage"]
+            .as_str()
+            .unwrap();
+        assert!(message.starts_with("<second-brain-context>\nSecond Brain: "));
+        assert!(
+            message.ends_with("\u{2026}</second-brain-context>"),
+            "{message}"
+        );
+        assert_eq!(nothing(HookFormat::Antigravity), "{}\n");
+        assert_eq!(nothing(HookFormat::Json), "");
+        assert_eq!(nothing(HookFormat::Text), "");
+    }
+
+    #[test]
+    fn session_input_reads_claude_and_antigravity_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = serde_json::json!({"cwd": dir.path(), "session_id": "s-1"}).to_string();
+        assert_eq!(
+            SessionInput::parse(&claude),
+            SessionInput {
+                cwd: Some(dir.path().to_owned()),
+                session_id: Some("s-1".into()),
+            }
+        );
+        let antigravity = serde_json::json!({
+            "workspacePaths": ["/no/such/place", dir.path()],
+            "conversationId": "conv-1",
+        })
+        .to_string();
+        assert_eq!(
+            SessionInput::parse(&antigravity),
+            SessionInput {
+                cwd: Some(dir.path().to_owned()),
+                session_id: Some("conv-1".into()),
+            }
+        );
+        for text in ["", "not json", "{}", "{\"cwd\": \"relative\"}"] {
+            assert_eq!(
+                SessionInput::parse(text),
+                SessionInput::default(),
+                "{text:?}"
+            );
         }
     }
 }

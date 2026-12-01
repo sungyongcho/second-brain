@@ -105,8 +105,7 @@ opencode mcp add --global second-brain -- second-brain mcp --client opencode
 Cursor takes a configuration file. Its entry, the files these commands write and the
 session-start hook are in [docs/setup-agents.md](docs/setup-agents.md) and
 [docs/hooks.md](docs/hooks.md). `second-brain doctor` then lists Claude Code, Codex,
-Antigravity, Devin and Cursor as `configured` when their files are correct. OpenCode is
-configured separately and is not part of the `doctor` check.
+Antigravity, Devin, OpenCode and Cursor as `configured` when their files are correct.
 
 Or paste this into a coding agent and let it do the three steps:
 
@@ -126,9 +125,8 @@ Set up Second Brain (https://github.com/sungyongcho/second-brain) and connect yo
    and docs/hooks.md. Run `second-brain hook install` in the registered repository.
 5. Append the output of `second-brain agent-instructions` to the instruction file every agent
    reads unless the block is already there.
-6. Run `second-brain doctor` and tell me which of Claude Code, Codex, Antigravity, Devin
-   and Cursor it reports as configured. OpenCode is configured separately and is not checked
-   by `doctor`.
+6. Run `second-brain doctor` and tell me which of Claude Code, Codex, Antigravity, Devin,
+   OpenCode and Cursor it reports as configured.
 ```
 
 ### Docker (CLI and stdio MCP only)

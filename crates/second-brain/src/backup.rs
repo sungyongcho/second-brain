@@ -357,6 +357,12 @@ fn verify_restore(snapshot: &Path, manifest: &Json) -> Result<Json, Failure> {
         .as_str()
         .unwrap_or_default()
         .to_owned();
+    if !sb_core::record::trailer::is_commit_id(&head) {
+        return Err(Failure::new(
+            "invalid_request",
+            format!("manifest head oid {head:?} is not a commit object id"),
+        ));
+    }
     let format = manifest["object_format"].as_str().unwrap_or("sha1");
     if !matches!(format, "sha1" | "sha256") {
         return Err(Failure::new(
@@ -385,10 +391,9 @@ fn verify_restore(snapshot: &Path, manifest: &Json) -> Result<Json, Failure> {
             "+refs/*:refs/*",
         ],
     )?;
-    run_git(
-        &vault,
-        &["reset", "-q", "--hard", "--end-of-options", &head],
-    )?;
+    // `head` is validated above as a 40- or 64-character hex commit id, so it cannot be read
+    // as an option; Git 2.39 (Debian Bookworm) rejects `--end-of-options` on `git reset`.
+    run_git(&vault, &["reset", "-q", "--hard", &head, "--"])?;
     let restored_refs = refs(&vault)?;
     let want_refs: BTreeMap<String, String> = manifest["refs"]
         .as_object()

@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sb_core::config::Config;
-use sb_core::context::{self, OwnerContext};
+use sb_core::context::{self, HookContext};
 use sb_core::record::marks;
 use sb_core::record::registry::{self, Claim, Located, git_root};
 use sb_core::record::trailer::is_commit_id;
@@ -37,6 +37,9 @@ use serde_json::json;
 
 /// The longest output, in Unicode scalar values.
 pub const MAX_CHARS: usize = 4_000;
+
+/// The maximum number of recent log summaries the hook loads and renders.
+pub const MAX_LOGS: usize = 5;
 
 /// How long `hook session-start` waits for its JSON input on standard input.
 pub const INPUT_WAIT: Duration = Duration::from_millis(100);
@@ -120,7 +123,7 @@ fn unrecorded_note(config: &Config, view: &View, located: &Located) -> Option<St
 }
 
 /// The owner whose `active` or `planned` hub lists a repository containing `cwd` (the most
-/// specific repository wins).
+/// specific repository wins). As in `locate`, ties follow the order of `claims` (`ORDER BY scope`).
 fn owner_of(claims: &[Claim], cwd: &Path, root: Option<&Path>) -> Option<String> {
     let mut best: Option<(usize, String)> = None;
     for claim in claims {
@@ -154,7 +157,7 @@ fn clip(text: &str, max: usize) -> String {
 
 /// The context of one owner as compact text. `record_note` is the record check's sentence;
 /// it stands in the head of the text, which is never clipped away.
-pub fn render(ctx: &OwnerContext, record_note: Option<&str>) -> String {
+pub fn render(ctx: &HookContext, record_note: Option<&str>) -> String {
     let mut out = String::new();
     let status = ctx.hub.status.as_deref().unwrap_or("unset");
     let _ = writeln!(
@@ -200,7 +203,7 @@ pub fn render(ctx: &OwnerContext, record_note: Option<&str>) -> String {
     }
     if !ctx.logs.is_empty() {
         let _ = writeln!(out, "\nRecent logs:");
-        for l in ctx.logs.iter().take(5) {
+        for l in ctx.logs.iter().take(MAX_LOGS) {
             let _ = writeln!(out, "- {}: {}", l.path, clip(&l.summary, 160));
         }
     }
@@ -316,7 +319,7 @@ pub fn session_start(
         return nothing(format).to_owned();
     };
     let settings = Settings::from_config(config);
-    match context::hook_owner(&view, &settings, &owner, session, session::now(), 5) {
+    match context::hook_owner(&view, &settings, &owner, session, session::now(), MAX_LOGS) {
         Ok(ctx) => {
             let note = located
                 .as_ref()
@@ -329,16 +332,16 @@ pub fn session_start(
 
 #[cfg(test)]
 mod tests {
-    use sb_core::context::{FollowupCounts, Hub, OpenPlan, RecentLog, RunningSlice};
+    use sb_core::context::{FollowupCounts, Hub, NoteRef, OpenPlan, RunningSlice};
     use sb_core::health::HealthSummary;
     use sb_core::view::IndexStatus;
 
     use super::*;
 
     /// A context whose text is longer than the hook may print.
-    fn long_context() -> OwnerContext {
+    fn long_context() -> HookContext {
         let long = |what: &str| format!("{what} {}", "of a long description ".repeat(12));
-        OwnerContext {
+        HookContext {
             owner: "Projects/billing".into(),
             hub: Hub {
                 path: "Projects/billing/billing.md".into(),
@@ -366,18 +369,13 @@ mod tests {
                     slices: Vec::new(),
                 })
                 .collect(),
-            notes: Vec::new(),
-            logs: (0..5)
-                .map(|i| RecentLog {
+            logs: (0..MAX_LOGS)
+                .map(|i| NoteRef {
                     path: format!("Projects/billing/logs/2026-01-0{}.md", i + 1),
                     title: format!("Log {i}"),
                     summary: long("A log"),
-                    text: String::new(),
                 })
                 .collect(),
-            logs_total: 5,
-            logs_truncated: false,
-            deployments: Vec::new(),
             health: HealthSummary {
                 error_count: 0,
                 advisory_count: 0,

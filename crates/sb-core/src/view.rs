@@ -158,6 +158,22 @@ impl View {
         }
     }
 
+    /// Hold one search snapshot for a read, reusing any transaction the caller already holds.
+    pub(crate) fn read_snapshot(&self) -> rusqlite::Result<Option<rusqlite::Transaction<'_>>> {
+        match &self.search {
+            Some(search) if search.is_autocommit() => search.unchecked_transaction().map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn live_followups(
+        &self,
+        ttl_days: u32,
+        now: f64,
+    ) -> Result<Vec<Followup>, QueryError> {
+        live_followups(self.state.as_ref(), &self.proc, ttl_days, now)
+    }
+
     /// The persisted walk facts (`meta.survey_json`).
     pub fn survey(&self) -> Result<Json, QueryError> {
         let Some(conn) = &self.search else {
@@ -587,6 +603,15 @@ pub fn within_bounds(owner: &str) -> (String, String) {
     (format!("{owner}/"), format!("{owner}0"))
 }
 
+/// The half-open range for one owner's descendants or, without an owner, all indexed Vault paths.
+/// Indexed paths start with an ASCII layout name, below the unscoped upper bound.
+pub fn path_bounds(owner: Option<&str>) -> (String, String) {
+    match owner {
+        Some(owner) => within_bounds(owner),
+        None => (String::new(), "\u{10FFFF}".to_owned()),
+    }
+}
+
 /// The owner a name names: an owner root (`Projects/<p>` or `System`) or a bare project slug,
 /// when a hub of that owner is indexed.
 pub fn resolve_owner(search: &Connection, name: &str) -> Result<String, QueryError> {
@@ -694,6 +719,16 @@ mod tests {
             let in_bounds = path >= lo.as_str() && path < hi.as_str();
             assert_eq!(in_bounds, path.starts_with("Projects/a/"), "{path}");
         }
+        let (all_lo, all_hi) = path_bounds(None);
+        for path in [
+            "",
+            "PRINCIPAL.md",
+            "System/System.md",
+            "Notes/caf\u{00E9}.md",
+        ] {
+            assert!(path >= all_lo.as_str() && path < all_hi.as_str(), "{path}");
+        }
+        assert_eq!(path_bounds(Some("Projects/a")), (lo, hi));
     }
 
     #[test]

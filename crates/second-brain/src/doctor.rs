@@ -691,6 +691,7 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
     };
     let claims = registry::claims_of_index(&search).unwrap_or_default();
     let registered = registry::registered(&claims, &config.vault_path);
+    let vault_common = registry::common_dir(&config.vault_path);
     let user_stops = home.map(user_stop_hooks).unwrap_or_default();
     let user_stop = |client: &str| user_stops.get(client).copied().unwrap_or(false);
     let mut repositories = Vec::new();
@@ -699,10 +700,13 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
     for claim in &claims {
         let root = PathBuf::from(&claim.repository);
         if !registered.contains(claim) {
+            let is_vault = registry::common_dir(&root)
+                .is_some_and(|common| Some(&common) == vault_common.as_ref());
             repositories.push(json!({
                 "owner": claim.owner,
                 "repository": claim.repository,
                 "registered": false,
+                "reason": if is_vault { "vault" } else { "no_work_tree" },
             }));
             continue;
         }
@@ -1112,7 +1116,9 @@ fn profile_configs(dir: &Path) -> Vec<PathBuf> {
             let name = entry.file_name().to_string_lossy().into_owned();
             if kind.is_dir() && !matches!(name.as_str(), "logs" | "cache" | "sessions" | "tmp") {
                 walk(&entry.path(), depth + 1, out);
-            } else if kind.is_file() && NAMES.contains(&name.as_str()) {
+            } else if NAMES.contains(&name.as_str())
+                && (kind.is_file() || (kind.is_symlink() && entry.path().is_file()))
+            {
                 out.push(entry.path());
             }
         }
@@ -1330,6 +1336,8 @@ pub fn render_text(report: &Json) -> String {
                     "pre-push hook {}; stop hook: {stops}",
                     r["pre_push_hook"].as_str().unwrap_or("?"),
                 )
+            } else if r["reason"] == "vault" {
+                "Vault itself (not registered)".to_owned()
             } else {
                 "no Git work tree here".to_owned()
             };

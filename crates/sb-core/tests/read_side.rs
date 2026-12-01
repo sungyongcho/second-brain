@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::time::{Duration, Instant, SystemTime};
 
-use sb_core::context::{Context, Overview, OwnerContext, context_with, hook_owner};
+use sb_core::context::{self, Context, NoteRef, Overview, OwnerContext, context_with, hook_owner};
 use sb_core::documents::ApprovalKind;
 use sb_core::documents::paragraphs::paragraph_key;
 use sb_core::health::{Finding, HealthReport, health_with};
@@ -1343,6 +1343,9 @@ fn rules_deliver_ordered_parts_even_for_known_parents() {
 /// incoming body links from outside the owner.
 #[test]
 fn owner_scoped_health_matches_filtered_full_health() {
+    let other_slice = "Projects/other/plans/import/slices/reader.md";
+    let deleted_inside = "Projects/acme-api/deleted.md";
+    let deleted_outside = "Notes/deleted.md";
     let cross_para =
         "This shared paragraph is longer than forty characters and spans owner and notes.";
     let notes_only_para =
@@ -1387,6 +1390,20 @@ fn owner_scoped_health_matches_filtered_full_health() {
             "Notes/stale-verified-outside.md",
             "---\nverified: 2025-01-01\n---\n# Stale Outside\n\nOld note.\n",
         ),
+        (
+            "Projects/other/other.md",
+            "---\nstatus: active\n---\n# Other\n\nHub for imports.\n",
+        ),
+        (
+            "Projects/other/plans/import/import.md",
+            "# Import\n\nImport archived entries.\n",
+        ),
+        (
+            other_slice,
+            "---\nstate: in_progress\n---\n# Reader\n\nRead archived entries.\n",
+        ),
+        (deleted_inside, "# Project Record\n\nA project record.\n"),
+        (deleted_outside, "# General Record\n\nA general record.\n"),
         ("Projects/acme-api/large.md", &large_acme),
         ("Notes/large-outside.md", &large_other),
     ]);
@@ -1400,9 +1417,20 @@ fn owner_scoped_health_matches_filtered_full_health() {
         &format!("# Dup A\n\n{notes_only_para}\n\nEdited.\n"),
     );
 
+    fs::remove_file(fx.path(deleted_inside)).unwrap();
+    fs::remove_file(fx.path(deleted_outside)).unwrap();
+
     let owner = "Projects/acme-api";
     let full = health_at(&fx, None, 100.0);
     let scoped = health_at(&fx, Some(owner), 100.0);
+
+    assert_eq!(
+        paths_of(&full.advisories, "stale_running_slice"),
+        [[TOKENIZER], [other_slice]],
+    );
+    let full_uncommitted = paths_of(&full.errors, "uncommitted").concat();
+    assert!(full_uncommitted.contains(&deleted_inside.to_owned()));
+    assert!(full_uncommitted.contains(&deleted_outside.to_owned()));
 
     let keep = |f: &Finding| f.paths.iter().any(|p| within(p, owner));
     let expected_errors: Vec<Finding> = full.errors.into_iter().filter(keep).collect();
@@ -1419,7 +1447,11 @@ fn owner_scoped_health_matches_filtered_full_health() {
 
     // Sanity check that each category was genuinely exercised.
     assert!(!of_kind(&scoped.errors, "shared_paragraph").is_empty());
-    assert!(!of_kind(&scoped.errors, "uncommitted").is_empty());
+    let scoped_uncommitted = paths_of(&scoped.errors, "uncommitted").concat();
+    assert!(scoped_uncommitted.contains(&"Projects/acme-api/orphan-in-owner.md".to_owned()));
+    assert!(scoped_uncommitted.contains(&deleted_inside.to_owned()));
+    assert!(!scoped_uncommitted.contains(&deleted_outside.to_owned()));
+    assert!(!of_kind(&scoped.advisories, "stale_running_slice").is_empty());
     assert!(!of_kind(&scoped.advisories, "broken_anchor").is_empty());
     assert!(!of_kind(&scoped.advisories, "stale_verified").is_empty());
     assert!(!of_kind(&scoped.advisories, "doc_soft_limit").is_empty());
@@ -1428,7 +1460,9 @@ fn owner_scoped_health_matches_filtered_full_health() {
     assert!(!orphans.contains(&"Projects/acme-api/inbound-only.md".to_owned()));
 }
 
-/// `hook_owner` matches every field that `hook session-start` renders from full `context::answer`.
+/// `hook_owner` matches `context::answer` on the fields rendered by `hook session-start`.
+/// It returns the newest `min(max_logs, context_max_logs)` log summaries regardless of the
+/// full-body `context_max_bytes` limit.
 #[test]
 fn hook_owner_matches_full_owner_context_fields() {
     let logs: Vec<(String, String)> = (1..=7)
@@ -1440,13 +1474,20 @@ fn hook_owner_matches_full_owner_context_fields() {
     let settings = Settings::default();
     let view =
         view::open_index_only(&opts.vault_path, &opts.state_path, opts.proc.clone()).unwrap();
-    let Context::Owner(full) =
-        sb_core::context::answer(&view, &settings, Some("Projects/acme-api"), Some("s-1"), T0)
-            .unwrap()
-    else {
-        panic!("an owner context")
+    let owner = "Projects/acme-api";
+    let session = Some("s-1");
+    let full_for = |settings: &Settings| {
+        let Context::Owner(full) =
+            context::answer(&view, settings, Some(owner), session, T0).unwrap()
+        else {
+            panic!("an owner context")
+        };
+        full
     };
-    let compact = hook_owner(&view, &settings, "Projects/acme-api", Some("s-1"), T0, 5).unwrap();
+    let hook_for =
+        |settings: &Settings| hook_owner(&view, settings, owner, session, T0, 5).unwrap();
+    let full = full_for(&settings);
+    let compact = hook_for(&settings);
     assert_eq!(compact.owner, full.owner);
     assert_eq!(compact.hub, full.hub);
     assert_eq!(compact.running_slices, full.running_slices);
@@ -1458,13 +1499,26 @@ fn hook_owner_matches_full_owner_context_fields() {
         .logs
         .iter()
         .take(5)
-        .map(|l| (&l.path, &l.title, &l.summary))
+        .map(|l| NoteRef {
+            path: l.path.clone(),
+            title: l.title.clone(),
+            summary: l.summary.clone(),
+        })
         .collect();
-    let compact_logs: Vec<_> = compact
-        .logs
-        .iter()
-        .map(|l| (&l.path, &l.title, &l.summary))
-        .collect();
-    assert_eq!(compact_logs, full_logs);
-    assert!(compact.logs.iter().all(|l| l.text.is_empty()));
+    assert_eq!(full_logs.len(), 5);
+    assert_eq!(compact.logs, full_logs);
+
+    let byte_limited = Settings {
+        context_max_bytes: 500,
+        ..settings
+    };
+    let full = full_for(&byte_limited);
+    assert!(full.logs_truncated && full.logs.len() < 5);
+    assert_eq!(hook_for(&byte_limited).logs, full_logs);
+
+    let count_limited = Settings {
+        context_max_logs: 2,
+        ..byte_limited
+    };
+    assert_eq!(hook_for(&count_limited).logs, full_logs[..2]);
 }

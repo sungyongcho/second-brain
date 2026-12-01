@@ -470,6 +470,65 @@ fn doctor_reads_every_clients_hooks_and_mcp_profile() {
     assert!(human.contains("mcp configured (read-only)"), "{human}");
 }
 
+#[cfg(unix)]
+#[test]
+fn doctor_t3_reads_symlinked_leaf_configs_and_never_follows_symlinked_directories() {
+    use std::os::unix::fs::symlink;
+
+    let sb = Sandbox::new();
+    sb.init();
+    ok(&sb.run(&["index"]));
+    let home = sb.env.home().to_owned();
+    let targets = home.join("t3-config-targets");
+    fs::create_dir_all(&targets).unwrap();
+    fs::write(
+        targets.join("config.toml"),
+        "[mcp_servers.second-brain]\ncommand = \"second-brain\"\nargs = [\"mcp\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        targets.join("hooks.json"),
+        r#"{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "second-brain hook session-start"}]}],
+                      "Stop": [{"hooks": [{"type": "command", "command": "second-brain hook stop"}]}]}}"#,
+    )
+    .unwrap();
+    let shadow = home.join(".t3/userdata/providers/codex/profile-symlinks/shadow");
+    fs::create_dir_all(&shadow).unwrap();
+    symlink(targets.join("config.toml"), shadow.join("config.toml")).unwrap();
+    symlink(targets.join("hooks.json"), shadow.join("hooks.json")).unwrap();
+    symlink("..", shadow.join("loop")).unwrap();
+
+    let report = ok(&sb.run(&["doctor", "--t3"]));
+    let profiles = report["t3"]["profiles"].as_array().unwrap();
+    let codex = profiles
+        .iter()
+        .find(|p| p["provider"] == "codex")
+        .cloned()
+        .unwrap_or_else(|| panic!("{report}"));
+    assert_eq!(codex["mcp"], "configured", "{codex}");
+    assert_eq!(codex["mcp_profile"], "full", "{codex}");
+    assert_eq!(codex["session_start_hook"], "configured", "{codex}");
+    assert_eq!(codex["stop_hook"], "configured", "{codex}");
+    let files = codex["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{codex}");
+    assert!(
+        files.contains(&json!({"file": "shadow/config.toml",
+                               "mcp": "configured", "profile": "full"})),
+        "{codex}"
+    );
+    assert!(
+        files.contains(&json!({"file": "shadow/hooks.json",
+                               "session_start_hook": "configured", "stop_hook": "configured"})),
+        "{codex}"
+    );
+    assert!(
+        files
+            .iter()
+            .all(|f| !f["file"].as_str().unwrap().starts_with("shadow/loop")),
+        "{codex}"
+    );
+}
+
 #[test]
 fn check_config_validates_without_mutating() {
     let sb = Sandbox::new();

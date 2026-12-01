@@ -512,6 +512,71 @@ fn status_lists_the_reasons_of_the_last_days() {
     assert!(!listed.contains("An old reason, long ago"));
 }
 
+#[test]
+fn doctor_distinguishes_the_vault_from_a_plain_directory_in_unregistered_claims() {
+    let sb = Sandbox::new();
+    sb.init();
+    ok(&sb.run(&["index"]));
+    let plain_dir = sb.root().join("plain directory");
+    fs::create_dir_all(&plain_dir).unwrap();
+    let hub = format!(
+        "---\nstatus: active\nrepositories:\n  - local: {}\n  - local: {}\n---\n# Claims\n\n\
+         A hub that claims the Vault and a plain directory.\n",
+        sb.vault().display(),
+        plain_dir.display()
+    );
+    let req = json!({
+        "request_id": "hub-claims",
+        "reason": "Create the claims hub",
+        "changes": [{"kind": "put", "path": "Projects/claims/claims.md", "revision": null,
+                     "text": hub}],
+    });
+    ok(&sb.run_stdin(&["write", "-"], &req.to_string()));
+
+    let report = ok(&sb.run(&["doctor"]));
+    let rows = report["record_check"]["repositories"].as_array().unwrap();
+    let row = |repository: &Path| {
+        rows.iter()
+            .find(|r| r["repository"] == repository.to_str().unwrap())
+            .cloned()
+            .unwrap_or_else(|| panic!("no row for {}: {report}", repository.display()))
+    };
+    let vault = row(&sb.vault());
+    assert_eq!(vault["registered"], false, "{vault}");
+    assert_eq!(vault["reason"], "vault", "{vault}");
+    let plain = row(&plain_dir);
+    assert_eq!(plain["registered"], false, "{plain}");
+    assert_eq!(plain["reason"], "no_work_tree", "{plain}");
+
+    let out = sb
+        .raw()
+        .arg("--config")
+        .arg(sb.config())
+        .arg("doctor")
+        .output()
+        .unwrap();
+    let printed = String::from_utf8(out.stdout).unwrap();
+    let section = printed
+        .split_once("Record check:")
+        .unwrap_or_else(|| panic!("missing Record check section:\n{printed}"))
+        .1;
+    let line_for = |path: &Path| {
+        let needle = path.file_name().unwrap().to_str().unwrap();
+        section
+            .lines()
+            .find(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("no line for {needle}:\n{section}"))
+    };
+    assert!(
+        line_for(&sb.vault()).contains("Vault itself (not registered)"),
+        "{section}"
+    );
+    assert!(
+        line_for(&plain_dir).contains("no Git work tree here"),
+        "{section}"
+    );
+}
+
 /// `doctor` says, for each registered repository, whether the pre-push hook is installed and
 /// whether Claude Code's stop hook is configured, and reports each paragraph of an
 /// instruction file that stands verbatim in a rule document, with both places and no text.

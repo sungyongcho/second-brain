@@ -25,8 +25,8 @@ use crate::plan_gate::states;
 use crate::session;
 use crate::turn::CoreOptions;
 use crate::view::{
-    self, IndexStatus, QueryError, Settings, View, live_followups, pending_proposals,
-    resolve_owner, within, within_bounds,
+    self, Followup, IndexStatus, QueryError, Settings, View, pending_proposals, resolve_owner,
+    within, within_bounds,
 };
 
 /// How many findings the health summary of an owner carries.
@@ -135,6 +135,20 @@ pub struct OwnerContext {
     pub index: IndexStatus,
 }
 
+/// The owner context rendered by `hook session-start`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HookContext {
+    pub owner: String,
+    pub hub: Hub,
+    pub running_slices: Vec<RunningSlice>,
+    pub plans: Vec<OpenPlan>,
+    pub logs: Vec<NoteRef>,
+    pub health: HealthSummary,
+    pub open_followups: FollowupCounts,
+    #[serde(flatten)]
+    pub index: IndexStatus,
+}
+
 /// The answer of `context`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -185,29 +199,9 @@ pub fn answer(
     session: Option<&str>,
     now: f64,
 ) -> Result<Context, QueryError> {
-    let _snapshot = match &view.search {
-        Some(search) if search.is_autocommit() => Some(search.unchecked_transaction()?),
-        _ => None,
-    };
-    let followups = live_followups(
-        view.state.as_ref(),
-        &view.proc,
-        settings.followup_ttl_days,
-        now,
-    )?;
-    let counts = |owner: Option<&str>| FollowupCounts {
-        session: session.map(str::to_owned),
-        for_session: followups
-            .iter()
-            .filter(|f| Some(f.session.as_str()) == session)
-            .filter(|f| owner.is_none_or(|o| within(&f.path, o)))
-            .count(),
-        total: followups
-            .iter()
-            .filter(|f| owner.is_none_or(|o| within(&f.path, o)))
-            .count(),
-    };
+    let _snapshot = view.read_snapshot()?;
     let Some(name) = owner else {
+        let followups = view.live_followups(settings.followup_ttl_days, now)?;
         let owners = match (&view.search, view.index.index_ready) {
             (Some(search), true) => owners(search)?,
             _ => Vec::new(),
@@ -215,50 +209,40 @@ pub fn answer(
         return Ok(Context::Overview(Overview {
             owners,
             pending_proposals: pending_proposals(view.state.as_ref())?,
-            open_followups: counts(None),
+            open_followups: followup_counts(&followups, session, None),
             index: view.index.clone(),
         }));
     };
+    // SQLite's negative LIMIT returns all summaries so full context can report logs_total.
+    let base = owner_base(view, settings, name, session, now, -1)?;
     let search = view.search()?;
-    let owner = resolve_owner(search, name)?;
-    let hub = hub(search, &owner)?;
-    let slices = slices(search, &owner)?;
-    let running_slices = running_of(&slices);
-    let plans = plans(search, &owner, &slices)?;
-    let (lo, hi) = within_bounds(&owner);
+    let (lo, hi) = within_bounds(&base.owner);
     let notes = refs_in(
         search,
         "SELECT path, title, summary FROM notes \
          WHERE path >= ?1 AND path < ?2 AND +scope = ?3 AND +role = 'note' ORDER BY path",
-        &lo,
-        &hi,
-        &owner,
+        [&lo, &hi, &base.owner],
     )?;
-    let (logs, logs_total, logs_truncated) = logs(search, &owner, settings)?;
-    let deployments = deployments(search, &owner, &hub.path)?;
-    let health =
-        health::report_with_followups(view, settings, Some(&owner), now, Some(&followups))?
-            .summary(HEALTH_TOP);
+    let (logs, logs_total, logs_truncated) = logs(search, base.logs, settings)?;
+    let deployments = deployments(search, &base.owner, &base.hub.path)?;
     Ok(Context::Owner(Box::new(OwnerContext {
-        open_followups: counts(Some(&owner)),
-        owner,
-        hub,
-        running_slices,
-        plans,
+        owner: base.owner,
+        hub: base.hub,
+        running_slices: base.running_slices,
+        plans: base.plans,
         notes,
         logs,
         logs_total,
         logs_truncated,
         deployments,
-        health,
-        index: view.index.clone(),
+        health: base.health,
+        open_followups: base.open_followups,
+        index: base.index,
     })))
 }
 
-/// Compact owner context for `hook session-start`: loads only the hub, running slices, open
-/// plans, up to `max_logs` recent log summaries (without reading `chunks`), owner health summary
-/// and open followup counts, skipping `notes`, `deployments` and log bodies that the hook does
-/// not render.
+/// Owner context for `hook session-start`, with up to the smaller of `max_logs` and
+/// `context_max_logs` recent log summaries.
 pub fn hook_owner(
     view: &View,
     settings: &Settings,
@@ -266,65 +250,69 @@ pub fn hook_owner(
     session: Option<&str>,
     now: f64,
     max_logs: usize,
-) -> Result<OwnerContext, QueryError> {
-    let search = view.search()?;
-    let _snapshot = if search.is_autocommit() {
-        Some(search.unchecked_transaction()?)
-    } else {
-        None
+) -> Result<HookContext, QueryError> {
+    let _snapshot = view.read_snapshot()?;
+    let cap = max_logs.min(settings.context_max_logs as usize);
+    owner_base(view, settings, owner, session, now, cap as i64)
+}
+
+fn followup_counts(
+    followups: &[Followup],
+    session: Option<&str>,
+    owner: Option<&str>,
+) -> FollowupCounts {
+    let mut counts = FollowupCounts {
+        session: session.map(str::to_owned),
+        for_session: 0,
+        total: 0,
     };
-    let followups = live_followups(
-        view.state.as_ref(),
-        &view.proc,
-        settings.followup_ttl_days,
-        now,
-    )?;
-    let owner = resolve_owner(search, owner)?;
+    for followup in followups
+        .iter()
+        .filter(|f| owner.is_none_or(|o| within(&f.path, o)))
+    {
+        counts.total += 1;
+        if Some(followup.session.as_str()) == session {
+            counts.for_session += 1;
+        }
+    }
+    counts
+}
+
+fn owner_base(
+    view: &View,
+    settings: &Settings,
+    name: &str,
+    session: Option<&str>,
+    now: f64,
+    log_limit: i64,
+) -> Result<HookContext, QueryError> {
+    let search = view.search()?;
+    let owner = resolve_owner(search, name)?;
     let hub = hub(search, &owner)?;
     let slices = slices(search, &owner)?;
     let running_slices = running_of(&slices);
     let plans = plans(search, &owner, &slices)?;
-    let cap = max_logs.min(settings.context_max_logs as usize);
     let (lo, hi) = within_bounds(&owner);
-    let mut stmt = search.prepare(
+    let logs = refs_in(
+        search,
         "SELECT path, title, summary FROM notes \
          WHERE path >= ?1 AND path < ?2 AND +scope = ?3 AND +role = 'log' \
          ORDER BY stem DESC, path DESC LIMIT ?4",
+        rusqlite::params![lo, hi, owner, log_limit],
     )?;
-    let logs: Vec<RecentLog> = stmt
-        .query_map(rusqlite::params![&lo, &hi, &owner, cap as i64], |r| {
-            Ok(RecentLog {
-                path: r.get(0)?,
-                title: r.get(1)?,
-                summary: r.get(2)?,
-                text: String::new(),
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let followups = view.live_followups(settings.followup_ttl_days, now)?;
+    let open_followups = followup_counts(&followups, session, Some(&owner));
     let health =
         health::report_with_followups(view, settings, Some(&owner), now, Some(&followups))?
             .summary(HEALTH_TOP);
-    let open_followups = FollowupCounts {
-        session: session.map(str::to_owned),
-        for_session: followups
-            .iter()
-            .filter(|f| Some(f.session.as_str()) == session && within(&f.path, &owner))
-            .count(),
-        total: followups.iter().filter(|f| within(&f.path, &owner)).count(),
-    };
-    let logs_total = logs.len();
-    Ok(OwnerContext {
-        open_followups,
+    Ok(HookContext {
         owner,
         hub,
         running_slices,
         plans,
-        notes: Vec::new(),
         logs,
-        logs_total,
-        logs_truncated: false,
-        deployments: Vec::new(),
         health,
+        open_followups,
         index: view.index.clone(),
     })
 }
@@ -454,12 +442,10 @@ fn slices(search: &Connection, owner: &str) -> Result<Vec<SliceRow>, QueryError>
 fn refs_in(
     search: &Connection,
     sql: &str,
-    lo: &str,
-    hi: &str,
-    owner: &str,
+    params: impl rusqlite::Params,
 ) -> Result<Vec<NoteRef>, QueryError> {
     let mut stmt = search.prepare(sql)?;
-    let rows = stmt.query_map([lo, hi, owner], |r| {
+    let rows = stmt.query_map(params, |r| {
         Ok(NoteRef {
             path: r.get(0)?,
             title: r.get(1)?,
@@ -488,9 +474,7 @@ fn plans(
         "SELECT path, title, summary FROM notes \
          WHERE path >= ?1 AND path < ?2 AND +scope = ?3 \
            AND +role = 'plan' AND +standing = 'active' ORDER BY path",
-        &lo,
-        &hi,
-        owner,
+        [lo.as_str(), hi.as_str(), owner],
     )?;
     let mut seen = BTreeSet::new();
     let mut ranked: Vec<(bool, NoteRef)> = Vec::new();
@@ -528,19 +512,9 @@ fn plans(
 /// The newest logs (by their dated name) that fit both caps.
 fn logs(
     search: &Connection,
-    owner: &str,
+    all: Vec<NoteRef>,
     settings: &Settings,
 ) -> Result<(Vec<RecentLog>, usize, bool), QueryError> {
-    let (lo, hi) = within_bounds(owner);
-    let all = refs_in(
-        search,
-        "SELECT path, title, summary FROM notes \
-         WHERE path >= ?1 AND path < ?2 AND +scope = ?3 AND +role = 'log' \
-         ORDER BY stem DESC, path DESC",
-        &lo,
-        &hi,
-        owner,
-    )?;
     let total = all.len();
     let mut text_of = search.prepare(
         "SELECT c.text FROM chunks c JOIN notes n ON n.id = c.note_id WHERE n.path = ?1 \

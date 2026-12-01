@@ -29,7 +29,7 @@ use crate::documents::{load_header, text};
 use crate::session;
 use crate::turn::{CoreOptions, held_saves};
 use crate::view::{
-    self, Followup, IndexStatus, QueryError, Settings, View, day_of, live_followups, resolve_owner,
+    self, Followup, IndexStatus, QueryError, Settings, View, day_of, path_bounds, resolve_owner,
     within, within_bounds,
 };
 
@@ -164,10 +164,7 @@ pub(crate) fn report_with_followups(
     now: f64,
     preloaded_followups: Option<&[Followup]>,
 ) -> Result<HealthReport, QueryError> {
-    let _snapshot = match &view.search {
-        Some(search) if search.is_autocommit() => Some(search.unchecked_transaction()?),
-        _ => None,
-    };
+    let _snapshot = view.read_snapshot()?;
     let owner = match (owner, view.index.index_ready) {
         (None, _) => None,
         (Some(name), true) => Some(resolve_owner(view.search()?, name)?),
@@ -212,12 +209,7 @@ pub(crate) fn report_with_followups(
     let followups: &[Followup] = match preloaded_followups {
         Some(items) => items,
         None => {
-            loaded = live_followups(
-                view.state.as_ref(),
-                &view.proc,
-                settings.followup_ttl_days,
-                now,
-            )?;
+            loaded = view.live_followups(settings.followup_ttl_days, now)?;
             &loaded
         }
     };
@@ -273,12 +265,48 @@ fn link_place(place: &Option<String>, line: i64) -> String {
     }
 }
 
+fn shared_paragraphs(
+    search: &Connection,
+    owner: Option<&str>,
+) -> Result<Vec<(String, String, i64)>, QueryError> {
+    // Checking `count(*) > 1` lets SQLite satisfy the candidate check purely from the covering
+    // `note_paragraphs_hash` index; same-note repeats are filtered by the caller (`paths.len() < 2`).
+    let shared = |candidates: &str, params: &[&dyn rusqlite::ToSql]| {
+        let sql = format!(
+            "SELECT p.para_hash, n.path, p.start_line FROM note_paragraphs p \
+             JOIN notes n ON n.id = p.note_id \
+             WHERE n.role != 'log' AND NOT (n.role = 'slice' AND n.standing = 'finished') \
+               AND p.para_hash IN ({candidates}) ORDER BY p.para_hash, n.path, p.start_line"
+        );
+        query(search, &sql, params, |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+    };
+    if let Some(owner) = owner {
+        let (lo, hi) = within_bounds(owner);
+        shared(
+            "SELECT DISTINCT p1.para_hash FROM notes n1 \
+             JOIN note_paragraphs p1 ON p1.note_id = n1.id \
+             WHERE n1.path >= ?1 AND n1.path < ?2 AND +n1.role != 'log' \
+               AND NOT (+n1.role = 'slice' AND +n1.standing = 'finished') \
+               AND (SELECT count(*) FROM note_paragraphs p2 WHERE p2.para_hash = p1.para_hash) > 1",
+            rusqlite::params![lo, hi],
+        )
+    } else {
+        shared(
+            "SELECT para_hash FROM note_paragraphs GROUP BY para_hash HAVING count(*) > 1",
+            &[],
+        )
+    }
+}
+
 fn persisted_errors(
     search: &Connection,
     view: &View,
     owner: Option<&str>,
     errors: &mut Vec<Finding>,
 ) -> Result<(), QueryError> {
+    let (lo, hi) = path_bounds(owner);
     // The judge's and the Plan Gate's rejecting and blocking findings.
     let rows = query(
         search,
@@ -319,51 +347,8 @@ fn persisted_errors(
 
     // Verbatim paragraphs shared across non-log documents (logs persist no hashes). A finished
     // slice is left out: the Plan Gate forbids changing it, so it cannot act on the finding.
-    // Checking `count(*) > 1` lets SQLite satisfy the candidate check purely from the covering
-    // `note_paragraphs_hash` index; same-note repeats are filtered below by `paths.len() < 2`.
-    let map_shared = |r: &rusqlite::Row<'_>| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, i64>(2)?,
-        ))
-    };
-    let rows = if let Some(owner) = owner {
-        let (lo, hi) = within_bounds(owner);
-        query(
-            search,
-            "SELECT p.para_hash, n.path, p.start_line FROM note_paragraphs p \
-             JOIN notes n ON n.id = p.note_id \
-             WHERE n.role != 'log' AND NOT (n.role = 'slice' AND n.standing = 'finished') \
-               AND p.para_hash IN ( \
-                   SELECT DISTINCT p1.para_hash \
-                   FROM notes n1 \
-                   JOIN note_paragraphs p1 ON p1.note_id = n1.id \
-                   WHERE n1.path >= ?1 AND n1.path < ?2 \
-                     AND +n1.role != 'log' \
-                     AND NOT (+n1.role = 'slice' AND +n1.standing = 'finished') \
-                     AND (SELECT count(*) FROM note_paragraphs p2 \
-                          WHERE p2.para_hash = p1.para_hash) > 1 \
-               ) \
-             ORDER BY p.para_hash, n.path, p.start_line",
-            [&lo, &hi],
-            map_shared,
-        )?
-    } else {
-        query(
-            search,
-            "SELECT p.para_hash, n.path, p.start_line FROM note_paragraphs p \
-             JOIN notes n ON n.id = p.note_id \
-             WHERE n.role != 'log' AND NOT (n.role = 'slice' AND n.standing = 'finished') \
-               AND p.para_hash IN (SELECT para_hash FROM note_paragraphs \
-                                   GROUP BY para_hash HAVING count(*) > 1) \
-             ORDER BY p.para_hash, n.path, p.start_line",
-            [],
-            map_shared,
-        )?
-    };
     let mut shared: BTreeMap<String, Vec<(String, i64)>> = BTreeMap::new();
-    for (hash, path, line) in rows {
+    for (hash, path, line) in shared_paragraphs(search, owner)? {
         shared.entry(hash).or_default().push((path, line));
     }
     for (_, places) in shared {
@@ -411,25 +396,14 @@ fn persisted_errors(
     }
 
     // The person's uncommitted edits: changed or new documents, then deleted ones.
-    let rows = if let Some(owner) = owner {
-        let (lo, hi) = within_bounds(owner);
-        query(
-            search,
-            "SELECT path, head_revision IS NULL FROM notes \
-             WHERE path >= ?1 AND path < ?2 \
-               AND (head_revision IS NULL OR revision != head_revision) ORDER BY path",
-            [&lo, &hi],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
-        )?
-    } else {
-        query(
-            search,
-            "SELECT path, head_revision IS NULL FROM notes \
-             WHERE head_revision IS NULL OR revision != head_revision ORDER BY path",
-            [],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
-        )?
-    };
+    let rows = query(
+        search,
+        "SELECT path, head_revision IS NULL FROM notes \
+         WHERE path >= ?1 AND path < ?2 \
+           AND (head_revision IS NULL OR revision != head_revision) ORDER BY path",
+        [&lo, &hi],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+    )?;
     for (path, untracked) in rows {
         let detail = if untracked {
             "The document is not committed to Git."
@@ -440,21 +414,14 @@ fn persisted_errors(
     }
     let survey = view.survey()?;
     if let Some(tree) = &view.head_tree {
-        let indexed: BTreeSet<String> = if let Some(owner) = owner {
-            let (lo, hi) = within_bounds(owner);
-            query(
-                search,
-                "SELECT path FROM notes WHERE path >= ?1 AND path < ?2",
-                [&lo, &hi],
-                |r| r.get(0),
-            )?
-            .into_iter()
-            .collect()
-        } else {
-            query(search, "SELECT path FROM notes", [], |r| r.get(0))?
-                .into_iter()
-                .collect()
-        };
+        let indexed: BTreeSet<String> = query(
+            search,
+            "SELECT path FROM notes WHERE path >= ?1 AND path < ?2",
+            [&lo, &hi],
+            |r| r.get(0),
+        )?
+        .into_iter()
+        .collect();
         let present = |path: &str| {
             survey["rejected"].get(path).is_some()
                 || survey["hidden"]
@@ -467,7 +434,7 @@ fn persisted_errors(
                 })
         };
         for path in tree.keys() {
-            if owner.is_some_and(|o| !within(path, o)) {
+            if path.as_str() < lo.as_str() || path.as_str() >= hi.as_str() {
                 continue;
             }
             if place(path).is_ok_and(|p| p.kind == FileKind::Document)
@@ -561,34 +528,22 @@ fn document_sizes(
     owner: Option<&str>,
 ) -> Result<SizeReport, QueryError> {
     let mut sizes = SizeReport::default();
+    let (lo, hi) = path_bounds(owner);
     // The frontmatter chunk preserves YAML types that JSON renders as strings, including dates.
-    let map_size = |r: &rusqlite::Row<'_>| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)? as usize,
-            r.get::<_, Option<String>>(2)?,
-        ))
-    };
-    let rows = if let Some(owner) = owner {
-        let (lo, hi) = within_bounds(owner);
-        query(
-            search,
-            "SELECT n.path, n.char_count, c.text FROM notes n \
-             LEFT JOIN chunks c ON c.note_id = n.id AND c.ord = 0 \
-             WHERE n.path >= ?1 AND n.path < ?2 AND n.char_count > ?3 ORDER BY n.path",
-            rusqlite::params![&lo, &hi, soft_limit as i64],
-            map_size,
-        )?
-    } else {
-        query(
-            search,
-            "SELECT n.path, n.char_count, c.text FROM notes n \
-             LEFT JOIN chunks c ON c.note_id = n.id AND c.ord = 0 \
-             WHERE n.char_count > ?1 ORDER BY n.path",
-            [soft_limit as i64],
-            map_size,
-        )?
-    };
+    let rows = query(
+        search,
+        "SELECT n.path, n.char_count, c.text FROM notes n \
+         LEFT JOIN chunks c ON c.note_id = n.id AND c.ord = 0 \
+         WHERE n.path >= ?1 AND n.path < ?2 AND n.char_count > ?3 ORDER BY n.path",
+        rusqlite::params![&lo, &hi, soft_limit as i64],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)? as usize,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        },
+    )?;
     for (path, chars, yaml) in rows {
         let placed = place(&path).map_err(|e| QueryError::InvalidPath(e.to_string()))?;
         let header = yaml
@@ -615,6 +570,7 @@ fn persisted_advisories(
     owner: Option<&str>,
     advisories: &mut Vec<Finding>,
 ) -> Result<(), QueryError> {
+    let (lo, hi) = path_bounds(owner);
     // The judge's reporting findings.
     let rows = query(
         search,
@@ -641,24 +597,13 @@ fn persisted_advisories(
     }
 
     let today = (now / 86_400.0).floor() as i64;
-    let verified_rows = if let Some(owner) = owner {
-        let (lo, hi) = within_bounds(owner);
-        query(
-            search,
-            "SELECT path, verified_at FROM notes \
-             WHERE path >= ?1 AND path < ?2 AND verified_at IS NOT NULL ORDER BY path",
-            [&lo, &hi],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )?
-    } else {
-        query(
-            search,
-            "SELECT path, verified_at FROM notes WHERE verified_at IS NOT NULL ORDER BY path",
-            [],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )?
-    };
-    for (path, verified) in verified_rows {
+    for (path, verified) in query(
+        search,
+        "SELECT path, verified_at FROM notes \
+         WHERE path >= ?1 AND path < ?2 AND verified_at IS NOT NULL ORDER BY path",
+        [&lo, &hi],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )? {
         if let Some(day) = day_of(&verified)
             && today - day > i64::from(settings.verified_days)
         {
@@ -675,37 +620,19 @@ fn persisted_advisories(
     }
 
     let cutoff = now - f64::from(settings.stale_slice_days) * 86_400.0;
-    let slice_rows = if let Some(owner) = owner {
-        let (lo, hi) = within_bounds(owner);
-        query(
-            search,
-            "SELECT path, frontmatter_json, committed_at FROM notes \
-             WHERE path >= ?1 AND path < ?2 AND +role = 'slice' ORDER BY path",
-            [&lo, &hi],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<f64>>(2)?,
-                ))
-            },
-        )?
-    } else {
-        query(
-            search,
-            "SELECT path, frontmatter_json, committed_at FROM notes WHERE role = 'slice' \
-             ORDER BY path",
-            [],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<f64>>(2)?,
-                ))
-            },
-        )?
-    };
-    for (path, frontmatter, committed_at) in slice_rows {
+    for (path, frontmatter, committed_at) in query(
+        search,
+        "SELECT path, frontmatter_json, committed_at FROM notes \
+         WHERE path >= ?1 AND path < ?2 AND +role = 'slice' ORDER BY path",
+        [&lo, &hi],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<f64>>(2)?,
+            ))
+        },
+    )? {
         let state = serde_json::from_str::<Json>(&frontmatter)
             .ok()
             .and_then(|j| j["state"].as_str().and_then(SliceState::from_name));
@@ -742,36 +669,23 @@ fn persisted_advisories(
         ));
     }
 
-    let map_anchor = |r: &rusqlite::Row<'_>| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, Option<String>>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, Option<String>>(4)?,
-            r.get::<_, String>(5)?,
-        ))
-    };
-    let anchor_rows = if let Some(owner) = owner {
-        let (lo, hi) = within_bounds(owner);
-        query(
-            search,
-            "SELECT source, line, place, target, anchor, resolved_path FROM edges \
-             WHERE source >= ?1 AND source < ?2 AND resolved_path IS NOT NULL AND anchor_valid = 0 \
-             ORDER BY source, ordinal",
-            [&lo, &hi],
-            map_anchor,
-        )?
-    } else {
-        query(
-            search,
-            "SELECT source, line, place, target, anchor, resolved_path FROM edges \
-             WHERE resolved_path IS NOT NULL AND anchor_valid = 0 ORDER BY source, ordinal",
-            [],
-            map_anchor,
-        )?
-    };
-    for (source, line, place, target, anchor, resolved) in anchor_rows {
+    for (source, line, place, target, anchor, resolved) in query(
+        search,
+        "SELECT source, line, place, target, anchor, resolved_path FROM edges \
+         WHERE source >= ?1 AND source < ?2 AND resolved_path IS NOT NULL AND anchor_valid = 0 \
+         ORDER BY source, ordinal",
+        [&lo, &hi],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        },
+    )? {
         let anchor = anchor.unwrap_or_default();
         advisories.push(finding(
             "broken_anchor",

@@ -257,6 +257,38 @@ or `approve --all` to review the queue and confirm its count once. With `gate_al
 write needs approval. The kinds of change, the viewer and the presence guard are in
 [docs/governance.md](docs/governance.md) and [SECURITY.md](SECURITY.md).
 
+## How this was built
+
+Second Brain was not designed up front in its current form. It evolved organically over two months
+of daily use across multiple coding agents, changing structure whenever real workflow friction or
+measurements showed a layer was getting in the way:
+
+- **Markdown vault to governed core (Sep 2026).** It started as a plain Markdown vault opened in
+  Obsidian and wired to coding agents. In daily use I rarely edited notes in Obsidian myself, while
+  concurrent agent writes caused drift and collisions, so the design shifted to a single-writer core
+  with schema checks and human approval while keeping the Markdown files Obsidian-compatible.
+- **Measured cuts in retrieval (Oct 2026).** An LLM-extracted knowledge graph slowed concurrent
+  work and hit rate limits, and default semantic retrieval dropped required evidence on a held-out
+  question set. Both were cut in favor of lexical BM25 plus a zero-LLM structural graph
+  (Personalized PageRank over wikilinks), leaving local embeddings optional.
+- **Cutting over-engineering (Oct–Nov 2026).** The private Python and PostgreSQL service grew into
+  a multi-phase redesign that stalled for weeks in minor review loops and remote-infrastructure
+  ceremony. I stepped in directly, stripped the design back to what one machine actually needs,
+  and replaced the networked stack with one local-first binary (split SQLite WAL files, stdio MCP
+  and index-only hooks; see [docs/architecture.md](docs/architecture.md)).
+- **Iterating from live friction (r1 to r5).** Every public release came from daily bottlenecks:
+  record-check stop and pre-push hooks so sessions cannot skip memory updates, connected-graph and
+  write-time anchor checks, cross-client `doctor` diagnostics, and a non-terminal approval window
+  that pops up on a new proposal and closes itself once the queue is empty.
+
+I own the problem framing, architectural pivots, governance model and verification gates; coding
+agents implemented the Rust codebase under my direction. Quality is held by automated checks
+rather than manual line-by-line authoring: 500+ tests across Linux and macOS, golden judge and
+plan-gate fixtures, a 30-question retrieval accuracy test, a 500-note hook latency gate and
+container smoke runs (see [CONTRIBUTING.md](CONTRIBUTING.md)). Because this is the memory system
+I run every day, I will keep updating it and changing its structure whenever new agent workflows
+or operational bottlenecks call for it.
+
 ## Development
 
 Build and test commands are in [CONTRIBUTING.md](CONTRIBUTING.md). Tests run under a

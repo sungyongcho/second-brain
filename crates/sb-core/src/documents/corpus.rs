@@ -704,6 +704,22 @@ pub(crate) fn check_candidate_with_blanks(
     );
     let mut reported = Vec::new();
     let mut existing_found = Vec::new();
+    // Broken anchors are judged here, against the corpus before the change, and not as corpus
+    // problems: `health` reports the ones a person left in the Vault as advisories, from the
+    // index, while a change set may neither add one nor break a link another document holds.
+    let mut destinations = successors.clone();
+    destinations.extend(moves.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let had_anchors = stood(
+        super::anchors::baseline(&super::anchors::in_corpus(corpus), moves, &destinations).iter(),
+    );
+    for broken in super::anchors::in_corpus(&after) {
+        let problem = broken.problem;
+        if !existing(&problem, &had_anchors) {
+            problems.push(problem);
+        } else if written.contains_key(&problem.path) {
+            existing_found.push(problem);
+        }
+    }
     for (path, found) in &after.problems {
         let is_written = written.contains_key(path);
         for problem in found {

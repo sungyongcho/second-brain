@@ -146,7 +146,9 @@ pub fn value_path(value: &Value) -> Option<String> {
     (place(&path).ok()?.kind == FileKind::Document).then_some(path)
 }
 
-fn rewritten_target(new: &str, target: &str) -> String {
+/// The target a link to a moved document is rewritten to: the new path, without `.md` unless the
+/// target was written with its extension.
+pub(crate) fn rewritten_target(new: &str, target: &str) -> String {
     if WRITTEN_EXTENSIONS.iter().any(|e| target.ends_with(e)) {
         new.to_owned()
     } else {

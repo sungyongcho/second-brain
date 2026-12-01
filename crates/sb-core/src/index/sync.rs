@@ -18,6 +18,7 @@ use serde_json::{Value as Json, json};
 
 use super::chunker::{self, Chunk};
 use super::snapshot::Snapshot;
+use crate::documents::anchors;
 use crate::documents::links::{self, Reason};
 use crate::documents::lint;
 use crate::documents::paragraphs::{ParagraphHash, paragraph_hashes};
@@ -143,6 +144,10 @@ pub fn finding_next_step(problem: &Problem) -> &'static str {
             "Write one lead paragraph of at most 300 characters right under the title."
         }
         Code::MarkdownLink => "Write the link as a full-path wikilink.",
+        Code::BrokenAnchor => {
+            "Point the anchor at a heading or ^block-id the target has, add it to the target, or \
+             drop the anchor."
+        }
         // What heals depends on where the two spellings are. Moving one onto the other with
         // Git is right for a rename that is not recorded, and drops a text when Git holds both.
         Code::PathCaseCollision => match Twin::of(&problem.detail) {
@@ -275,25 +280,6 @@ fn scope_of(doc: &Document) -> String {
     }
 }
 
-fn anchor_valid(snap: &Snapshot, source: &Document, resolved: Option<&str>, anchor: &str) -> bool {
-    let target = match resolved {
-        None => return true,
-        Some(path) if path == source.path() => Some(source),
-        Some(path) => snap.corpus.reading(path).and_then(|r| r.document()),
-    };
-    let Some(target) = target else {
-        return true;
-    };
-    if let Some(block) = anchor.strip_prefix('^') {
-        return target
-            .text
-            .lines()
-            .any(|l| l.trim_end().ends_with(&format!("^{block}")));
-    }
-    !target.body.anchored(anchor).is_empty()
-        || target.body.title().is_some_and(|t| t.text == anchor)
-}
-
 /// The rows of one admitted document; `None` for anything else.
 pub fn project(
     snap: &Snapshot,
@@ -341,7 +327,7 @@ pub fn project(
             let valid = e
                 .anchor
                 .as_deref()
-                .is_none_or(|a| anchor_valid(snap, doc, resolved.as_deref(), a));
+                .is_none_or(|a| anchors::anchor_valid(&snap.corpus, doc, resolved.as_deref(), a));
             EdgeRow {
                 ordinal: e.ordinal,
                 place: e.place.clone(),

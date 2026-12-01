@@ -4,6 +4,7 @@
 //! [`Document`] or a [`Rejected`] reading ([`parse`]); a set of readings is judged as a
 //! [`corpus::Corpus`], and a change set against a corpus by [`corpus::check_candidate`].
 
+pub mod anchors;
 pub mod card;
 pub mod corpus;
 pub mod isolation;

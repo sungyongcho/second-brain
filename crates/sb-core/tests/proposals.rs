@@ -308,6 +308,38 @@ fn strict_mode_gates_every_write_as_manual_review() {
 }
 
 #[test]
+fn propose_refuses_a_broken_anchor_like_write() {
+    let fx = Fixture::corpus(&[]);
+    let principal = "PRINCIPAL.md";
+    let text = format!(
+        "{}\nSee [[Notes/embedding-models#Nowhere]].\n",
+        fx.read(principal)
+    );
+    let req = request(
+        "req-anchor-propose",
+        vec![put(principal, Some(fx.rev(principal)), &text)],
+    );
+    let out = propose(&fx.core(), &req, &who()).unwrap();
+    let r = out.refused().expect("a broken anchor is never proposed");
+    assert_eq!(r.code, RefusalCode::Judged);
+    assert!(
+        r.problems
+            .iter()
+            .any(|p| p.code.as_str() == "broken_anchor" && p.path == principal),
+        "{:?}",
+        r.problems
+    );
+    assert!(list_proposals(&fx.core(), false).unwrap().is_empty());
+    // The same rule change with a heading the target has is proposed.
+    let text = text.replace("#Nowhere", "#Candidates");
+    let req = request(
+        "req-anchor-propose-ok",
+        vec![put(principal, Some(fx.rev(principal)), &text)],
+    );
+    proposed(&propose(&fx.core(), &req, &who()).unwrap());
+}
+
+#[test]
 fn propose_refuses_when_nothing_is_gated() {
     let fx = Fixture::corpus(&[]);
     let req = request(

@@ -3730,7 +3730,7 @@
     },
     {
       "name": "link_resolved_with_anchor",
-      "purpose": "a broken heading anchor keeps the document link valid",
+      "purpose": "a broken heading anchor keeps the document link resolved: it is refused as broken_anchor, never link_unresolved",
       "base_files": {
         "Notes/reference.md": {
           "text": "# Reference\n\nA plain synthetic reference note.\n"
@@ -3763,8 +3763,19 @@
       "moves": {},
       "started": {},
       "expected": {
-        "accepted": true,
-        "problems": [],
+        "accepted": false,
+        "problems": [
+          {
+            "code": "broken_anchor",
+            "effect": "block",
+            "path": "Notes/new.md",
+            "line": 5,
+            "field": null,
+            "constraint": "Notes/reference#Missing Heading",
+            "quantity": 1,
+            "detail": "a link in the body to [[Notes/reference#Missing Heading]] resolves to Notes/reference.md, which has no heading or block \"Missing Heading\"; point the anchor at a heading or ^block-id the target has, add that heading or block to the target in the same change set, or drop the anchor"
+          }
+        ],
         "existing": [],
         "reported": [],
         "approvals": {}
@@ -4814,13 +4825,80 @@
         "reported": [],
         "approvals": {}
       }
+    },
+    {
+      "name": "broken_anchor_outbound",
+      "purpose": "A new document links to a heading its target does not have.",
+      "base_files": {
+        "Notes/target.md": {
+          "text": "# Target\n\nA plain synthetic target note.\n\n## Present\n\nA section other notes link to.\n"
+        }
+      },
+      "changes": {
+        "Notes/caller.md": {
+          "text": "# Caller\n\nSee [[Notes/target#Present]] and [[Notes/target#Missing]].\n"
+        }
+      },
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "broken_anchor",
+            "effect": "block",
+            "path": "Notes/caller.md",
+            "line": 3,
+            "field": null,
+            "constraint": "Notes/target#Missing",
+            "quantity": 1,
+            "detail": "a link in the body to [[Notes/target#Missing]] resolves to Notes/target.md, which has no heading or block \"Missing\"; point the anchor at a heading or ^block-id the target has, add that heading or block to the target in the same change set, or drop the anchor"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
+    },
+    {
+      "name": "broken_anchor_inbound",
+      "purpose": "Renaming a heading breaks the anchor of a link another document holds.",
+      "base_files": {
+        "Notes/target.md": {
+          "text": "# Target\n\nA plain synthetic target note.\n\n## Present\n\nA section other notes link to.\n"
+        },
+        "Notes/caller.md": {
+          "text": "# Caller\n\nSee [[Notes/target#Present]].\n"
+        }
+      },
+      "changes": {
+        "Notes/target.md": {
+          "text": "# Target\n\nA plain synthetic target note.\n\n## Renamed\n\nA section other notes link to.\n"
+        }
+      },
+      "expected": {
+        "accepted": false,
+        "problems": [
+          {
+            "code": "broken_anchor",
+            "effect": "block",
+            "path": "Notes/caller.md",
+            "line": 3,
+            "field": null,
+            "constraint": "Notes/target#Present",
+            "quantity": 1,
+            "detail": "a link in the body to [[Notes/target#Present]] resolves to Notes/target.md, which has no heading or block \"Present\"; point the anchor at a heading or ^block-id the target has, add that heading or block to the target in the same change set, or drop the anchor"
+          }
+        ],
+        "existing": [],
+        "reported": [],
+        "approvals": {}
+      }
     }
   ],
   "counts": {
     "parse_cases": 75,
     "rewrite_cases": 5,
     "size_cases": 8,
-    "corpus_cases": 37,
+    "corpus_cases": 39,
     "survey_cases": 5
   }
 }

@@ -220,7 +220,8 @@ that the command refuses `busy`.
 
 Under the lock the turn checks the SQLite floor and the Vault id, runs `recover`, replays a
 known `request_id` or refuses `request_conflict`, then refuses a dirty or unreadable target.
-It judges the change set (schema, wikilinks, size limits, the plan gate) and refuses
+It judges the change set (schema, wikilinks and their heading or block anchors, size limits,
+the plan gate) and refuses
 `approval_required` for a gated change. The publication steps, the atomic exchange and the
 filesystems it was verified on are in [filesystem-support.md](filesystem-support.md). The commit,
 the index update and the settlement are the steps in the previous section.

@@ -39,6 +39,15 @@ A blanked file still exists and is checked for isolation.
 Self-links and frontmatter links do not count. Hubs, rules, Accounts and Life are exempt.
 Health reports existing isolated documents as advisories. They block a write only when edited.
 
+Both also refuse `judged` with a `broken_anchor` problem for each wikilink heading or block
+anchor (`[[Note#Heading]]`, `[[Note#A#B]]`, `[[Note#^block-id]]`, `[[#Heading]]`) the change set
+breaks: a new or edited link to an anchor its target does not have, a renamed or removed heading
+or `^block-id` that another document, logs included, still links to, and one more occurrence of
+an anchor that is already broken. Update every caller in the same change set, or drop the
+anchor. A link to a file that is no document, such as a `.base` view, has no anchor to break.
+Broken anchors a person left in the Vault block nothing: `health` reports them as
+`broken_anchor` advisories, and on an edited document they stand as existing problems.
+
 With `[governance] gate_all_writes = true` in `config.toml`, every write needs `manual_review`.
 `second-brain record skip` is not a change of a document and is never gated: its reason stands
 in the Vault's history, and `status` lists the reasons of the last 7 days

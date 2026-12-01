@@ -394,6 +394,54 @@ fn judged_changes_are_refused_with_problems() {
 }
 
 #[test]
+fn a_write_that_breaks_an_anchor_is_refused_and_one_that_heals_it_commits() {
+    let fx = Fixture::corpus(&[]);
+    // Outbound: a new note links to a heading its target does not have.
+    let out = fx.write(&request(
+        "req-anchor-out",
+        vec![put(
+            "Notes/anchored.md",
+            None,
+            &note("Anchored", "See [[Notes/embedding-models#Nowhere]]."),
+        )],
+    ));
+    let r = refusal(&out);
+    assert_eq!(r.code, RefusalCode::Judged);
+    assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+    assert_eq!(r.problems[0].code.as_str(), "broken_anchor");
+    assert_eq!(
+        r.problems[0].constraint.as_deref(),
+        Some("Notes/embedding-models#Nowhere")
+    );
+    assert!(!fx.exists("Notes/anchored.md"));
+    // Inbound: renaming a heading another note links to.
+    let headings = "Notes/repeated-headings.md";
+    let glossary = "Notes/search-glossary.md";
+    let renamed = fx.read(headings).replace("## Server", "## Backend");
+    let out = fx.write(&request(
+        "req-anchor-in",
+        vec![put(headings, Some(fx.rev(headings)), &renamed)],
+    ));
+    let r = refusal(&out);
+    assert_eq!(r.code, RefusalCode::Judged);
+    assert!(r.paths.contains(&glossary.to_owned()), "{:?}", r.paths);
+    assert_eq!(r.problems[0].code.as_str(), "broken_anchor");
+    assert_eq!(r.problems[0].path, glossary);
+    // The same rename with the caller updated in one change set commits.
+    let caller = fx.read(glossary).replace(
+        "[[Notes/repeated-headings#Server|",
+        "[[Notes/repeated-headings#Backend|",
+    );
+    committed(&fx.write(&request(
+        "req-anchor-both",
+        vec![
+            put(headings, Some(fx.rev(headings)), &renamed),
+            put(glossary, Some(fx.rev(glossary)), &caller),
+        ],
+    )));
+}
+
+#[test]
 fn an_unsupported_filesystem_fails_closed_unless_allowed() {
     let fx = Fixture::corpus(&[]);
     let req = request(

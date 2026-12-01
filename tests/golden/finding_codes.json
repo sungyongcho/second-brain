@@ -182,6 +182,12 @@
       "effect": "block",
       "question": false,
       "order": 28
+    },
+    {
+      "code": "broken_anchor",
+      "effect": "block",
+      "question": false,
+      "order": 29
     }
   ],
   "plan_gate_codes": [
@@ -493,7 +499,7 @@
     }
   ],
   "counts": {
-    "judge_codes": 29,
+    "judge_codes": 30,
     "plan_gate_codes": 19
   }
 }

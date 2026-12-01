@@ -23,7 +23,7 @@ rule changes and deletions wait for a human to approve the exact diff.
   <img src="assets/ui-proposal-light.png" alt="Proposal 1 of 3 in the viewer, with the project rule diff and the Approve and Reject buttons.">
 </picture>
 
-> Status: Release 5. Interfaces may change between releases, and there is no in-place schema
+> Status: Release 6. Interfaces may change between releases, and there is no in-place schema
 > upgrade from one release to the next (see [SECURITY.md](SECURITY.md#schema-changes)).
 
 ## Why agent memory rots
@@ -225,7 +225,7 @@ first attempt through the owner's approval and the resulting Vault commit.
 - [docs/install.md](docs/install.md): checking a download, a browser download on macOS, building
   from source and removing Second Brain.
 - [assets/](assets/): the mark, the architecture picture, the viewer screenshots and the terminal demo.
-- [docs/releases/r5.md](docs/releases/r5.md): what Release 5 contains and its known limits; the earlier releases are in [docs/releases/](docs/releases/).
+- [docs/releases/r6.md](docs/releases/r6.md): what Release 6 contains and its known limits; the earlier releases are in [docs/releases/](docs/releases/).
 - [SECURITY.md](SECURITY.md): trust model, approval guard, viewer hardening and network use.
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 

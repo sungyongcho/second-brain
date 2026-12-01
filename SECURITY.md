@@ -5,8 +5,6 @@ directory that person owns. This file states its trust model, what its approval 
 local viewer protect against and what they do not, when it touches the network, and how to report
 a vulnerability.
 
-The configured proposal notification runs with the rights of the proposing process. Approval still requires the existing human-presence guard.
-
 ## Supported releases
 
 Only the latest release receives security fixes.
@@ -38,6 +36,8 @@ Only the latest release receives security fixes.
 Rule changes, edits of committed logs and deletions need the owner's approval: an agent's
 `write` refuses `approval_required`, and `propose` stores the change for review. Approval happens
 through `second-brain approve <id>`, `second-brain approve --all` or the local viewer (`second-brain ui`).
+The configured `[governance] on_proposal` notification runs with the rights of the proposing
+process; it changes no approval requirement, and approval still requires the human-presence guard.
 
 By default, `approve`, `reject` and `ui` refuse `human_presence_required` unless both standard input and
 standard output are an interactive terminal and none of these coding-agent environment markers
@@ -64,6 +64,20 @@ Single-proposal review shows the full unified diff of the stored manifest: every
 change and every inbound link rewrite Core computed. Bulk approval lists proposal summaries.
 In both cases, each approval recomputes that manifest from
 the live Vault under the writer lock and refuses `stale` if anything differs.
+
+## Filesystem and subprocess hardening
+
+- Vault traversal and project-hub reads are anchored to directory file descriptors rather than
+  repeated path lookup. They do not follow symlinks, cross mounts or accept hard-linked or
+  oversized files where a Vault file is expected.
+- The publish journal and held saves are written mode `0o600`. An oversized concurrent save is
+  kept by moving or streaming it, never by buffering it without a bound.
+- A backup holds an exclusive `flock` on its destination directory for the whole run, so two
+  backups into one destination cannot interleave snapshots or pruning.
+- Every Git subprocess is spawned with injected configuration removed from the environment and
+  `core.fsmonitor=false`; Vault-facing commands also set `core.hooksPath=/dev/null`, and object
+  names are passed after `--end-of-options`. Record-check probes of coding repositories start no
+  hook.
 
 ## Local viewer
 

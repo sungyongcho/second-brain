@@ -45,10 +45,10 @@ The default build downloads nothing at build or run time. With `--features embed
 `Cargo.lock` pins 299 third-party crates. Scope, measured with `cargo tree` on
 `x86_64-unknown-linux-gnu`:
 
-- **default**: compiled into the default build (113 crates);
-- **embed**: compiled only with `--features embed` (89 crates);
+- **default**: compiled into the default build (112 crates);
+- **embed**: compiled only with `--features embed` (91 crates);
 - **other**: locked but not compiled into a Linux build: other targets (Windows, WebAssembly,
-  Redox, UEFI), optional features left off, or development-only crates (97 crates).
+  Redox, UEFI), optional features left off, or development-only crates (96 crates).
 
 Every crate permits redistribution under this project's MIT License. Where a crate offers a choice
 (`MIT OR Apache-2.0` and similar), Second Brain uses it under MIT or Apache-2.0. Points worth
@@ -69,9 +69,9 @@ knowing:
 
 | License expression | Crates |
 |---|---|
-| `MIT OR Apache-2.0` | 66 |
+| `MIT OR Apache-2.0` | 64 |
 | `MIT` | 23 |
-| `Apache-2.0 OR MIT` | 8 |
+| `Apache-2.0 OR MIT` | 9 |
 | `MIT/Apache-2.0` | 5 |
 | `(MIT OR Apache-2.0) AND Unicode-3.0` | 2 |
 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 2 |
@@ -86,7 +86,7 @@ knowing:
 
 | License expression | Crates |
 |---|---|
-| `MIT OR Apache-2.0` | 45 |
+| `MIT OR Apache-2.0` | 47 |
 | `MIT` | 12 |
 | `Apache-2.0` | 7 |
 | `MIT/Apache-2.0` | 7 |
@@ -111,7 +111,7 @@ knowing:
 | `MIT OR Apache-2.0` | 53 |
 | `Unicode-3.0` | 18 |
 | `MIT` | 10 |
-| `Apache-2.0 OR MIT` | 7 |
+| `Apache-2.0 OR MIT` | 6 |
 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 3 |
 | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | 2 |
 | `Apache-2.0 OR ISC OR MIT` | 1 |
@@ -135,7 +135,7 @@ knowing:
 | `anyhow` | 1.0.105 | MIT OR Apache-2.0 | embed |
 | `arraydeque` | 0.5.1 | MIT/Apache-2.0 | default |
 | `atomic-waker` | 1.1.2 | Apache-2.0 OR MIT | default |
-| `autocfg` | 1.5.1 | Apache-2.0 OR MIT | default |
+| `autocfg` | 1.5.1 | Apache-2.0 OR MIT | embed |
 | `axum` | 0.8.9 | MIT | default |
 | `axum-core` | 0.5.6 | MIT | default |
 | `base64` | 0.13.1 | MIT/Apache-2.0 | embed |
@@ -183,7 +183,7 @@ knowing:
 | `document-features` | 0.2.12 | MIT OR Apache-2.0 | other |
 | `either` | 1.19.0 | MIT OR Apache-2.0 | embed |
 | `encode_unicode` | 1.0.0 | Apache-2.0 OR MIT | other |
-| `equivalent` | 1.0.3 | Apache-2.0 OR MIT | embed |
+| `equivalent` | 1.0.3 | Apache-2.0 OR MIT | default |
 | `errno` | 0.3.15 | MIT OR Apache-2.0 | default |
 | `esaxx-rs` | 0.1.10 | Apache-2.0 | embed |
 | `fallible-iterator` | 0.3.0 | MIT/Apache-2.0 | default |
@@ -232,7 +232,7 @@ knowing:
 | `idna_adapter` | 1.2.2 | Apache-2.0 OR MIT | other |
 | `include_dir` | 0.7.4 | MIT | default |
 | `include_dir_macros` | 0.7.4 | MIT | default |
-| `indexmap` | 2.14.2 | Apache-2.0 OR MIT | other |
+| `indexmap` | 2.14.2 | Apache-2.0 OR MIT | default |
 | `indicatif` | 0.18.6 | MIT | embed |
 | `ipnet` | 2.12.2 | MIT OR Apache-2.0 | other |
 | `is_terminal_polyfill` | 1.70.2 | MIT OR Apache-2.0 | default |
@@ -264,7 +264,7 @@ knowing:
 | `num-complex` | 0.4.6 | MIT OR Apache-2.0 | embed |
 | `num-conv` | 0.2.2 | MIT OR Apache-2.0 | other |
 | `num-integer` | 0.1.47 | MIT OR Apache-2.0 | embed |
-| `num-traits` | 0.2.19 | MIT OR Apache-2.0 | default |
+| `num-traits` | 0.2.19 | MIT OR Apache-2.0 | embed |
 | `once_cell` | 1.21.4 | MIT OR Apache-2.0 | default |
 | `once_cell_polyfill` | 1.70.2 | MIT OR Apache-2.0 | other |
 | `onig` | 6.5.3 | MIT | embed |
@@ -312,7 +312,7 @@ knowing:
 | `rustls` | 0.23.46 | Apache-2.0 OR ISC OR MIT | embed |
 | `rustls-pki-types` | 1.16.0 | MIT OR Apache-2.0 | embed |
 | `rustls-webpki` | 0.103.17 | ISC | embed |
-| `rustversion` | 1.0.23 | MIT OR Apache-2.0 | default |
+| `rustversion` | 1.0.23 | MIT OR Apache-2.0 | embed |
 | `ryu` | 1.0.23 | Apache-2.0 OR BSL-1.0 | default |
 | `safetensors` | 0.8.0 | Apache-2.0 | embed |
 | `saphyr-parser` | 0.4.1 | MIT OR Apache-2.0 | default |

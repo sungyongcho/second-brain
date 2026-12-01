@@ -4,8 +4,11 @@ Routine creations and updates of notes, hubs, todos, plans, slices, accounts and
 commit directly. Three kinds of change need the owner's approval and refuse `approval_required`
 on `write`:
 
-- `rule_change`: `PRINCIPAL.md`, `System/rules/*` and `<owner>/RULES.md` (a brand-new
-  `<owner>/RULES.md` holding exactly the embedded starter template is exempt for `project add`);
+- `rule_change`: `PRINCIPAL.md`; the named rule files under `System/rules/` (`shared.md`,
+  `plans.md`, `Projects.md`, `Accounts.md`, `Deployments.md`, `Devices.md`, `Life.md`,
+  `Notes.md` and `System.md`); `<owner>/RULES.md`; and the Markdown parts those files list
+  (a brand-new `<owner>/RULES.md` holding exactly the embedded starter template is exempt for
+  `project add`);
 - `log_change`: an edit of an existing committed log;
 - `deletion`: deleting any document, or blanking a non-empty file to empty or whitespace
   (finished slices can never be deleted). A blank payload is still judged as text: a forbidden
@@ -63,8 +66,10 @@ stale, and the batch continues after a refusal. See [SECURITY.md](../SECURITY.md
 
 Set `[governance] on_proposal` to a program followed by its arguments. A newly stored
 proposal starts it asynchronously with the inherited environment, the request id in
-`SECOND_BRAIN_PROPOSAL_ID`, and all three standard streams disconnected. A replay or
-refusal skips the notification. A launch error leaves the proposal pending.
+`SECOND_BRAIN_PROPOSAL_ID`, and all three standard streams disconnected. The empty list `[]`
+is the default and runs nothing; a non-empty list whose program name is empty or whitespace
+makes the configuration invalid. A replay or refusal skips the notification. A launch error
+leaves the proposal pending.
 
 To open the viewer from a graphical session, configure the notification and allow a
 terminal-free viewer in the owner's `config.toml`:
@@ -77,15 +82,18 @@ on_proposal = ["systemctl", "--user", "start", "second-brain-approvals.service"]
 without_terminal = true
 ```
 
-The following systemd user unit, `second-brain-approvals.service`, opens the one-time link
-with the desktop opener. The user manager needs access to the graphical session.
+Save the following unit as `~/.config/systemd/user/second-brain-approvals.service`, then run
+`systemctl --user daemon-reload`. It opens the one-time link with the desktop opener. The user
+manager needs access to the graphical session. The `PATH` covers the default install locations
+(`~/.local/bin` and `~/.cargo/bin`) as well as system locations.
 
 ```ini
 [Unit]
 Description=Review pending Second Brain proposals
 
 [Service]
-ExecStart=second-brain ui --until-empty
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env second-brain ui --until-empty
 ```
 
 ## Viewer

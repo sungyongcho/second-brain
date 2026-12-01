@@ -1,14 +1,18 @@
 # CLI
 
-Most commands print one JSON document (`--json` for a single line). The `status`,
+Most commands print one JSON document (`--json` for a single line). The `status`, `list`,
 `approve --all`, `proposals list`, `proposals show`, `project list` and `doctor` commands print
-a human summary unless `--json` is given. `agent-instructions` and `mcp-docs` produce Markdown.
-Success exits 0. A structured refusal prints on stdout and exits 1. An error prints
-`{"status": "error", ...}` on stderr and exits 1.
+a human summary unless `--json` is given. `version` always prints text; `agent-instructions` and
+`mcp-docs` produce Markdown.
+Success exits 0. A structured refusal prints on stdout and exits 1, except `hook stop`: with
+`--format text` a refusal prints on stderr and exits 2, while `--format json` prints the hook's
+JSON decision and exits 0. `doctor` exits 0 when its worst finding is `warn` and 1 only when it
+is `fail`. An error prints `{"status": "error", ...}` on stderr and exits 1.
 
 ## Commands
 
 ```sh
+second-brain version                                      # build and runtime versions
 second-brain init-vault <dest> [--write-config <path>]    # needs no configuration
 second-brain project list
 second-brain project add <slug> [--title "..."] [--status active|planned] [--repo <abs-path> ...]
@@ -32,6 +36,7 @@ echo '{"request_id": "...", "reason": "...", "changes": [...]}' | second-brain -
 second-brain --vault ~/vault recover
 second-brain --vault ~/vault search slow search queries [--scope Projects/acme] \
     [--area ...] [--role ...] [--tag ...] [--limit 5] [--include-finished]
+second-brain --vault ~/vault list Devices [--role note]
 second-brain --vault ~/vault pull Notes/topic.md [--revision <sha256>] [--section "A > B" | --lines 10:20]
 echo '{"request_id": "...", "reason": "...", "changes": [...]}' | second-brain --vault ~/vault propose -
 second-brain --vault ~/vault proposals [list [--all] | show <id> [--no-color]]
@@ -61,12 +66,19 @@ window process to stop the viewer when the window closes and close the window wh
 stops: SIGTERM, then SIGKILL if it is still open five seconds later. Both Ctrl-C and SIGTERM
 request graceful shutdown.
 
-With `ui --until-empty`, the viewer exits after the approval queue has been empty for five seconds. A new pending proposal cancels the countdown.
+With `ui --until-empty`, the viewer exits after the approval queue has been empty for five
+seconds. A new pending proposal cancels the countdown.
 
 `approve --all` lists pending proposals oldest first and asks you to type the count once.
 The command processes the displayed set in order and continues after a refusal. An empty
 queue succeeds without a prompt. With `--json`, stdout contains `approved` and `refused`
 arrays and a status of `ok`, `partial` or `refused`. Any refusal yields exit code 1.
+
+## Version
+
+`version` prints the release number, the bundled SQLite version, whether vectors are enabled and
+how the viewer binds (or that the build has no viewer). It always prints text, even with
+`--json`, and exits 1 when the linked SQLite is below the safety floor.
 
 ## Request ids and replay
 
@@ -96,21 +108,26 @@ With a configured `[governance] on_proposal` program, a new proposal receipt inc
 
 ## Index
 
-`index` reports `clean: true` when no path or document is rejected and no persisted finding blocks. The
-index records every file that is not a note (attachments and other link targets) and every path
-outside the layout, so `index` and every live read notice one that is added or removed in the
-work tree: links to it re-resolve, and `health` reports an `outside_layout` Markdown file or a
-`path_syntax` name (such as one that is not NFC) under its own code. `status` also lists the reasons given in the last 7 days
-with `record skip` (`recent_reasons`). `status`, `health` and
-`context` exclude followups closed by a final proposal decision, including a refused approval.
-They count open followups by one rule: a refusal whose session or process is gone, or that
-outlived `followup_ttl_days`, is not open work. Where a process cannot be inspected (macOS has no
-`/proc`), a refusal without a session id ends only by its age.
+`index` reports `clean: true` when no path or document is rejected and no persisted finding
+blocks. The index records every file that is not a note (attachments and other link targets) and
+every path outside the layout, so `index` and every live read notice one that is added or removed
+in the work tree: links to it re-resolve, and `health` reports an `outside_layout` Markdown file
+or a `path_syntax` name (such as one that is not NFC) under its own code.
 
 `index` updates the documents that changed; `index --rebuild` projects every document again. A
 release that derives other rows from the same documents needs no `--rebuild`: the index records
 the version of its projection, and the first `index`, write or live read of the new binary
 rebuilds an index that an earlier release projected. Until then `index_stale` is true.
+
+## Status
+
+`status` reports the Vault head, index state, recent commits, usage, graph counts, health
+findings, pending proposals and open followups. It lists the reasons given in the last 7 days
+with `record skip` (`recent_reasons`). `status`, `health` and `context` exclude followups closed
+by a final proposal decision, including a refused approval. They count open followups by one
+rule: a refusal whose session or process is gone, or that outlived `followup_ttl_days`, is not
+open work. Where a process cannot be inspected (macOS has no `/proc`), a refusal without a
+session id ends only by its age.
 
 ## Document size
 
@@ -195,7 +212,8 @@ an approval, acknowledge nothing.
 repository, the writer lock, atomic exchange, the Vault id of every database, that every request
 ledger row names a commit a ref reaches (what `backup --verify-restore` checks) and the MCP and
 hook configuration of Claude Code, Codex, Antigravity, Devin and Cursor; `--t3` also audits T3
-Code provider profiles. It never prints a configuration value: paths under `HOME` appear as `~`
+Code provider profiles, and `--t3-root <dir>` implies `--t3`. It never prints a configuration
+value: paths under `HOME` appear as `~`
 in every string of the report, error texts included and also when a path is resolved through a
 symlinked `HOME`; profiles appear as short hashes. `check-config` validates the configuration,
 the Vault repository and the paths without creating anything.
@@ -220,16 +238,28 @@ For the [record check](hooks.md#the-record-check) the report says three things:
 
 ## Backup
 
-`backup` takes the writer lock, copies `state.sqlite` with SQLite's online backup API, bundles
-the Vault history (`git bundle create --all`, recovery refs included) and writes a
-`manifest.json` with the Vault id, `HEAD` and every ref, the SHA-256 of each artifact, and every
-uncommitted, staged or held path. `--verify-restore` restores both into a temporary directory,
-checks the hashes, runs `PRAGMA integrity_check`, checks every `request_ledger` commit against
-the restored history and rebuilds `search.sqlite`. `restore_verified` is `true` only when every
-check passed and nothing was uncommitted or held; otherwise the command exits 1 with
-`dirty_worktree_unverified: true` and the paths the snapshot does not contain. Snapshots go to
-`<state_path>/backups` by default; `--retain N` prunes old managed snapshots and never touches
-other entries, which are reported as `unmanaged_entries`.
+`backup` holds an exclusive `flock` on the destination directory for the whole run, takes the
+writer lock, copies `state.sqlite` with SQLite's online backup API, bundles the Vault history
+(`git bundle create --all`, recovery refs included) and writes a `manifest.json` with the Vault
+id, `HEAD` and every ref, the SHA-256 of each artifact, and every uncommitted, staged or held
+path. `--verify-restore` restores both artifacts into a temporary directory, checks the hashes,
+runs `PRAGMA integrity_check`, checks every `request_ledger` commit against the restored history
+and rebuilds `search.sqlite`.
+
+`restore_verified` is `true` only when every check passed, the state artifact exists and nothing
+was uncommitted or held. Uncommitted or held paths make the command exit 1 with
+`dirty_worktree_unverified: true` and the paths the snapshot does not contain. A verification
+failure on a clean worktree also exits 1, with `"status": "unverified"` and
+`"dirty_worktree_unverified": false`. Snapshots go to `<state_path>/backups` by default;
+`--retain N` prunes old managed snapshots and never touches other entries, which are reported as
+`unmanaged_entries`.
+
+To restore a snapshot by hand, follow the sequence `--verify-restore` uses in
+[`crates/second-brain/src/backup.rs`](../crates/second-brain/src/backup.rs): create empty Vault
+and state directories; copy `state.sqlite.bak` to `state/state.sqlite`; initialize the Vault with
+the manifest's object format and head branch; verify `vault.bundle`; fetch it with
+`+refs/*:refs/*`; reset to the manifest's head object; write the manifest's Vault id to
+`.git/second-brain-vault-id`; then run `second-brain --vault <dir> --state <dir> index --rebuild`.
 
 ## Paths
 
@@ -243,13 +273,15 @@ anything and writes the resolved paths, so its printed `next_step` works.
 `second-brain list Devices` lists all readable Markdown documents below that area, sorted by path,
 with each role and H1 title followed by the total. Supply a folder such as
 `Devices/workstation` to narrow the list, or add `--role note`. A valid folder with no
-matches has total zero. The global `--json` returns the documents and total. Listing reads the live Vault, including
-readable documents with validation findings. A missing H1 gives an empty title.
+matches has total zero. The global `--json` returns the documents and total. Listing reads the
+live Vault, including readable documents with validation findings. A missing H1 gives an empty
+title.
 
 `search` returns compact previews (`path`, `revision`, `best_section`, `score`, `route`,
-`outbound_links`, plus `unsearched`, `vectors_used` and `index_stale`); `pull` (alias `read`)
-returns a whole document, one section or a line span from disk, and refuses with `stale`,
-`ambiguous_section` or `source_not_found` (with up to three candidate paths) instead of guessing.
+`outbound_links`, plus `unsearched`, `vectors_used` and `index_stale`). A query keeps at most 32
+distinct normalized tokens; later ones are dropped. `pull` (alias `read`) returns a whole
+document, one section or a line span from disk, and refuses with `stale`, `ambiguous_section`,
+`section_not_found` or `source_not_found` (with up to three candidate paths) instead of guessing.
 A whole document longer than 64 KiB is cut after its last whole line within the bound
 (`truncated: true`) and `end_line` names that line, so `--lines <end_line + 1>:<last>` continues
 it. The `frontmatter` section runs through the closing `---`, with or without a line break after
@@ -258,8 +290,9 @@ it.
 ## MCP server
 
 `mcp` serves ten tools over stdio (JSON-RPC 2.0, one message per line): the read tools
-`search_vault`, `list_documents`, `pull_note`, `context`, `rules`, `history` and `health`, plus `write`, `propose`
-and `withdraw` under the default `full` profile; `--profile read-only` serves the seven read tools.
+`search_vault`, `list_documents`, `pull_note`, `context`, `rules`, `history` and `health`, plus
+`write`, `propose` and `withdraw` under the default `full` profile; `--profile read-only` serves
+the seven read tools.
 `agent-instructions` prints the Markdown memory block in the [agent setup guide](setup-agents.md)
 without loading a configuration or opening a Vault.
 
@@ -277,12 +310,19 @@ takes the client's `clientInfo.name`).
 
 ## Configuration
 
-`--config <path>` (default `$SECOND_BRAIN_CONFIG`, else
-`$XDG_CONFIG_HOME/second-brain/config.toml`) reads `config.toml`; `--vault` and `--state`
-override its paths or stand in for it. `--session <id>` names the session that owns followups.
-[config.example.toml](../config.example.toml) lists every key; the `[record]` table sets the two
-gates of the record check (`stop`, `pre_push`: `refuse`, `warn` or `off`) and
-`instruction_files`.
+`--config <path>` reads that configuration file. Without `--config`, the default path is
+`$SECOND_BRAIN_CONFIG`, else `$XDG_CONFIG_HOME/second-brain/config.toml`; when `XDG_CONFIG_HOME`
+is unset or not absolute, the fallback is `$HOME/.config/second-brain/config.toml`. Passing
+`--vault <dir>` without `--config` skips that default file entirely and runs with every other
+setting at its default. Passing `--config <path> --vault <dir>` overrides `vault_path` from that
+file, and `--state <dir>` overrides `state_path` in either mode.
+
+`--session <id>` names the session that owns followups; without it, `SECOND_BRAIN_SESSION`, then
+`CLAUDE_CODE_SESSION_ID` (as `claude:<id>`), then the calling process supplies the identity.
+`NO_COLOR` disables colored proposal diffs. [config.example.toml](../config.example.toml) lists
+every key; the `[record]` table sets the two gates of the record check (`stop`, `pre_push`:
+`refuse`, `warn` or `off`) and `instruction_files`. `[governance].on_proposal = []` is the
+default and runs nothing; a non-empty list whose program name is empty or whitespace is invalid.
 
 ## Container
 
@@ -298,4 +338,6 @@ docker run --rm -v sb-data:/data second-brain init-vault /data/vault
 ```
 
 A bind-mounted Vault must be owned by the container user (UID 10001), or run the container with
-`--user "$(id -u):$(id -g)"`.
+`--user "$(id -u):$(id -g)"`. In the latter case the bind-mounted `/data/vault` and `/data/state`
+must both be writable by that UID: the image creates `/data/state` mode `0700`, owned by UID
+10001, and does not adjust ownership or permissions for a different runtime user.

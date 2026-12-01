@@ -101,7 +101,7 @@ Reviewers check these rules on every pull request, and CI scans the history for 
 | `tests/corpus/` | Synthetic English Vault with an independent `manifest.json` |
 | `tests/fixtures/` | Focused fixtures (UTF-8 neutrality) |
 | `examples/starter-vault/` | The English starter Vault, embedded in the binary for `init-vault` |
-| `docs/` | [Agent setup](docs/setup-agents.md), [hooks and the record check](docs/hooks.md), [filesystem support](docs/filesystem-support.md) and the generated [MCP tool reference](docs/mcp-tools.md) |
+| `docs/` | [architecture.md](docs/architecture.md), [cli.md](docs/cli.md), [filesystem-support.md](docs/filesystem-support.md), [governance.md](docs/governance.md), [hooks.md](docs/hooks.md), [install.md](docs/install.md), [mcp-tools.md](docs/mcp-tools.md), [setup-agents.md](docs/setup-agents.md) and [releases/](docs/releases/) |
 | `assets/` | The mark, the architecture picture, and the screenshots and the demo recording captured from the starter Vault |
 | `.github/workflows/` | The six CI jobs and the release workflow |
 | `deploy/` | Optional systemd user units for a daily verified backup |

@@ -35,7 +35,7 @@ ways every time:
 |---|---|
 | **Junk-drawer drift.** Every session appends another `notes-final-2.md`. Duplicates, stale facts and 40 KB walls of text pile up until nothing can be trusted. | Every write goes through a **document judge**: a fixed Vault schema (areas, roles, frontmatter), wikilink checks, an 8,000-character soft limit with role-specific guidance and a 16,000-character hard limit that refuses growth. `health` reports stale verification, stale slices, orphans and broken anchors. |
 | **Concurrent write collisions.** Two agents and an Obsidian window save the same file; one edit silently wins. | One **writer lock**, revision-checked change sets and atomic file exchange (`renameat2(RENAME_EXCHANGE)` / `renamex_np(RENAME_SWAP)`). If a person saves while Core is publishing, the person's bytes stay and Core's are kept as a held save. Every turn is one Git commit; `recover` finishes an interrupted turn. |
-| **Tool silos.** Claude Code, Codex, Cursor, Devin and Antigravity each keep a private memory that the others never see. | **One Vault, one stdio MCP server** with ten tools, plus a CLI and a session-start hook. Any MCP client reads and writes the same Markdown and Git history. |
+| **Tool silos.** Claude Code, Codex, Cursor, Devin, Antigravity and OpenCode each keep a private memory that the others never see. | **One Vault, one stdio MCP server** with ten tools, plus a CLI and a session-start hook. Any MCP client reads and writes the same Markdown and Git history. |
 | **Context bloat.** "Just load the whole memory" burns the context window on irrelevant notes. | **Two-stage retrieval**: `search_vault` returns compact previews (path, revision, best section, route), `pull_note` reads one section or line span. Search fuses three axes: BM25 lanes, structural graph Personalized PageRank over wikilinks, and optional pure-Rust cosine over local embeddings. |
 | **Silent, black-box neglect.** Nobody notices that an agent rewrote the rules, or that half the notes were never read. | **Human-gated governance**: rule edits, log edits and deletions become proposals with a full unified diff, approved only at an interactive terminal or in the loopback viewer, and committed with `Approved:` and `Proposal-Id:` trailers. **Local observability** (`metrics.sqlite`, `status`, `/status`) shows activity per client and tool, top-read and never-read notes, without storing queries or note text. |
 
@@ -104,7 +104,9 @@ opencode mcp add --global second-brain -- second-brain mcp --client opencode
 
 Cursor takes a configuration file. Its entry, the files these commands write and the
 session-start hook are in [docs/setup-agents.md](docs/setup-agents.md) and
-[docs/hooks.md](docs/hooks.md). `second-brain doctor` then lists each client as `configured`.
+[docs/hooks.md](docs/hooks.md). `second-brain doctor` then lists Claude Code, Codex,
+Antigravity, Devin and Cursor as `configured` when their files are correct. OpenCode is
+configured separately and is not part of the `doctor` check.
 
 Or paste this into a coding agent and let it do the three steps:
 
@@ -117,14 +119,16 @@ Set up Second Brain (https://github.com/sungyongcho/second-brain) and connect yo
 2. Create a Vault and register the repository you are working in:
    second-brain init-vault ~/vault --write-config ~/.config/second-brain/config.toml
    second-brain index
-   second-brain project add <short-name> --repo "$PWD"
+   second-brain project add <short-name> --repo "$(git rev-parse --show-toplevel)"
 3. Register the MCP server `second-brain mcp --client <your client name>` in your own
    configuration, following docs/setup-agents.md of that repository.
 4. Install the session-start and stop hooks your client supports, following docs/setup-agents.md
    and docs/hooks.md. Run `second-brain hook install` in the registered repository.
 5. Append the output of `second-brain agent-instructions` to the instruction file every agent
    reads unless the block is already there.
-6. Run `second-brain doctor` and tell me which clients it reports as configured.
+6. Run `second-brain doctor` and tell me which of Claude Code, Codex, Antigravity, Devin
+   and Cursor it reports as configured. OpenCode is configured separately and is not checked
+   by `doctor`.
 ```
 
 ### Docker (CLI and stdio MCP only)
@@ -138,6 +142,15 @@ docker run --rm -i -v sb-data:/data second-brain mcp      # point your MCP clien
 ```
 
 The image has no viewer and exposes no port; see [docs/cli.md](docs/cli.md#container).
+
+### Troubleshooting
+
+- If the shell cannot find `second-brain`, put `~/.local/bin` on `PATH` or use the binary's
+  absolute path.
+- If a write refuses `manual_edit` after an edit in Obsidian or another editor, commit or
+  restore that edit in Git, rebuild the change on the committed revision and write again.
+- If reads report `index_stale`, run `second-brain index`; a new binary may rebuild the
+  projection once on its first write or live read.
 
 ## How it works
 
@@ -204,7 +217,7 @@ first attempt through the owner's approval and the resulting Vault commit.
   image.
 - [docs/governance.md](docs/governance.md): what needs approval, and the loopback viewer.
 - [docs/setup-agents.md](docs/setup-agents.md): connect Claude Code, Codex, Cursor, Devin,
-  Antigravity and other MCP clients.
+  Antigravity, OpenCode and other MCP clients.
 - [docs/mcp-tools.md](docs/mcp-tools.md): the ten MCP tools and their input schemas, generated
   from the live registry.
 - [docs/hooks.md](docs/hooks.md): the index-only session-start hook, and the record check
@@ -220,7 +233,8 @@ first attempt through the owner's approval and the resulting Vault commit.
 
 ## Requirements
 
-- Verified on Linux x86_64 and on macOS on Apple Silicon. Other platforms are untested.
+- Verified on Linux x86_64 and on macOS on Apple Silicon. Windows is not supported; other
+  platforms are untested.
 - `git` **2.38** or newer on `PATH` at runtime.
 - To build from source: Rust **1.89** or newer (the minimum supported Rust version, set by the
   `rusqlite` dependency).

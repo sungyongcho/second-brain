@@ -267,9 +267,9 @@ linked into `second-brain`.
 
 ## Limits
 
-Atomic publication is verified on Linux ext4 and tmpfs. Other filesystems, including the macOS
-binding, are not verified by the suite. The tiers and the runtime probe are in
-[filesystem-support.md](filesystem-support.md). A failed probe refuses
+Atomic publication is verified on Linux ext4 and tmpfs, and on macOS APFS through
+`renamex_np(RENAME_SWAP)`. Other filesystems are not verified by the suite. The tiers and the
+runtime probe are in [filesystem-support.md](filesystem-support.md). A failed probe refuses
 `unsupported_filesystem` unless the configuration opts into the non-atomic fallback.
 
 The schema check refuses a database whose `schema_version` is not `"1"`. This build does not

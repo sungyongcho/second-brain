@@ -143,7 +143,8 @@ second-brain doctor --t3 --t3-root <dir>    # another T3 Code data directory
 
 For each provider profile, doctor reports whether a `second-brain` MCP server is `configured`
 (its `command` and `args` run `second-brain mcp`), `disabled`, `misconfigured` (an entry named for
-Second Brain that runs something else), `malformed` or `missing`. The output is redacted: profiles
+Second Brain that runs something else), `not_configured` (the file parses but has no such entry),
+`malformed` or `missing`. The output is redacted: profiles
 appear as short hashes, and no command line, environment value or token is ever printed.
 
 ## Agent instructions

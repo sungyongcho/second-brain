@@ -1,16 +1,21 @@
 //! Documentation checks: the published docs stay true to the binary and the repository.
 //!
-//! - `docs/mcp-tools.md` matches what the compiled binary renders and serves (ten tools).
+//! - `docs/mcp-tools.md` matches what the compiled binary renders and serves (ten tools), and
+//!   the server's `initialize` instructions name the Release 4 reading and writing workflow.
+//! - Every top-level subcommand in `second-brain --help` appears in the `docs/cli.md` synopsis.
 //! - `init-vault` writes exactly `examples/starter-vault/`, byte for byte.
 //! - Every picture `README.md` shows, in Markdown or in HTML, exists under `assets/`, is a real
 //!   PNG, GIF or self-contained SVG and stays under 3 MiB; every file under `assets/` is shown.
-//! - Every relative link in `README.md` resolves.
-//! - `THIRD_PARTY_NOTICES.md` lists every package pinned in `Cargo.lock`.
+//! - Every relative link in `README.md` and the docs resolves, GitHub-style anchors included.
+//! - `THIRD_PARTY_NOTICES.md` lists every package pinned in `Cargo.lock`, with scope counts that
+//!   match its rows and summary.
 //! - `SECURITY.md` covers the points the release promises.
 //! - The `deploy/` templates hard-code no home directory and pin no user or group.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use regex::Regex;
@@ -73,6 +78,74 @@ fn agent_instructions_match_the_setup_guide() {
     assert_eq!(out.stdout, block.as_bytes());
 }
 
+/// The first non-global-option token after `second-brain` in one synopsis line.
+fn documented_command(line: &str) -> Option<String> {
+    let start = line.find("second-brain")?;
+    let words: Vec<&str> = line[start..].split_whitespace().collect();
+    let mut i = 1;
+    while i < words.len() {
+        let word = words[i];
+        if matches!(
+            word,
+            "--config" | "--vault" | "--state" | "--session" | "--client"
+        ) {
+            i += 2;
+        } else if word == "--json" || word.starts_with("--") {
+            i += 1;
+        } else {
+            return Some(word.trim_matches(|c| c == '[' || c == ']').to_owned());
+        }
+    }
+    None
+}
+
+#[test]
+fn cli_documents_every_top_level_subcommand() {
+    let out = Command::new(BIN).arg("--help").output().unwrap();
+    assert!(out.status.success());
+    let help = String::from_utf8(out.stdout).unwrap();
+    let mut in_commands = false;
+    let mut served = Vec::new();
+    for line in help.lines() {
+        match line {
+            "Commands:" => {
+                in_commands = true;
+                continue;
+            }
+            "Options:" => break,
+            _ => {}
+        }
+        if in_commands
+            && let Some(entry) = line.strip_prefix("  ")
+            && !entry.starts_with(' ')
+            && let Some(name) = entry.split_whitespace().next()
+            && name != "help"
+        {
+            served.push(name.to_owned());
+        }
+    }
+    assert!(!served.is_empty(), "no subcommands found in --help");
+
+    let cli = read("docs/cli.md");
+    let (_, block) = cli
+        .split_once("## Commands\n\n```sh\n")
+        .expect("cli.md has a Commands synopsis");
+    let (synopsis, _) = block.split_once("\n```").expect("synopsis closes");
+    let documented: Vec<String> = synopsis.lines().filter_map(documented_command).collect();
+    for command in &served {
+        assert!(
+            documented.iter().any(|d| d == command),
+            "docs/cli.md documents the `{command}` subcommand in its synopsis"
+        );
+    }
+    if !served.iter().any(|c| c == "embed-pending") {
+        assert!(
+            documented.iter().any(|d| d == "embed-pending"),
+            "docs/cli.md keeps the embed-only `embed-pending` command documented"
+        );
+    }
+}
+
 #[test]
 fn the_mcp_reference_matches_the_live_binary() {
     let pinned = read("docs/mcp-tools.md");
@@ -115,10 +188,33 @@ fn the_mcp_reference_matches_the_live_binary() {
     }
     drop(child.stdin.take());
     let out = child.wait_with_output().unwrap();
-    let list = String::from_utf8(out.stdout)
+    let replies: Vec<Value> = String::from_utf8(out.stdout)
         .unwrap()
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .collect();
+    let initialize = replies
+        .iter()
+        .find(|v| v["id"] == 1)
+        .expect("initialize response");
+    let instructions = initialize["result"]["instructions"].as_str().unwrap();
+    for needle in [
+        "search_vault",
+        "list_documents",
+        "pull_note",
+        "rules",
+        "write",
+        "propose",
+        "every target path in paths",
+        "body wikilink in either direction",
+    ] {
+        assert!(
+            instructions.contains(needle),
+            "MCP initialize instructions mention {needle}"
+        );
+    }
+    let list = replies
+        .iter()
         .find(|v| v["id"] == 2)
         .expect("tools/list response");
     let served: Vec<String> = list["result"]["tools"]
@@ -168,10 +264,97 @@ fn markdown_links(text: &str) -> Vec<(bool, String)> {
     let link = Regex::new(r"(!?)\[[^\]]*\]\(([^)\s]+)\)").unwrap();
     link.captures_iter(text)
         .map(|c| (&c[1] == "!", c[2].to_owned()))
-        .filter(|(_, t)| {
-            !t.starts_with("http://") && !t.starts_with("https://") && !t.starts_with('#')
-        })
+        .filter(|(_, t)| !t.starts_with("http://") && !t.starts_with("https://"))
         .collect()
+}
+
+/// Visible heading text, close enough for GitHub's anchors: inline code and link markup spell
+/// their text, while other punctuation is left for the slugger to drop.
+fn heading_text(markdown: &str) -> String {
+    let html = Regex::new(r"<[^>]+>").unwrap();
+    let link = Regex::new(r"!?(?:\[([^\]]*)\])\([^)]*\)").unwrap();
+    link.replace_all(&html.replace_all(markdown, ""), "$1")
+        .replace('`', "")
+}
+
+/// One GitHub-style anchor: lowercase, drop punctuation except `-` and `_`, spaces to `-`.
+fn github_slug(text: &str) -> String {
+    let mut out = String::new();
+    for c in heading_text(text)
+        .trim()
+        .chars()
+        .flat_map(char::to_lowercase)
+    {
+        if c.is_alphanumeric() || c == '-' || c == '_' {
+            out.push(c);
+        } else if c.is_whitespace() {
+            out.push('-');
+        }
+    }
+    out
+}
+
+/// Every GitHub-style heading anchor of a Markdown document, including duplicate suffixes.
+fn github_anchors(markdown: &str) -> Vec<String> {
+    let heading = Regex::new(r"^(#{1,6})[ \t]+(.*)$").unwrap();
+    let fence = Regex::new(r"^\s*(```|~~~)").unwrap();
+    let mut anchors = Vec::new();
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut in_fence = false;
+    for line in markdown.lines() {
+        if fence.is_match(line) {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let Some(c) = heading.captures(line) else {
+            continue;
+        };
+        let raw = c[2].trim_end();
+        let without_closing = raw.trim_end_matches('#');
+        let raw = if without_closing.len() != raw.len()
+            && without_closing
+                .chars()
+                .last()
+                .is_some_and(|c| c == ' ' || c == '\t')
+        {
+            without_closing.trim_end()
+        } else {
+            raw
+        };
+        let base = github_slug(raw);
+        let n = seen.entry(base.clone()).or_insert(0);
+        anchors.push(if *n == 0 { base } else { format!("{base}-{n}") });
+        *n += 1;
+    }
+    anchors
+}
+
+/// Asserts that one relative Markdown link resolves, including its `#anchor` when it has one.
+fn assert_markdown_target(document: &Path, shown_as: &str, target: &str) {
+    let base = document.parent().expect("document directory");
+    let (path, anchor) = target
+        .split_once('#')
+        .map_or((target, None), |(p, a)| (p, Some(a)));
+    let resolved = if path.is_empty() {
+        document.to_path_buf()
+    } else {
+        base.join(path)
+    };
+    assert!(resolved.exists(), "{shown_as} links to missing {target}");
+    if let Some(anchor) = anchor
+        && resolved.extension().is_some_and(|e| e == "md")
+    {
+        let text =
+            fs::read_to_string(&resolved).unwrap_or_else(|e| panic!("{}: {e}", resolved.display()));
+        assert!(
+            github_anchors(&text).iter().any(|a| a == anchor),
+            "{shown_as} links to missing anchor #{anchor} in {}",
+            resolved.display()
+        );
+    }
 }
 
 /// The relative pictures a page shows: Markdown images, and the `src` and `srcset` of HTML
@@ -253,12 +436,9 @@ fn readme_images_exist_and_are_shown() {
 #[test]
 fn readme_relative_links_resolve() {
     let readme = read("README.md");
+    let document = workspace_root().join("README.md");
     for (_, target) in markdown_links(&readme) {
-        let path = target.split('#').next().unwrap();
-        assert!(
-            workspace_root().join(path).exists(),
-            "README.md links to missing {target}"
-        );
+        assert_markdown_target(&document, "README.md", &target);
     }
     for doc in [
         "docs/install.md",
@@ -297,18 +477,9 @@ fn linked_documents() -> Vec<String> {
 fn doc_relative_links_resolve() {
     for rel in linked_documents() {
         let text = read(&rel);
-        let base = workspace_root()
-            .join(&rel)
-            .parent()
-            .expect("document directory")
-            .to_path_buf();
+        let document = workspace_root().join(&rel);
         for (_, target) in markdown_links(&text) {
-            let path = target.split('#').next().unwrap();
-            if path.is_empty() {
-                continue;
-            }
-            let resolved = base.join(path);
-            assert!(resolved.exists(), "{rel} links to missing {target}");
+            assert_markdown_target(&document, &rel, &target);
         }
     }
 }
@@ -331,6 +502,36 @@ fn third_party_notices_cover_every_locked_package() {
         );
     }
     assert!(notices.contains(&format!("pins {third_party} third-party crates")));
+
+    let (_, table) = notices
+        .split_once("### Full crate list")
+        .expect("notices have a full crate list");
+    let mut rows = 0;
+    let mut default = 0;
+    let mut embed = 0;
+    let mut other = 0;
+    for line in table.lines().filter(|l| l.starts_with("| `")) {
+        let cells: Vec<&str> = line.split('|').collect();
+        assert!(cells.len() >= 6, "crate row has a scope: {line}");
+        rows += 1;
+        match cells[4].trim() {
+            "default" => default += 1,
+            "embed" => embed += 1,
+            "other" => other += 1,
+            scope => panic!("crate row has unknown scope {scope:?}: {line}"),
+        }
+    }
+    assert_eq!(rows, third_party, "every locked crate has one table row");
+    let summary = Regex::new(r"(?ms)^- \*\*(default|embed|other)\*\*:.*?\((\d+) crates\)").unwrap();
+    let summaries: HashMap<String, usize> = summary
+        .captures_iter(&notices)
+        .map(|c| (c[1].to_owned(), c[2].parse().unwrap()))
+        .collect();
+    assert_eq!(summaries.get("default"), Some(&default));
+    assert_eq!(summaries.get("embed"), Some(&embed));
+    assert_eq!(summaries.get("other"), Some(&other));
+    assert_eq!(default + embed + other, third_party);
+
     assert!(notices.contains("SIL Open Font License, Version 1.1"));
     assert!(read("LICENSE").starts_with("MIT License\n\nCopyright (c) 2026 Sungyong Cho\n"));
 }

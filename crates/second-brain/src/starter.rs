@@ -14,11 +14,10 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use include_dir::{Dir, include_dir};
 use sb_core::config::{Config, Environment};
-use sb_core::git::{LOCATING_VARIABLES, check_git_version};
+use sb_core::git::check_git_version;
 use serde_json::json;
 
 use crate::tools::{Failure, Output};
@@ -50,11 +49,9 @@ pub fn files() -> Vec<(String, &'static [u8])> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, Failure> {
-    let mut cmd = Command::new("git");
+    // No hook runs: a template directory in the owner's configuration may hold some.
+    let mut cmd = sb_core::git::command(sb_core::git::Hooks::Off);
     cmd.arg("-C").arg(dir).args(args);
-    for name in LOCATING_VARIABLES {
-        cmd.env_remove(name);
-    }
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_AUTHOR_NAME", STARTER_AUTHOR_NAME)
         .env("GIT_AUTHOR_EMAIL", STARTER_AUTHOR_EMAIL)

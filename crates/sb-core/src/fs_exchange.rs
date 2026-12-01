@@ -443,6 +443,9 @@ fn parent(path: &Path) -> io::Result<&Path> {
 pub enum Held {
     Absent,
     Bytes(Vec<u8>),
+    /// A regular file larger than [`crate::vault::MAX_FILE_BYTES`]: never buffered, so it can
+    /// match no bytes Core wrote, and it is moved or copied as a whole when it is kept.
+    Large,
     /// A symlink, directory or other non-regular entry (never followed).
     Entry,
 }
@@ -621,27 +624,26 @@ impl AnchoredDir {
         Ok(Some(st))
     }
 
-    /// What an entry holds: the bytes of a regular file on the Vault's device, never following a
-    /// symlink.
-    pub fn read(&self, name: &str) -> io::Result<Held> {
-        use std::io::Read;
+    /// Opens a regular file on the Vault's device for reading, never following a symlink:
+    /// `Err(held)` when the entry is absent or not a regular file.
+    fn open_regular(&self, name: &str) -> io::Result<Result<(File, u64), Held>> {
         use std::os::unix::fs::MetadataExt;
         let c = c_name(name)?;
-        let mut file = match raw_open(
+        let file = match raw_open(
             self.fd(),
             &c,
             libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
             0,
         ) {
             Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Held::Absent),
-            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Ok(Held::Entry),
-            Err(e) if e.raw_os_error() == Some(libc::ENXIO) => return Ok(Held::Entry),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Err(Held::Absent)),
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Ok(Err(Held::Entry)),
+            Err(e) if e.raw_os_error() == Some(libc::ENXIO) => return Ok(Err(Held::Entry)),
             Err(e) => return Err(e),
         };
         let meta = file.metadata()?;
         if !meta.file_type().is_file() {
-            return Ok(Held::Entry);
+            return Ok(Err(Held::Entry));
         }
         if meta.dev() != self.dev {
             return Err(escape(format!(
@@ -649,9 +651,63 @@ impl AnchoredDir {
                 self.shown_entry(name)
             )));
         }
-        let mut data = Vec::with_capacity(meta.len() as usize);
-        file.read_to_end(&mut data)?;
+        Ok(Ok((file, meta.len())))
+    }
+
+    /// What an entry holds: the bytes of a regular file on the Vault's device, never following a
+    /// symlink. A file over [`crate::vault::MAX_FILE_BYTES`] is [`Held::Large`], also when it
+    /// grows past the bound while it is read: no more than the bound and one byte is buffered.
+    pub fn read(&self, name: &str) -> io::Result<Held> {
+        use std::io::Read;
+        let limit = crate::vault::MAX_FILE_BYTES;
+        let (file, len) = match self.open_regular(name)? {
+            Ok(found) => found,
+            Err(held) => return Ok(held),
+        };
+        if len > limit {
+            return Ok(Held::Large);
+        }
+        let mut data = Vec::with_capacity(len as usize);
+        file.take(limit + 1).read_to_end(&mut data)?;
+        if data.len() as u64 > limit {
+            return Ok(Held::Large);
+        }
         Ok(Held::Bytes(data))
+    }
+
+    /// Sets the mode of the regular file `name` through its own descriptor; a symlink or other
+    /// entry is left alone.
+    pub fn restrict(&self, name: &str, mode: u32) -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok((file, _)) = self.open_regular(name)? {
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+        Ok(())
+    }
+
+    /// Copies the regular file `name` to `to` in `dest` (never replacing anything), streamed and
+    /// synced, whatever its size. `Ok(false)` when `name` is absent or not a regular file.
+    pub fn copy_new(
+        &self,
+        name: &str,
+        dest: &AnchoredDir,
+        to: &str,
+        mode: u32,
+    ) -> io::Result<bool> {
+        let mut source = match self.open_regular(name)? {
+            Ok((file, _)) => file,
+            Err(_) => return Ok(false),
+        };
+        let c = c_name(to)?;
+        let mut out = raw_open(
+            dest.fd(),
+            &c,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
+            mode as libc::mode_t,
+        )?;
+        io::copy(&mut source, &mut out)?;
+        out.sync_all()?;
+        Ok(true)
     }
 
     /// Creates `name` (never replacing anything) with `data`, synced.
@@ -727,4 +783,38 @@ pub fn open_plain_dir(path: &Path) -> io::Result<AnchoredDir> {
         dev,
         shown: path.display().to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_oversized_file_is_large_and_still_copied_whole() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let vault = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(vault.path()).unwrap();
+        let dev = fs::metadata(&root).unwrap().dev();
+        let big = vec![b'x'; crate::vault::MAX_FILE_BYTES as usize + 1];
+        fs::write(root.join("big.md"), &big).unwrap();
+        fs::write(root.join("small.md"), b"small").unwrap();
+        let dir = AnchoredDir::open(&root, dev, "", false).unwrap().unwrap();
+        assert_eq!(dir.read("big.md").unwrap(), Held::Large);
+        assert_eq!(
+            dir.read("small.md").unwrap(),
+            Held::Bytes(b"small".to_vec())
+        );
+        assert_eq!(dir.read("missing.md").unwrap(), Held::Absent);
+
+        let held = tempfile::tempdir().unwrap();
+        let held = open_plain_dir(held.path()).unwrap();
+        assert!(dir.copy_new("big.md", &held, "kept", 0o600).unwrap());
+        assert!(!dir.copy_new("missing.md", &held, "none", 0o600).unwrap());
+        let kept = Path::new(&held.shown).join("kept");
+        assert_eq!(fs::read(&kept).unwrap(), big);
+        assert_eq!(
+            fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 }

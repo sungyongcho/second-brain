@@ -85,6 +85,7 @@ pub fn batched_log(repo: &Repo, start: &str) -> Result<Vec<LogRecord>, QueryErro
         "--name-status",
         "-z",
         "--format=%x1e%H%x1f%P%x1f%ae%x1f%aI%x1f%B%x1f",
+        "--end-of-options",
         start,
     ])?;
     Ok(parse_log(&String::from_utf8_lossy(&out)))

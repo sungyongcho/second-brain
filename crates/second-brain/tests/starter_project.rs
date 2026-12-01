@@ -446,6 +446,31 @@ fn project_delete_purge_handles_ds_store_and_refuses_symlinks_directly() {
     );
 }
 
+#[test]
+fn a_symlinked_hub_is_never_read_by_archive_or_delete() {
+    let sb = Sandbox::new();
+    sb.init();
+    ok(&sb.run(&["index"]));
+    ok(&sb.run(&["project", "add", "delta", "--title", "Delta"]));
+    let hub = sb.vault().join("Projects/delta/delta.md");
+    // The hub's text moves outside the Vault, and the hub becomes a link to it.
+    let outside = sb.root().join("outside-hub.md");
+    fs::copy(&hub, &outside).unwrap();
+    fs::remove_file(&hub).unwrap();
+    std::os::unix::fs::symlink(&outside, &hub).unwrap();
+    let before = fs::read_to_string(&outside).unwrap();
+    for args in [
+        &["project", "archive", "delta", "--status", "completed"][..],
+        &["project", "delete", "delta"][..],
+    ] {
+        let out = refused(&sb.run(args));
+        assert_eq!(out["code"], "unreadable", "{args:?}: {out}");
+        assert!(out["detail"].as_str().unwrap().contains("symlink"), "{out}");
+    }
+    assert_eq!(fs::read_to_string(&outside).unwrap(), before);
+    assert!(fs::symlink_metadata(&hub).unwrap().file_type().is_symlink());
+}
+
 /// `init-vault --write-config` validates before it writes anything and writes the paths the
 /// filesystem resolves, so the printed next step works through a symlinked ancestor or `..`.
 #[test]

@@ -4,6 +4,8 @@
 //!   and `/` are trimmed and a token with no letter or digit is dropped, so punctuation-only
 //!   input normalizes to an empty query (never an FTS5 syntax error).
 //! - The compact English stopword list is removed only when at least one other token remains.
+//! - At most [`MAX_QUERY_TOKENS`] distinct tokens are kept, the first ones typed, so a pasted
+//!   page of text never builds an FTS5 expression or an exact-lane scan of thousands of terms.
 //! - Every FTS5 term is a double-quoted string (a token holds no quote, and quoting would
 //!   double one), so no token is ever read as an FTS5 operator. A token holding `-` or `/`
 //!   becomes an FTS5 phrase of its parts.
@@ -14,6 +16,9 @@ pub const STOPWORDS: [&str; 28] = [
     "at", "by", "from", "as", "it", "this", "that", "how", "does", "do", "what", "when", "where",
     "why",
 ];
+
+/// The most distinct tokens a query keeps; later ones are dropped.
+pub const MAX_QUERY_TOKENS: usize = 32;
 
 /// The shortest ASCII token that gets a trailing `*` in the prefix lane.
 pub const PREFIX_MIN_ASCII: usize = 3;
@@ -73,17 +78,24 @@ pub fn quote(token: &str) -> String {
 
 /// Normalizes a query text.
 pub fn normalize(text: &str) -> Query {
+    let mut seen = std::collections::HashSet::new();
     let mut all: Vec<String> = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
     for token in tokenize(text) {
-        if !all.iter().any(|t| t.to_lowercase() == token.to_lowercase()) {
+        let lower = token.to_lowercase();
+        if !seen.insert(lower.clone()) {
+            continue;
+        }
+        if !STOPWORDS.contains(&lower.as_str()) {
+            kept.push(token.clone());
+            if kept.len() == MAX_QUERY_TOKENS {
+                break;
+            }
+        }
+        if all.len() < MAX_QUERY_TOKENS {
             all.push(token);
         }
     }
-    let kept: Vec<String> = all
-        .iter()
-        .filter(|t| !STOPWORDS.contains(&t.to_lowercase().as_str()))
-        .cloned()
-        .collect();
     Query {
         tokens: if kept.is_empty() { all } else { kept },
     }
@@ -200,6 +212,10 @@ mod tests {
         assert_eq!(normalize("what is it").tokens, ["what", "is", "it"]);
         assert!(normalize("?!").is_empty());
         assert_eq!(normalize("Lock lock LOCK").tokens, ["Lock"]);
+        // Order is kept; only the first spelling of a token stays.
+        assert_eq!(normalize("b x B c X").tokens, ["b", "x", "c"]);
+        // Stopwords stay when nothing else is left, also past other duplicates.
+        assert_eq!(normalize("the THE of").tokens, ["the", "of"]);
     }
 
     #[test]
@@ -220,6 +236,20 @@ mod tests {
         );
         assert_eq!(normalize("foo bar").phrase().unwrap(), "foo bar");
         assert_eq!(quote("a\"b"), "\"a\"\"b\"");
+    }
+
+    #[test]
+    fn a_long_query_keeps_a_bounded_number_of_tokens() {
+        let text: String = (0..5000).map(|i| format!("word{i} the ")).collect();
+        let q = normalize(&text);
+        assert_eq!(q.tokens.len(), MAX_QUERY_TOKENS);
+        assert_eq!(q.tokens[0], "word0");
+        // Stopwords alone are kept, within the same bound.
+        let only_stopwords = STOPWORDS.repeat(2).join(" ");
+        assert_eq!(
+            normalize(&only_stopwords).tokens.len(),
+            STOPWORDS.len().min(MAX_QUERY_TOKENS)
+        );
     }
 
     #[test]

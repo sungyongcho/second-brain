@@ -28,14 +28,14 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read as _;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 use sb_core::config::Config;
-use sb_core::git::{LOCATING_VARIABLES, Repo};
+use sb_core::git::{self as core_git, Hooks, Repo};
 use sb_core::lock::WriterLock;
 use sb_core::storage::Db;
 use sb_core::turn::{Core, CoreOptions, held_saves};
@@ -80,13 +80,10 @@ fn sha256_file(path: &Path) -> Result<(String, u64), Failure> {
     ))
 }
 
-/// A `git` command with the locating variables removed.
+/// A `git` command that runs no hook, with the locating and injecting variables removed.
 fn git(dir: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = core_git::command(Hooks::Off);
     cmd.arg("-C").arg(dir);
-    for name in LOCATING_VARIABLES {
-        cmd.env_remove(name);
-    }
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd
 }
@@ -235,13 +232,34 @@ fn read_retention(dest: &Path) -> Vec<String> {
 }
 
 fn write_json(path: &Path, value: &Json) -> Result<(), Failure> {
-    let tmp = path.with_extension("tmp");
-    fs::write(
-        &tmp,
-        serde_json::to_string_pretty(value).expect("JSON prints") + "\n",
-    )
-    .map_err(io(&tmp))?;
-    fs::rename(&tmp, path).map_err(io(path))
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    // A name no other writer uses, synced before it replaces the file.
+    let tmp = path.with_extension(format!(
+        "{}.{}.tmp",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let text = serde_json::to_string_pretty(value).expect("JSON prints") + "\n";
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        });
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(io(&tmp)(e));
+    }
+    fs::rename(&tmp, path).map_err(io(path))?;
+    if let Some(dir) = path.parent() {
+        let _ = fs::File::open(dir).and_then(|d| d.sync_all());
+    }
+    Ok(())
 }
 
 /// The restore check of one snapshot directory.
@@ -352,8 +370,8 @@ fn verify_restore(snapshot: &Path, manifest: &Json) -> Result<Json, Failure> {
             "init",
             "-q",
             &format!("--object-format={format}"),
-            "-b",
-            &branch,
+            // One argument, so a branch name is never read as an option.
+            &format!("--initial-branch={branch}"),
         ],
     )?;
     run_git(&vault, &["bundle", "verify", "-q", &bundle_text])?;
@@ -367,7 +385,10 @@ fn verify_restore(snapshot: &Path, manifest: &Json) -> Result<Json, Failure> {
             "+refs/*:refs/*",
         ],
     )?;
-    run_git(&vault, &["reset", "-q", "--hard", &head])?;
+    run_git(
+        &vault,
+        &["reset", "-q", "--hard", "--end-of-options", &head],
+    )?;
     let restored_refs = refs(&vault)?;
     let want_refs: BTreeMap<String, String> = manifest["refs"]
         .as_object()
@@ -469,6 +490,10 @@ pub fn backup(
         .mode(0o700)
         .create(&dest)
         .map_err(io(&dest))?;
+    // Held to the end: two backups into one destination never interleave their snapshot,
+    // pruning and retention-manifest updates. Taken before the writer lock, never after it.
+    let _dest_lock =
+        WriterLock::acquire_dir(&dest, opts.lock_wait).map_err(|e| Failure::new("busy", e))?;
     let name = format!("{SNAPSHOT_PREFIX}{}", utc_stamp(now));
     let snapshot = dest.join(&name);
     let partial = dest.join(format!(".{name}.partial"));

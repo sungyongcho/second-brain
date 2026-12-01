@@ -15,6 +15,8 @@ WORKDIR /src
 COPY . .
 # Remap build paths so no builder path is embedded in the binary.
 ENV RUSTFLAGS="--remap-path-prefix=/src=. --remap-path-prefix=/usr/local/cargo=cargo"
+# The same for the bundled SQLite's C code, as CI and the release build do.
+ENV CFLAGS="-ffile-prefix-map=/src=. -ffile-prefix-map=/usr/local/cargo=cargo"
 RUN cargo build --release --locked -p second-brain --no-default-features \
     && install -m 0755 target/release/second-brain /usr/local/bin/second-brain \
     && strip /usr/local/bin/second-brain

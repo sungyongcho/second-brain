@@ -468,9 +468,13 @@ struct Hub {
 fn read_hub(ctx: &Ctx, slug: &str) -> Result<Result<Hub, Output>, Failure> {
     check_slug(slug).map_err(|d| Failure::new("invalid_request", d))?;
     let path = format!("Projects/{slug}/{slug}.md");
-    let bytes = match fs::read(ctx.config.vault_path.join(&path)) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+    // The Vault reader refuses symlinks, mount crossings, hard links, oversized files and other
+    // spellings of the path, as the purge walk does.
+    let vault =
+        Vault::open(&ctx.config.vault_path).map_err(|e| Failure::new("io", e.to_string()))?;
+    let bytes = match vault.read(&path) {
+        Ok(b) => b.data,
+        Err(ReadError::Absent) => {
             return Ok(Err(refused(
                 "unknown_owner",
                 format!("Projects/{slug} has no hub"),
@@ -478,7 +482,22 @@ fn read_hub(ctx: &Ctx, slug: &str) -> Result<Result<Hub, Output>, Failure> {
                 json!({}),
             )));
         }
-        Err(e) => return Err(Failure::new("io", format!("{path}: {e}"))),
+        Err(ReadError::Unreadable(detail)) => {
+            return Ok(Err(refused(
+                "unreadable",
+                detail,
+                "Replace the hub with a regular Markdown file, then run the command again.",
+                json!({"paths": [path]}),
+            )));
+        }
+        Err(ReadError::Changed(detail)) => {
+            return Ok(Err(refused(
+                "stale",
+                detail,
+                "Run the command again.",
+                json!({"paths": [path]}),
+            )));
+        }
     };
     let text = String::from_utf8(bytes.clone())
         .map_err(|_| Failure::new("unreadable", format!("{path} is not UTF-8")))?;

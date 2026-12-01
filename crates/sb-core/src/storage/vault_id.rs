@@ -9,7 +9,6 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use super::StorageError;
 
@@ -26,14 +25,11 @@ fn io(path: &Path, source: std::io::Error) -> StorageError {
 /// The Git common directory of the repository at `vault` (`git rev-parse --git-common-dir`,
 /// which names the main repository's directory from a linked worktree too).
 pub fn git_common_dir(vault: &Path) -> Result<PathBuf, StorageError> {
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::git::command(crate::git::Hooks::Off);
     cmd.arg("-C")
         .arg(vault)
         .args(["rev-parse", "--git-common-dir"])
         .env("GIT_TERMINAL_PROMPT", "0");
-    for name in crate::git::LOCATING_VARIABLES {
-        cmd.env_remove(name);
-    }
     let output = cmd
         .output()
         .map_err(|e| StorageError::Git(format!("git cannot run: {e}")))?;

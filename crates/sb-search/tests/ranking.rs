@@ -37,6 +37,19 @@ fn every_fixture_document_is_indexed() {
 }
 
 #[test]
+fn a_very_long_query_still_answers() {
+    let fx = Fx::search_fixture();
+    // Thousands of distinct terms: the query keeps a bounded number, so the FTS5 expressions and
+    // the exact lane's scan stay small.
+    let mut text = String::from("tokenizer stemming ");
+    for i in 0..3000 {
+        text.push_str(&format!("filler{i} "));
+    }
+    let found = paths(&fx.search(&req(&text, 5)));
+    assert!(!found.is_empty());
+}
+
+#[test]
 fn natural_questions_fall_back_to_or() {
     let fx = Fx::search_fixture();
     // No document holds every term, so AND alone would find nothing.

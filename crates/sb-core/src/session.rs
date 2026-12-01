@@ -131,9 +131,13 @@ impl ProcSource {
 }
 
 fn process_exists(pid: i64) -> bool {
+    // `kill(0, 0)` and `kill(-n, 0)` address process groups, never one process.
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return false;
     };
+    if pid <= 0 {
+        return false;
+    }
     // SAFETY: signal 0 only checks the process exists and may be signalled.
     unsafe { libc::kill(pid, 0) == 0 }
 }
@@ -352,6 +356,15 @@ pub fn fake_proc(root: &Path, boot: &str, processes: &[(i64, i64, i64)]) -> std:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_process_group_counts_as_a_process() {
+        assert!(!process_exists(0));
+        assert!(!process_exists(-1));
+        assert!(!process_exists(-(std::process::id() as i64)));
+        assert!(!process_exists(i64::MAX));
+        assert!(process_exists(std::process::id() as i64));
+    }
 
     #[test]
     fn precedence() {

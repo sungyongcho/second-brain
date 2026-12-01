@@ -29,7 +29,6 @@ use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -279,7 +278,7 @@ fn lstat_at(dir: &OwnedFd, name: &str) -> io::Result<Stat> {
 }
 
 /// Spellings a file system that ignores case or Unicode form takes for `name`: the name with its
-/// first cased character in the other case, and its decomposed form.
+/// first cased character in the other case, and its decomposed and composed forms.
 fn other_spellings(name: &str) -> Vec<String> {
     let mut found = Vec::new();
     let cased = name.char_indices().find_map(|(at, c)| {
@@ -299,9 +298,11 @@ fn other_spellings(name: &str) -> Vec<String> {
             &name[at + c.len_utf8()..]
         ));
     }
-    let decomposed: String = name.nfd().collect();
-    if decomposed != name {
-        found.push(decomposed);
+    // A caller may spell the name in either Unicode form; the disk may hold the other.
+    for form in [name.nfd().collect::<String>(), name.nfc().collect()] {
+        if form != name && !found.contains(&form) {
+            found.push(form);
+        }
     }
     found
 }
@@ -338,8 +339,9 @@ const ERRNO_CLEARED: bool = cfg!(any(
 )))]
 fn clear_errno() {}
 
-/// Whether `dir` lists an entry spelled exactly `name`.
-fn lists(dir: &OwnedFd, name: &str) -> io::Result<bool> {
+/// Calls `visit` with each name `dir` lists (without `.` and `..`) until it returns `true`.
+/// Reads a stream of its own, from the first entry, and leaves `dir` open.
+fn each_entry(dir: &OwnedFd, mut visit: impl FnMut(&[u8]) -> bool) -> io::Result<()> {
     // A stream of its own: `closedir` closes the descriptor it reads.
     // SAFETY: `dir` is open; the duplicate is owned by the stream below or closed here.
     let fd = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
@@ -357,7 +359,7 @@ fn lists(dir: &OwnedFd, name: &str) -> io::Result<bool> {
     // The duplicate shares its position with `dir`: start at the first entry.
     // SAFETY: `stream` is open until `closedir` below; each entry is read before the next call.
     unsafe { libc::rewinddir(stream) };
-    let mut outcome = Ok(false);
+    let mut outcome = Ok(());
     loop {
         clear_errno();
         let entry = unsafe { libc::readdir(stream) };
@@ -368,14 +370,26 @@ fn lists(dir: &OwnedFd, name: &str) -> io::Result<bool> {
             }
             break;
         }
-        let listed = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-        if listed.to_bytes() == name.as_bytes() {
-            outcome = Ok(true);
+        let listed = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+        if listed == b"." || listed == b".." {
+            continue;
+        }
+        if visit(listed) {
             break;
         }
     }
     unsafe { libc::closedir(stream) };
     outcome
+}
+
+/// Whether `dir` lists an entry spelled exactly `name`.
+fn lists(dir: &OwnedFd, name: &str) -> io::Result<bool> {
+    let mut found = false;
+    each_entry(dir, |listed| {
+        found = listed == name.as_bytes();
+        found
+    })?;
+    Ok(found)
 }
 
 /// Whether the entry a lookup of `name` in `dir` found (the one with `stat`) is spelled exactly
@@ -390,12 +404,19 @@ fn spelled_exactly(dir: &OwnedFd, name: &str, stat: &Stat) -> io::Result<bool> {
     lists(dir, name)
 }
 
-fn searchable(dir: &Path) -> bool {
-    let Ok(c) = CString::new(dir.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // SAFETY: `c` is NUL-terminated for the call.
-    unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
+/// Whether the open directory `dir` can be searched (its entries examined).
+fn searchable(dir: &OwnedFd) -> bool {
+    // SAFETY: `dir` is open and "." is NUL-terminated; "." names `dir` itself, never a link.
+    unsafe { libc::faccessat(dir.as_raw_fd(), c".".as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0 }
+}
+
+/// Opens the directory `name` in `dir` without following a symlink.
+fn open_dir_at(dir: &OwnedFd, name: &str) -> io::Result<OwnedFd> {
+    open_at(
+        dir.as_raw_fd(),
+        name,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+    )
 }
 
 fn is_permission(e: &io::Error) -> bool {
@@ -437,67 +458,67 @@ impl Vault {
     }
 
     /// Walks the Vault.
+    ///
+    /// Every directory is opened relative to its parent's descriptor with `O_NOFOLLOW`, and every
+    /// entry is examined relative to the descriptor of the directory that lists it, so a
+    /// directory swapped for a symlink during the walk is never followed.
     pub fn walk(&self) -> Result<Survey, VaultError> {
         let mut survey = Survey::default();
-        if !searchable(&self.root) {
-            return Err(VaultError::Io {
-                path: self.root.clone(),
-                source: io::Error::from_raw_os_error(libc::EACCES),
-            });
+        let io_error = |source| VaultError::Io {
+            path: self.root.clone(),
+            source,
+        };
+        let root = self.root.to_string_lossy().into_owned();
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let fd = open_at(libc::AT_FDCWD, &root, flags).map_err(io_error)?;
+        if fstat(&fd).map_err(io_error)?.dev != self.dev {
+            return Err(VaultError::NotADirectory(self.root.clone()));
         }
-        self.walk_dir(&self.root.clone(), "", &mut survey)?;
+        if !searchable(&fd) {
+            return Err(io_error(io::Error::from_raw_os_error(libc::EACCES)));
+        }
+        self.walk_dir(&fd, "", &mut survey)?;
         Ok(survey)
     }
 
-    fn walk_dir(&self, dir: &Path, rel: &str, survey: &mut Survey) -> Result<(), VaultError> {
+    /// Walks the open directory `dir` at the Vault path `rel` (empty at the root).
+    fn walk_dir(&self, dir: &OwnedFd, rel: &str, survey: &mut Survey) -> Result<(), VaultError> {
         let at_root = rel.is_empty();
+        let io_error = |source| VaultError::Io {
+            path: self.root.join(rel),
+            source,
+        };
+        let mut names: Vec<Vec<u8>> = Vec::new();
         let listed = if at_root || searchable(dir) {
-            fs::read_dir(dir)
+            each_entry(dir, |name| {
+                names.push(name.to_vec());
+                false
+            })
         } else {
             Err(io::Error::from_raw_os_error(libc::EACCES))
         };
-        let listed = match listed {
-            Ok(listed) => listed,
-            Err(e) if at_root => {
-                return Err(VaultError::Io {
-                    path: dir.to_owned(),
-                    source: e,
-                });
-            }
+        match listed {
+            Ok(()) => {}
+            Err(e) if at_root => return Err(io_error(e)),
             Err(_) => {
                 survey.skipped.insert(rel.to_owned(), Skipped::Unreadable);
                 return Ok(());
-            }
-        };
-        let mut names = Vec::new();
-        for entry in listed {
-            match entry {
-                Ok(entry) => names.push(entry.file_name()),
-                Err(e) if at_root => {
-                    return Err(VaultError::Io {
-                        path: dir.to_owned(),
-                        source: e,
-                    });
-                }
-                Err(_) => {
-                    survey.skipped.insert(rel.to_owned(), Skipped::Unreadable);
-                    return Ok(());
-                }
             }
         }
         names.sort();
         // Results are kept apart so an unsearchable directory discards what it half-listed.
         let mut local = Survey::default();
         for name in names {
-            let Some(name) = name.to_str().map(str::to_owned) else {
-                // A name that is not UTF-8 cannot be a Vault path.
-                let shown = String::from_utf8_lossy(name.as_bytes()).into_owned();
-                let path = join(rel, &shown);
-                local.skipped.insert(path, Skipped::Special);
-                continue;
+            let name = match String::from_utf8(name) {
+                Ok(name) => name,
+                Err(e) => {
+                    // A name that is not UTF-8 cannot be a Vault path.
+                    let shown = String::from_utf8_lossy(e.as_bytes()).into_owned();
+                    local.skipped.insert(join(rel, &shown), Skipped::Special);
+                    continue;
+                }
             };
             let path = join(rel, &name);
-            let full = dir.join(&name);
             if name.starts_with('.') {
                 if IGNORED_ANYWHERE.contains(&name.as_str())
                     || (at_root && IGNORED_AT_ROOT.contains(&name.as_str()))
@@ -508,14 +529,14 @@ impl Vault {
                     local.temps.insert(path);
                     continue;
                 }
-                if at_root && name == ".trash" && is_empty_dir(&full) {
+                if at_root && name == ".trash" && self.is_empty_dir(dir, &name) {
                     continue;
                 }
                 local.hidden.insert(path);
                 continue;
             }
-            let meta = match fs::symlink_metadata(&full) {
-                Ok(meta) => meta,
+            let stat = match lstat_at(dir, &name) {
+                Ok(stat) => stat,
                 Err(e) if is_permission(&e) && !at_root => {
                     survey.skipped.insert(rel.to_owned(), Skipped::Unreadable);
                     return Ok(());
@@ -523,36 +544,98 @@ impl Vault {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => {
                     return Err(VaultError::Io {
-                        path: full,
+                        path: self.root.join(&path),
                         source: e,
                     });
                 }
             };
-            let kind = meta.file_type();
-            if kind.is_symlink() {
-                local.skipped.insert(path, Skipped::Symlink);
-            } else if meta.dev() != self.dev {
-                local.skipped.insert(path, Skipped::Mount);
-            } else if kind.is_dir() {
-                self.walk_dir(&full, &path, &mut local)?;
-            } else if kind.is_file() {
-                let stat = Stat::from_metadata(&meta);
-                if stat.nlink > 1 {
-                    local.skipped.insert(path, Skipped::HardLink);
-                } else if stat.size > MAX_FILE_BYTES {
-                    local.skipped.insert(path, Skipped::TooLarge);
-                } else {
-                    local.files.insert(path, stat);
-                }
-            } else {
-                local.skipped.insert(path, Skipped::Special);
-            }
+            self.walk_entry(dir, &name, path, stat, &mut local)?;
         }
         survey.files.extend(local.files);
         survey.skipped.extend(local.skipped);
         survey.hidden.extend(local.hidden);
         survey.temps.extend(local.temps);
         Ok(())
+    }
+
+    /// Records the entry `name` of `dir`, which `lstat` found as `stat`, descending into it when
+    /// it is a directory on the Vault's device.
+    #[allow(clippy::unnecessary_cast)]
+    fn walk_entry(
+        &self,
+        dir: &OwnedFd,
+        name: &str,
+        path: String,
+        stat: Stat,
+        local: &mut Survey,
+    ) -> Result<(), VaultError> {
+        let kind = stat.mode & libc::S_IFMT as u32;
+        if kind == libc::S_IFLNK as u32 {
+            local.skipped.insert(path, Skipped::Symlink);
+        } else if stat.dev != self.dev {
+            local.skipped.insert(path, Skipped::Mount);
+        } else if kind == libc::S_IFDIR as u32 {
+            let child = match open_dir_at(dir, name) {
+                Ok(fd) => fd,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                // Swapped since the `lstat`: a symlink is still never followed (Linux reports
+                // one as `ENOTDIR` under `O_DIRECTORY`, macOS as `ELOOP`).
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
+                    let link = lstat_at(dir, name)
+                        .is_ok_and(|now| now.mode & libc::S_IFMT as u32 == libc::S_IFLNK as u32);
+                    let why = if link {
+                        Skipped::Symlink
+                    } else {
+                        Skipped::Special
+                    };
+                    local.skipped.insert(path, why);
+                    return Ok(());
+                }
+                Err(_) => {
+                    local.skipped.insert(path, Skipped::Unreadable);
+                    return Ok(());
+                }
+            };
+            // The directory opened is checked again: it may have been swapped since the `lstat`.
+            match fstat(&child) {
+                Ok(now) if now.dev != self.dev => {
+                    local.skipped.insert(path, Skipped::Mount);
+                }
+                Ok(_) => self.walk_dir(&child, &path, local)?,
+                Err(_) => {
+                    local.skipped.insert(path, Skipped::Unreadable);
+                }
+            }
+        } else if stat.is_regular() {
+            if stat.nlink > 1 {
+                local.skipped.insert(path, Skipped::HardLink);
+            } else if stat.size > MAX_FILE_BYTES {
+                local.skipped.insert(path, Skipped::TooLarge);
+            } else {
+                local.files.insert(path, stat);
+            }
+        } else {
+            local.skipped.insert(path, Skipped::Special);
+        }
+        Ok(())
+    }
+
+    /// Whether `name` in `dir` is an empty directory on the Vault's device, opened without
+    /// following a symlink.
+    fn is_empty_dir(&self, dir: &OwnedFd, name: &str) -> bool {
+        let Ok(child) = open_dir_at(dir, name) else {
+            return false;
+        };
+        if !fstat(&child).is_ok_and(|s| s.dev == self.dev) {
+            return false;
+        }
+        let mut empty = true;
+        each_entry(&child, |_| {
+            empty = false;
+            true
+        })
+        .is_ok()
+            && empty
     }
 
     /// Opens the parent directory of a Vault path component by component, refusing symlinks
@@ -732,11 +815,6 @@ fn join(rel: &str, name: &str) -> String {
     }
 }
 
-fn is_empty_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
-        && fs::read_dir(path).is_ok_and(|mut d| d.next().is_none())
-}
-
 fn levenshtein(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
@@ -805,6 +883,66 @@ mod tests {
         // Hangul has no case; its decomposed form is another spelling.
         assert_eq!(other_spellings("\u{ac00}"), ["\u{1100}\u{1161}".to_owned()]);
         assert!(other_spellings("2026-01-02").is_empty());
+        // A decomposed name also checks its composed spelling.
+        assert_eq!(
+            other_spellings("cafe\u{301}.md"),
+            ["Cafe\u{301}.md", "caf\u{e9}.md"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_walk_never_follows_a_directory_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret.md"), "x").unwrap();
+        fs::create_dir(root.join("Notes")).unwrap();
+        fs::write(root.join("Notes/a.md"), "a").unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("Linked")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join(".trash")).unwrap();
+        let survey = Vault::open(&root).unwrap().walk().unwrap();
+        assert_eq!(survey.files.keys().collect::<Vec<_>>(), ["Notes/a.md"]);
+        assert_eq!(survey.skipped.get("Linked"), Some(&Skipped::Symlink));
+        // A symlinked `.trash` is not an empty directory.
+        assert!(survey.hidden.contains(".trash"));
+    }
+
+    #[test]
+    fn the_walk_ignores_only_an_empty_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        fs::create_dir(root.join(".trash")).unwrap();
+        let vault = Vault::open(&root).unwrap();
+        assert!(vault.walk().unwrap().hidden.is_empty());
+        fs::write(root.join(".trash/old.md"), "x").unwrap();
+        assert!(vault.walk().unwrap().hidden.contains(".trash"));
+    }
+
+    #[test]
+    fn a_swapped_directory_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret.md"), "x").unwrap();
+        fs::create_dir(root.join("Notes")).unwrap();
+        let vault = Vault::open(&root).unwrap();
+        let fd = open_at(
+            libc::AT_FDCWD,
+            &root.to_string_lossy(),
+            libc::O_RDONLY | libc::O_DIRECTORY,
+        )
+        .unwrap();
+        // `lstat` saw a directory; by the time it is opened it is a symlink.
+        let stat = lstat_at(&fd, "Notes").unwrap();
+        fs::remove_dir(root.join("Notes")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("Notes")).unwrap();
+        let mut survey = Survey::default();
+        vault
+            .walk_entry(&fd, "Notes", "Notes".into(), stat, &mut survey)
+            .unwrap();
+        assert!(survey.files.is_empty());
+        assert_eq!(survey.skipped.get("Notes"), Some(&Skipped::Symlink));
     }
 
     #[test]

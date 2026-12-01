@@ -362,9 +362,11 @@ fn open_by(
     check_identity(&conn, &path, db, vault_id)?;
     for suffix in ["-wal", "-shm"] {
         let side = state_path.join(format!("{}{suffix}", db.file_name()));
-        if side.exists() {
-            fs::set_permissions(&side, fs::Permissions::from_mode(FILE_MODE))
-                .map_err(|e| io(&side, e))?;
+        // SQLite may remove a side file at any moment: an absent one needs no mode.
+        match fs::set_permissions(&side, fs::Permissions::from_mode(FILE_MODE)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(&side, e)),
         }
     }
     Ok(conn)

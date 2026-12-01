@@ -1307,11 +1307,12 @@ fn finish(cli: &Cli, result: Result<Printed, Failure>) -> ExitCode {
                     .as_array()
                     .expect("list returns documents")
                 {
+                    // A title comes from a document: its controls never reach the terminal.
                     println!(
                         "{}\t{}\t{}",
-                        doc["path"].as_str().unwrap(),
+                        proposals::escape_controls(doc["path"].as_str().unwrap()),
                         doc["role"].as_str().unwrap(),
-                        doc["title"].as_str().unwrap()
+                        proposals::escape_controls(doc["title"].as_str().unwrap())
                     );
                 }
                 println!("Total: {}", value["total"]);

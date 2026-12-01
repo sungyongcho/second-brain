@@ -12,6 +12,26 @@ pub fn check(schema: &Json, value: &Json) -> Result<(), String> {
     at(schema, value, "")
 }
 
+/// Whether `text` matches a schema `pattern`. The registry's patterns are few and fixed, so each
+/// is compiled once per process and kept.
+fn pattern_matches(pattern: &str, text: &str) -> Result<bool, String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock, PoisonError};
+    static COMPILED: OnceLock<Mutex<HashMap<String, regex::Regex>>> = OnceLock::new();
+    let mut compiled = COMPILED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(re) = compiled.get(pattern) {
+        return Ok(re.is_match(text));
+    }
+    let re = regex::Regex::new(pattern)
+        .map_err(|e| format!("the schema pattern {pattern} is invalid: {e}"))?;
+    let matched = re.is_match(text);
+    compiled.insert(pattern.to_owned(), re);
+    Ok(matched)
+}
+
 fn place(path: &str) -> String {
     if path.is_empty() {
         "the arguments".to_owned()
@@ -102,12 +122,10 @@ fn at(schema: &Json, value: &Json, path: &str) -> Result<(), String> {
                 place(path)
             ));
         }
-        if let Some(pattern) = schema.get("pattern").and_then(Json::as_str) {
-            let re = regex::Regex::new(pattern)
-                .map_err(|e| format!("the schema pattern {pattern} is invalid: {e}"))?;
-            if !re.is_match(text) {
-                return Err(format!("{} must match {pattern}", place(path)));
-            }
+        if let Some(pattern) = schema.get("pattern").and_then(Json::as_str)
+            && !pattern_matches(pattern, text)?
+        {
+            return Err(format!("{} must match {pattern}", place(path)));
         }
     }
     if let Some(items) = value.as_array() {

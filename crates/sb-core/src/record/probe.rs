@@ -1,7 +1,8 @@
 //! Git in a repository that is not the Vault, bounded in time, and the state of one checkout.
 //!
-//! [`git`] runs `git -C <dir>` with the variables that would point Git elsewhere removed (a
-//! pre-push hook runs with `GIT_DIR` set), with `GIT_OPTIONAL_LOCKS=0` so that a read never
+//! [`git`] runs `git -C <dir>` through [`crate::git::command`], with the variables that would
+//! point Git elsewhere (a pre-push hook runs with `GIT_DIR` set) or inject configuration or
+//! programs removed and `core.fsmonitor` off, with `GIT_OPTIONAL_LOCKS=0` so that a read never
 //! writes the repository's index, and without a prompt. The process is killed at its deadline.
 //!
 //! [`read_state`] makes two such calls: `git rev-parse` for the commit `HEAD` names, and `git
@@ -20,14 +21,13 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
 
 use super::trailer::{Digest, is_commit_id};
-use crate::git::LOCATING_VARIABLES;
 use crate::view::{fs_git_dirs, fs_head};
 
 /// How long a finished process may take to hand over what it printed.
@@ -70,14 +70,13 @@ pub fn git(
     if Instant::now() >= deadline {
         return Err(ProbeError::TimedOut { args: shown() });
     }
-    let mut cmd = Command::new("git");
+    // Hooks keep their configured place: `hooks_dir` asks Git for it, and no probe command
+    // runs one.
+    let mut cmd = crate::git::command(crate::git::Hooks::Configured);
     cmd.arg("-C")
         .arg(dir)
         .args(["-c", "core.quotePath=false"])
         .args(args);
-    for var in LOCATING_VARIABLES {
-        cmd.env_remove(var);
-    }
     cmd.envs(env.iter().map(|(k, v)| (k, v)))
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")

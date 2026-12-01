@@ -27,6 +27,7 @@ use sb_core::config::{Config, GateMode};
 use sb_core::record::marks::Reader;
 use sb_core::record::registry::Located;
 use sb_core::record::standing::{self, Standing};
+use sb_core::record::trailer::is_commit_id;
 use sb_core::record::{GATE_BUDGET, probe};
 use serde_json::{Value as Json, json};
 use sha2::{Digest as _, Sha256};
@@ -282,6 +283,22 @@ pub fn pre_push(config: Result<Config, Failure>, cwd: &Path, lines: Option<&str>
     let acknowledged: BTreeSet<String> = known.iter().map(|m| m.commit.clone()).collect();
     let mut found = Vec::new();
     for (name, local, remote) in lines.lines().filter_map(pushed) {
+        // Both ids go to `git rev-list --stdin`, where a word starting with `-` is an option:
+        // only full hexadecimal object ids are passed on.
+        if !is_commit_id(local) || !is_commit_id(remote) {
+            return did_not_run(
+                what,
+                format!(
+                    "Git named {} for {} instead of an object id",
+                    sb_core::proposals::escape_controls(if is_commit_id(local) {
+                        remote
+                    } else {
+                        local
+                    }),
+                    sb_core::proposals::escape_controls(name)
+                ),
+            );
+        }
         // A deletion pushes no commit.
         if zero(local) {
             continue;

@@ -400,6 +400,18 @@ impl Config {
                 return Err(invalid("ui.open", "an argument must contain {url}"));
             }
         }
+        let governance = raw.governance.unwrap_or_default();
+        // An empty list runs nothing (the default); a list names its program first.
+        if governance
+            .on_proposal
+            .first()
+            .is_some_and(|program| program.trim().is_empty())
+        {
+            return Err(invalid(
+                "governance.on_proposal",
+                "the program name is empty",
+            ));
+        }
         let mut record = raw.record.unwrap_or_default();
         for file in &mut record.instruction_files {
             *file = checked_path("record.instruction_files", file)?;
@@ -427,7 +439,7 @@ impl Config {
             embed: raw.embed.unwrap_or(false),
             allow_non_exchange_rename: raw.allow_non_exchange_rename.unwrap_or(false),
             vault: raw.vault.unwrap_or_default(),
-            governance: raw.governance.unwrap_or_default(),
+            governance,
             ui,
             record,
         };
@@ -600,6 +612,19 @@ instruction_files = ["/srv/agents/AGENTS.md", "/srv/my agents/CLAUDE.md"]
             err("vault_path = \"/v\"\n[record]\ninstruction_files = [\"AGENTS.md\"]\n")
                 .contains("record.instruction_files: AGENTS.md is not an absolute path")
         );
+        for program in ["\"\"", "\"  \""] {
+            assert!(
+                err(&format!(
+                    "vault_path = \"/v\"\n[governance]\non_proposal = [{program}, \"x\"]\n"
+                ))
+                .contains("governance.on_proposal: the program name is empty")
+            );
+        }
+        let none = Config::parse(
+            "vault_path = \"/v\"\n[governance]\non_proposal = []\n",
+            &env(),
+        );
+        assert!(none.unwrap().governance.on_proposal.is_empty());
         assert_eq!(
             (
                 GateMode::Refuse.as_str(),

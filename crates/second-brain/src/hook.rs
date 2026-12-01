@@ -77,9 +77,12 @@ fn unrecorded_note(config: &Config, view: &View, located: &Located) -> Option<St
         Some(newest) => Some(format!(
             "Record check: no record and no reason acknowledges HEAD ({}) itself; the newest \
              acknowledgement, of {}, names {}. {look}",
-            &head[..12],
-            &sb_core::record::utc(newest.at)[..10],
-            &newest.commit[..12.min(newest.commit.len())]
+            head.chars().take(12).collect::<String>(),
+            sb_core::record::utc(newest.at)
+                .chars()
+                .take(10)
+                .collect::<String>(),
+            newest.commit.chars().take(12).collect::<String>()
         )),
     }
 }

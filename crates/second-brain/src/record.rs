@@ -249,7 +249,11 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 fn short(commit: &str) -> &str {
-    &commit[..SHORT.min(commit.len())]
+    // Never splits a character, whatever a claim names.
+    commit
+        .char_indices()
+        .nth(SHORT)
+        .map_or(commit, |(at, _)| &commit[..at])
 }
 
 /// The named commits as a list, with how many more there are.

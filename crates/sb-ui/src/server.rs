@@ -5,7 +5,7 @@ use std::ffi::OsString;
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -164,7 +164,7 @@ impl Ui {
         if self.empty_grace.is_none() {
             return html::Countdown::Disabled;
         }
-        match *self.deadline.lock().unwrap() {
+        match *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) {
             None => html::Countdown::Waiting,
             Some(end) => html::Countdown::Closing(
                 end.saturating_duration_since(Instant::now()).as_millis() as u64,
@@ -182,7 +182,7 @@ impl Ui {
                 let core = Core::open(opts).map_err(|e| e.to_string())?;
                 proposals::list_proposals(&core, true).map_err(|e| e.to_string())
             });
-            let mut deadline = ui.deadline.lock().unwrap();
+            let mut deadline = ui.deadline.lock().unwrap_or_else(PoisonError::into_inner);
             if pending.is_ok_and(|queue| queue.is_empty()) {
                 deadline.get_or_insert_with(|| Instant::now() + grace);
             } else {
@@ -432,7 +432,7 @@ async fn review(
     ui.record("proposals", loaded.is_ok(), began);
     match loaded {
         Ok(Some((queue, index))) => {
-            let notices = ui.notices.lock().unwrap();
+            let notices = ui.notices.lock().unwrap_or_else(PoisonError::into_inner);
             let notice = notices
                 .iter()
                 .find(|(key, _)| Some(key) == query.notice.as_ref())
@@ -448,7 +448,7 @@ async fn review(
             let destination = query.notice.and_then(|key| {
                 ui.notices
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(PoisonError::into_inner)
                     .iter()
                     .any(|(k, _)| k == &key)
                     .then(|| format!("/proposals?notice={key}&missing=true"))
@@ -620,7 +620,7 @@ async fn decide(ui: Arc<Ui>, id: String, rejection: Option<String>) -> Response 
     ui.record(action, notice.ok, began);
     {
         // Keep recent confirmations available on refresh and independent across browser tabs.
-        let mut notices = ui.notices.lock().unwrap();
+        let mut notices = ui.notices.lock().unwrap_or_else(PoisonError::into_inner);
         if notices.len() == 64 {
             notices.pop_front();
         }

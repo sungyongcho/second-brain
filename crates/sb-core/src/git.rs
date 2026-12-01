@@ -1,9 +1,12 @@
 //! Git through the `git` CLI (`git >= 2.38`).
 //!
 //! Every command runs `git -C <vault> -c core.fsync=objects,reference -c commit.gpgSign=false`
-//! with the variables that relocate a repository (`GIT_DIR`, `GIT_INDEX_FILE`, ...) removed from
-//! the environment, so a mutating command syncs its objects and references and nothing outside
-//! the Vault is touched. Core commits are built on an isolated `GIT_INDEX_FILE` with
+//! through [`command`]: the variables that relocate a repository (`GIT_DIR`, `GIT_INDEX_FILE`,
+//! ...) or inject configuration or programs (`GIT_CONFIG_PARAMETERS`, `GIT_EXEC_PATH`, ...) are
+//! removed from the environment, `core.fsmonitor` is off and no hook runs
+//! (`core.hooksPath=/dev/null`), so a mutating command syncs its objects and references and
+//! nothing outside the Vault is touched or run. A ref or object id is passed after
+//! `--end-of-options`, so it is never read as an option. Core commits are built on an isolated `GIT_INDEX_FILE` with
 //! `read-tree` + `update-index --index-info` + `write-tree` + `commit-tree`, and the branch moves
 //! only through an expected-old-OID `update-ref`, under the author and committer
 //! `Second Brain Core <core@second-brain.invalid>`.
@@ -42,6 +45,54 @@ pub const LOCATING_VARIABLES: [&str; 8] = [
     "GIT_CEILING_DIRECTORIES",
 ];
 
+/// Variables that would inject configuration or programs into a Git process. The variables that
+/// choose configuration files (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`)
+/// are kept: they select the owner's own settings, as `HOME` does.
+pub const INJECTING_VARIABLES: [&str; 6] = [
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG",
+    "GIT_EXEC_PATH",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_TEMPLATE_DIR",
+];
+
+/// Prefixes of the numbered `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` variables.
+const INJECTING_PREFIXES: [&str; 2] = ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"];
+
+/// Whether a Git process may run the repository's hooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hooks {
+    /// `core.hooksPath` is left as configured: for a command that only reads, and for one that
+    /// must report where the repository's hooks live.
+    Configured,
+    /// `-c core.hooksPath=/dev/null`: no hook runs.
+    Off,
+}
+
+/// A `git` command that runs only the repository it is pointed at: the variables that relocate
+/// a repository ([`LOCATING_VARIABLES`]) or inject configuration or programs
+/// ([`INJECTING_VARIABLES`], `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`) are removed, and
+/// `core.fsmonitor=false` keeps a repository's configuration from starting a monitor program.
+/// The caller adds `-C <dir>` and the subcommand.
+pub fn command(hooks: Hooks) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.args(["-c", "core.fsmonitor=false"]);
+    if hooks == Hooks::Off {
+        cmd.args(["-c", "core.hooksPath=/dev/null"]);
+    }
+    for var in LOCATING_VARIABLES.iter().chain(&INJECTING_VARIABLES) {
+        cmd.env_remove(var);
+    }
+    for (key, _) in std::env::vars_os() {
+        let Some(key) = key.to_str() else { continue };
+        if INJECTING_PREFIXES.iter().any(|p| key.starts_with(p)) {
+            cmd.env_remove(key);
+        }
+    }
+    cmd
+}
+
 /// A Git failure.
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
@@ -68,7 +119,7 @@ impl GitError {
 
 /// The `git --version` triple.
 pub fn git_version() -> Result<(u32, u32, u32), GitError> {
-    let out = Command::new("git")
+    let out = command(Hooks::Off)
         .arg("--version")
         .output()
         .map_err(|e| GitError::Spawn(e.to_string()))?;
@@ -411,7 +462,7 @@ impl Repo {
         input: Option<&[u8]>,
         env: &[(&str, &OsStr)],
     ) -> Result<Vec<u8>, GitError> {
-        let mut cmd = Command::new("git");
+        let mut cmd = command(Hooks::Off);
         cmd.arg("-C")
             .arg(&self.root)
             .args([
@@ -423,9 +474,6 @@ impl Repo {
                 "core.quotePath=false",
             ])
             .args(args);
-        for var in LOCATING_VARIABLES {
-            cmd.env_remove(var);
-        }
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         cmd.envs(env.iter().copied());
         cmd.stdin(if input.is_some() {
@@ -465,7 +513,13 @@ impl Repo {
 
     /// The commit a ref names, `None` when it does not exist.
     pub fn resolve_ref(&self, name: &str) -> Result<Option<String>, GitError> {
-        match self.run(&["rev-parse", "--verify", "-q", &format!("{name}^{{commit}}")]) {
+        match self.run(&[
+            "rev-parse",
+            "--verify",
+            "-q",
+            "--end-of-options",
+            &format!("{name}^{{commit}}"),
+        ]) {
             Ok(out) => Ok(Some(line(out, name)?).filter(|s| !s.is_empty())),
             Err(e) if e.is_absent() => Ok(None),
             Err(e) => Err(e),
@@ -576,7 +630,7 @@ impl Repo {
 
     /// One blob's bytes.
     pub fn blob(&self, oid: &str) -> Result<Vec<u8>, GitError> {
-        self.run(&["cat-file", "blob", oid])
+        self.run(&["cat-file", "blob", "--end-of-options", oid])
     }
 
     /// The bytes at `path` in `commit`, `None` when the path is absent there.
@@ -589,7 +643,10 @@ impl Repo {
 
     /// A commit's full message.
     pub fn message(&self, commit: &str) -> Result<String, GitError> {
-        let raw = utf8(self.run(&["cat-file", "commit", commit])?, "a commit")?;
+        let raw = utf8(
+            self.run(&["cat-file", "commit", "--end-of-options", commit])?,
+            "a commit",
+        )?;
         Ok(raw
             .split_once("\n\n")
             .map(|(_, m)| m.to_owned())
@@ -669,7 +726,8 @@ impl Repo {
 
     /// Whether the object exists in the object store.
     pub fn has_object(&self, oid: &str) -> bool {
-        self.run(&["cat-file", "-e", oid]).is_ok()
+        self.run(&["cat-file", "-e", "--end-of-options", oid])
+            .is_ok()
     }
 
     /// Moves `branch` from `old` to `new` (refused when the branch moved meanwhile).
@@ -706,7 +764,7 @@ impl Repo {
     /// A commit's committer time, in seconds since the UNIX epoch.
     pub fn commit_time(&self, commit: &str) -> Result<i64, GitError> {
         let out = line(
-            self.run(&["show", "-s", "--format=%ct", commit])?,
+            self.run(&["show", "-s", "--format=%ct", "--end-of-options", commit])?,
             "a commit time",
         )?;
         out.trim()
@@ -799,8 +857,13 @@ impl Repo {
 
     /// Whether the object exists and is a commit.
     pub fn is_commit(&self, oid: &str) -> bool {
-        self.run(&["cat-file", "-e", &format!("{oid}^{{commit}}")])
-            .is_ok()
+        self.run(&[
+            "cat-file",
+            "-e",
+            "--end-of-options",
+            &format!("{oid}^{{commit}}"),
+        ])
+        .is_ok()
     }
 
     /// The real index's entries that differ from `head` (`None` = staged removal).
@@ -886,6 +949,7 @@ impl Repo {
             "-z",
             "--no-renames",
             "--format=%H%x00%P%x00%ae%x00%B",
+            "--end-of-options",
             start,
             "--",
             &format!(":(literal){path}"),

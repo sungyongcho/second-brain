@@ -348,8 +348,15 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
     })
 }
 
+/// The first `n` characters of `text`, never splitting one.
+fn prefix(text: &str, n: usize) -> &str {
+    text.char_indices()
+        .nth(n)
+        .map_or(text, |(at, _)| &text[..at])
+}
+
 fn short(text: &str) -> &str {
-    &text[..text.len().min(12)]
+    prefix(text, 12)
 }
 
 /// The report as a short human-readable summary.
@@ -415,7 +422,11 @@ pub fn render_text(r: &StatusReport) -> String {
         r.open_followups
     ));
     for p in &r.pending_proposals {
-        line(format!("  {}  {}", p.request_id, p.paths.join(", ")));
+        line(format!(
+            "  {}  {}",
+            proposals::escape_controls(&p.request_id),
+            proposals::escape_controls(&p.paths.join(", "))
+        ));
     }
     if r.health.available {
         line(format!(
@@ -464,8 +475,11 @@ pub fn render_text(r: &StatusReport) -> String {
             .map(|a| format!("  [approved: {a}]"))
             .unwrap_or_default();
         line(format!(
-            "  {}  {:<5}  {}{approved}",
-            c.short, c.author, c.subject
+            "  {}  {:<5}  {}{}",
+            c.short,
+            proposals::escape_controls(&c.author),
+            proposals::escape_controls(&c.subject),
+            proposals::escape_controls(&approved)
         ));
     }
     if !r.approval_anomalies.is_empty() {
@@ -481,8 +495,8 @@ pub fn render_text(r: &StatusReport) -> String {
         for reason in &r.recent_reasons {
             line(format!(
                 "  {}  {}  {}",
-                &reason.when[..10],
-                reason.repository,
+                prefix(&reason.when, 10),
+                proposals::escape_controls(&reason.repository),
                 proposals::escape_controls(&reason.reason)
             ));
         }

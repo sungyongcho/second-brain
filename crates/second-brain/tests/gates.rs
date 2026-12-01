@@ -994,6 +994,26 @@ fn a_push_passes_whenever_the_check_cannot_run() {
         &line,
     );
     assert_eq!(out.status.code(), Some(1));
+    // A word that is no object id never reaches `git rev-list --stdin` as an option.
+    for bad in [
+        format!("refs/heads/main --all refs/heads/main {head}\n"),
+        format!("refs/heads/main {head} refs/heads/main --not\n"),
+        format!(
+            "refs/heads/main {} refs/heads/main {head}\n",
+            head.to_uppercase()
+        ),
+    ] {
+        let out = piped(
+            hook_cmd(sb.env.vars()["PATH"].to_string_lossy().into_owned()),
+            &bad,
+        );
+        assert_eq!(out.status.code(), Some(0), "{bad}");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            stderr.contains("did not run") && stderr.contains("instead of an object id"),
+            "{stderr}"
+        );
+    }
 
     // The index is locked.
     let search = rusqlite::Connection::open(sb.state().join("search.sqlite")).unwrap();
@@ -1140,6 +1160,43 @@ fn a_push_passes_whenever_the_check_cannot_run() {
     // After all of that the gate refuses again.
     next("Checked again");
     assert!(!push(&sb, &repo, &["-q", "origin", "main"]).status.success());
+}
+
+#[test]
+fn git_runs_without_injected_configuration_or_vault_hooks() {
+    let sb = Sandbox::new();
+    let repo = project(&sb);
+    // Configuration injected through the environment would move the hooks elsewhere.
+    let elsewhere = sb.root().join("injected-hooks");
+    let mut cmd = sb.cmd();
+    cmd.current_dir(&repo)
+        .args(["hook", "install"])
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "core.hooksPath")
+        .env("GIT_CONFIG_VALUE_0", &elsewhere)
+        .env(
+            "GIT_CONFIG_PARAMETERS",
+            format!("'core.hookspath={}'", elsewhere.display()),
+        );
+    let out = ok(&cmd.output().unwrap());
+    assert_eq!(
+        out["hook"],
+        repo.join(".git/hooks/pre-push").to_str().unwrap()
+    );
+    assert!(!elsewhere.exists());
+
+    // A hook in the Vault's repository never runs on a Core commit.
+    let marker = sb.root().join("vault-hook-ran");
+    let hooks = sb.vault().join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for name in ["reference-transaction", "post-commit"] {
+        let hook = hooks.join(name);
+        fs::write(&hook, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    record(&sb, &repo, "hookless");
+    assert!(sb.vault().join("Projects/work/hookless.md").is_file());
+    assert!(!marker.exists(), "a Vault hook ran");
 }
 
 #[test]

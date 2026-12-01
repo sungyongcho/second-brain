@@ -209,6 +209,9 @@ pub fn fs_head(git_dir: &Path, common_dir: &Path) -> Option<String> {
     let Some(name) = head.strip_prefix("ref: ") else {
         return Some(head.to_owned());
     };
+    if !safe_ref_name(name) {
+        return None;
+    }
     for dir in [git_dir, common_dir] {
         if let Ok(text) = fs::read_to_string(dir.join(name)) {
             return Some(text.trim().to_owned());
@@ -222,6 +225,16 @@ pub fn fs_head(git_dir: &Path, common_dir: &Path) -> Option<String> {
             let (oid, found) = l.split_once(' ')?;
             (found == name).then(|| oid.to_owned())
         })
+}
+
+/// Whether a symbolic ref names a ref under `refs/` that a join keeps inside the Git directory:
+/// relative, with no empty, `.` or `..` component, and no NUL or backslash.
+fn safe_ref_name(name: &str) -> bool {
+    name.starts_with("refs/")
+        && !name.contains(['\0', '\\'])
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 /// The Vault id stored under the common directory, never created by a read.
@@ -618,6 +631,31 @@ pub fn day_of(text: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fs_head_follows_only_a_ref_inside_the_git_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = dir.path().join("git");
+        fs::create_dir_all(git.join("refs/heads")).unwrap();
+        let oid = "0123456789abcdef0123456789abcdef01234567";
+        fs::write(git.join("refs/heads/main"), format!("{oid}\n")).unwrap();
+        // A file outside the Git directory that a `..` ref would name.
+        fs::write(dir.path().join("outside"), "not-a-ref\n").unwrap();
+        let head = |text: &str| {
+            fs::write(git.join("HEAD"), text).unwrap();
+            fs_head(&git, &git)
+        };
+        assert_eq!(head("ref: refs/heads/main\n").as_deref(), Some(oid));
+        assert_eq!(head("ref: refs/../../outside\n"), None);
+        assert_eq!(head("ref: ../outside\n"), None);
+        assert_eq!(
+            head(&format!("ref: {}\n", dir.path().join("outside").display())),
+            None
+        );
+        assert_eq!(head("ref: refs/heads/./main\n"), None);
+        assert_eq!(head("ref: refs\\heads\\main\n"), None);
+        assert_eq!(head("ref: refs//heads/main\n"), None);
+    }
 
     #[test]
     fn civil_days() {

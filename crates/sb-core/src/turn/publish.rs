@@ -29,6 +29,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -96,6 +97,12 @@ pub struct Publisher<'a> {
     pub crash_after_swap: bool,
 }
 
+/// Held saves and the journal can name a person's unpublished text: only the owner reads them.
+const PRIVATE_MODE: u32 = 0o600;
+
+/// Tells apart held saves this process names within one clock tick.
+static HOLD_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
 fn now_ns() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -118,11 +125,11 @@ fn sha_hex(data: &[u8]) -> String {
         .collect()
 }
 
-fn write_synced(path: &Path, data: &[u8], executable: bool) -> io::Result<()> {
+fn write_synced(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(if executable { 0o755 } else { 0o644 })
+        .mode(mode)
         .open(path)?;
     file.write_all(data)?;
     file.sync_all()
@@ -197,7 +204,7 @@ fn save_journal(held_dir: &Path, entries: &[JournalEntry]) -> io::Result<()> {
             .write(true)
             .create(true)
             .truncate(true)
-            .mode(0o644)
+            .mode(PRIVATE_MODE)
             .open(&temp)?;
         file.write_all(&text)?;
         file.sync_all()?;
@@ -239,17 +246,22 @@ fn hold_into(
     detail: &str,
 ) -> io::Result<HeldSave> {
     let held = crate::fs_exchange::open_plain_dir(held_dir)?;
-    let name = format!("{commit}-{}-{}", path_digest(path), now_ns());
+    let sequence = HOLD_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let name = format!("{commit}-{}-{}-{sequence:06}", path_digest(path), now_ns());
     match data {
         HoldData::None => {}
-        HoldData::Bytes(bytes) => held.write_new(&name, bytes, 0o644)?,
+        HoldData::Bytes(bytes) => held.write_new(&name, bytes, PRIVATE_MODE)?,
         HoldData::File(dir, entry) => match dir.rename_noreplace(entry, &held, &name) {
-            Ok(()) => dir.sync()?,
+            Ok(()) => {
+                // A moved file keeps its mode: narrowed like the held saves Core writes.
+                held.restrict(&name, PRIVATE_MODE)?;
+                dir.sync()?;
+            }
             Err(e) if is_cross_device(&e) => {
-                let Held::Bytes(bytes) = dir.read(entry)? else {
+                // Streamed, so a file of any size is kept without being buffered.
+                if !dir.copy_new(entry, &held, &name, PRIVATE_MODE)? {
                     return Err(e);
-                };
-                held.write_new(&name, &bytes, 0o644)?;
+                }
                 dir.unlink(entry)?;
                 dir.sync()?;
             }
@@ -260,7 +272,7 @@ fn hold_into(
     write_synced(
         &held_dir.join(format!("{name}.json")),
         record.to_string().as_bytes(),
-        false,
+        PRIVATE_MODE,
     )?;
     held.sync()?;
     Ok(HeldSave {
@@ -666,7 +678,7 @@ pub fn settle_stray_temp(
             dir.sync()?;
             Ok(Some(Ok(())))
         }
-        Held::Bytes(_) => hold_into(
+        Held::Bytes(_) | Held::Large => hold_into(
             held_dir,
             commit,
             path,

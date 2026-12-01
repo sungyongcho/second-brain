@@ -37,8 +37,8 @@ pub struct WriterLock {
     path: PathBuf,
 }
 
-fn open(common_dir: &Path) -> Result<(File, PathBuf), LockError> {
-    let path = common_dir.join(LOCK_FILE);
+fn open(path: &Path) -> Result<(File, PathBuf), LockError> {
+    let path = path.to_owned();
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -54,22 +54,39 @@ fn open(common_dir: &Path) -> Result<(File, PathBuf), LockError> {
 }
 
 fn try_flock(file: &File) -> io::Result<bool> {
-    // SAFETY: the descriptor is open for the call.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(true);
-    }
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::EWOULDBLOCK) {
-        Ok(false)
-    } else {
-        Err(error)
+    loop {
+        // SAFETY: the descriptor is open for the call.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            // A signal arrived during the call: ask again.
+            Some(libc::EINTR) => continue,
+            Some(libc::EWOULDBLOCK) => return Ok(false),
+            _ => return Err(error),
+        }
     }
 }
 
 impl WriterLock {
     /// Takes the lock, waiting up to `wait`.
     pub fn acquire(common_dir: &Path, wait: Duration) -> Result<WriterLock, LockError> {
-        let (file, path) = open(common_dir)?;
+        let (file, path) = open(&common_dir.join(LOCK_FILE))?;
+        Self::wait_for(file, path, wait)
+    }
+
+    /// Takes an exclusive lock on the directory `dir` itself, waiting up to `wait`: the same
+    /// lock for another resource, such as a backup destination, without adding a file to it.
+    pub fn acquire_dir(dir: &Path, wait: Duration) -> Result<WriterLock, LockError> {
+        let file = File::open(dir).map_err(|source| LockError::Io {
+            path: dir.to_owned(),
+            source,
+        })?;
+        Self::wait_for(file, dir.to_owned(), wait)
+    }
+
+    fn wait_for(file: File, path: PathBuf, wait: Duration) -> Result<WriterLock, LockError> {
         let began = Instant::now();
         let mut pause = Duration::from_millis(2);
         loop {
@@ -89,7 +106,7 @@ impl WriterLock {
 
     /// Takes the lock only if nobody holds it (`LOCK_NB`).
     pub fn try_acquire(common_dir: &Path) -> Result<Option<WriterLock>, LockError> {
-        let (file, path) = open(common_dir)?;
+        let (file, path) = open(&common_dir.join(LOCK_FILE))?;
         match try_flock(&file) {
             Ok(true) => Ok(Some(WriterLock { _file: file, path })),
             Ok(false) => Ok(None),
@@ -115,6 +132,14 @@ mod tests {
         assert!(matches!(err, LockError::Busy { .. }));
         drop(held);
         assert!(WriterLock::try_acquire(dir.path()).unwrap().is_some());
+        // A directory lock adds nothing to the directory and excludes a second holder.
+        let other = tempfile::tempdir().unwrap();
+        let held = WriterLock::acquire_dir(other.path(), WRITER_WAIT).unwrap();
+        let err = WriterLock::acquire_dir(other.path(), Duration::from_millis(30)).unwrap_err();
+        assert!(matches!(err, LockError::Busy { .. }));
+        assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+        drop(held);
+        WriterLock::acquire_dir(other.path(), Duration::ZERO).unwrap();
     }
 
     #[test]

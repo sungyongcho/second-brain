@@ -26,7 +26,7 @@ use crate::session;
 use crate::turn::CoreOptions;
 use crate::view::{
     self, IndexStatus, QueryError, Settings, View, live_followups, pending_proposals,
-    resolve_owner, within,
+    resolve_owner, within, within_bounds,
 };
 
 /// How many findings the health summary of an owner carries.
@@ -185,6 +185,10 @@ pub fn answer(
     session: Option<&str>,
     now: f64,
 ) -> Result<Context, QueryError> {
+    let _snapshot = match &view.search {
+        Some(search) if search.is_autocommit() => Some(search.unchecked_transaction()?),
+        _ => None,
+    };
     let followups = live_followups(
         view.state.as_ref(),
         &view.proc,
@@ -219,31 +223,22 @@ pub fn answer(
     let owner = resolve_owner(search, name)?;
     let hub = hub(search, &owner)?;
     let slices = slices(search, &owner)?;
-    let running_slices = slices
-        .iter()
-        .filter(|s| {
-            s.state
-                .as_deref()
-                .and_then(SliceState::from_name)
-                .is_some_and(SliceState::is_running)
-        })
-        .map(|s| RunningSlice {
-            path: s.path.clone(),
-            title: s.title.clone(),
-            state: s.state.clone().unwrap_or_default(),
-            plan: states::plan_of(&s.path),
-            committed_at: s.committed_at,
-        })
-        .collect();
+    let running_slices = running_of(&slices);
     let plans = plans(search, &owner, &slices)?;
-    let notes = refs(
+    let (lo, hi) = within_bounds(&owner);
+    let notes = refs_in(
         search,
-        "SELECT path, title, summary FROM notes WHERE role = 'note' AND scope = ?1 ORDER BY path",
+        "SELECT path, title, summary FROM notes \
+         WHERE path >= ?1 AND path < ?2 AND +scope = ?3 AND +role = 'note' ORDER BY path",
+        &lo,
+        &hi,
         &owner,
     )?;
     let (logs, logs_total, logs_truncated) = logs(search, &owner, settings)?;
     let deployments = deployments(search, &owner, &hub.path)?;
-    let health = health::report(view, settings, Some(&owner), now)?.summary(HEALTH_TOP);
+    let health =
+        health::report_with_followups(view, settings, Some(&owner), now, Some(&followups))?
+            .summary(HEALTH_TOP);
     Ok(Context::Owner(Box::new(OwnerContext {
         open_followups: counts(Some(&owner)),
         owner,
@@ -258,6 +253,99 @@ pub fn answer(
         health,
         index: view.index.clone(),
     })))
+}
+
+/// Compact owner context for `hook session-start`: loads only the hub, running slices, open
+/// plans, up to `max_logs` recent log summaries (without reading `chunks`), owner health summary
+/// and open followup counts, skipping `notes`, `deployments` and log bodies that the hook does
+/// not render.
+pub fn hook_owner(
+    view: &View,
+    settings: &Settings,
+    owner: &str,
+    session: Option<&str>,
+    now: f64,
+    max_logs: usize,
+) -> Result<OwnerContext, QueryError> {
+    let search = view.search()?;
+    let _snapshot = if search.is_autocommit() {
+        Some(search.unchecked_transaction()?)
+    } else {
+        None
+    };
+    let followups = live_followups(
+        view.state.as_ref(),
+        &view.proc,
+        settings.followup_ttl_days,
+        now,
+    )?;
+    let owner = resolve_owner(search, owner)?;
+    let hub = hub(search, &owner)?;
+    let slices = slices(search, &owner)?;
+    let running_slices = running_of(&slices);
+    let plans = plans(search, &owner, &slices)?;
+    let cap = max_logs.min(settings.context_max_logs as usize);
+    let (lo, hi) = within_bounds(&owner);
+    let mut stmt = search.prepare(
+        "SELECT path, title, summary FROM notes \
+         WHERE path >= ?1 AND path < ?2 AND +scope = ?3 AND +role = 'log' \
+         ORDER BY stem DESC, path DESC LIMIT ?4",
+    )?;
+    let logs: Vec<RecentLog> = stmt
+        .query_map(rusqlite::params![&lo, &hi, &owner, cap as i64], |r| {
+            Ok(RecentLog {
+                path: r.get(0)?,
+                title: r.get(1)?,
+                summary: r.get(2)?,
+                text: String::new(),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let health =
+        health::report_with_followups(view, settings, Some(&owner), now, Some(&followups))?
+            .summary(HEALTH_TOP);
+    let open_followups = FollowupCounts {
+        session: session.map(str::to_owned),
+        for_session: followups
+            .iter()
+            .filter(|f| Some(f.session.as_str()) == session && within(&f.path, &owner))
+            .count(),
+        total: followups.iter().filter(|f| within(&f.path, &owner)).count(),
+    };
+    let logs_total = logs.len();
+    Ok(OwnerContext {
+        open_followups,
+        owner,
+        hub,
+        running_slices,
+        plans,
+        notes: Vec::new(),
+        logs,
+        logs_total,
+        logs_truncated: false,
+        deployments: Vec::new(),
+        health,
+        index: view.index.clone(),
+    })
+}
+
+fn running_of(slices: &[SliceRow]) -> Vec<RunningSlice> {
+    slices
+        .iter()
+        .filter(|s| {
+            s.state
+                .as_deref()
+                .and_then(SliceState::from_name)
+                .is_some_and(SliceState::is_running)
+        })
+        .map(|s| RunningSlice {
+            path: s.path.clone(),
+            title: s.title.clone(),
+            state: s.state.clone().unwrap_or_default(),
+            plan: states::plan_of(&s.path),
+            committed_at: s.committed_at,
+        })
+        .collect()
 }
 
 fn frontmatter(text: &str) -> Json {
@@ -321,7 +409,7 @@ fn owners(search: &Connection) -> Result<Vec<OwnerSummary>, QueryError> {
 fn hub(search: &Connection, owner: &str) -> Result<Hub, QueryError> {
     Ok(search.query_row(
         "SELECT path, title, summary, frontmatter_json, revision FROM notes \
-         WHERE role = 'hub' AND scope = ?1",
+         WHERE role = 'hub' AND +scope = ?1",
         [owner],
         |r| {
             let fm = frontmatter(&r.get::<_, String>(3)?);
@@ -345,11 +433,12 @@ struct SliceRow {
 }
 
 fn slices(search: &Connection, owner: &str) -> Result<Vec<SliceRow>, QueryError> {
+    let (lo, hi) = within_bounds(owner);
     let mut stmt = search.prepare(
         "SELECT path, title, frontmatter_json, committed_at FROM notes \
-         WHERE role = 'slice' AND scope = ?1 ORDER BY path",
+         WHERE path >= ?1 AND path < ?2 AND +scope = ?3 AND +role = 'slice' ORDER BY path",
     )?;
-    let rows = stmt.query_map([owner], |r| {
+    let rows = stmt.query_map([&lo, &hi, owner], |r| {
         Ok(SliceRow {
             path: r.get(0)?,
             title: r.get(1)?,
@@ -362,9 +451,15 @@ fn slices(search: &Connection, owner: &str) -> Result<Vec<SliceRow>, QueryError>
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn refs(search: &Connection, sql: &str, owner: &str) -> Result<Vec<NoteRef>, QueryError> {
+fn refs_in(
+    search: &Connection,
+    sql: &str,
+    lo: &str,
+    hi: &str,
+    owner: &str,
+) -> Result<Vec<NoteRef>, QueryError> {
     let mut stmt = search.prepare(sql)?;
-    let rows = stmt.query_map([owner], |r| {
+    let rows = stmt.query_map([lo, hi, owner], |r| {
         Ok(NoteRef {
             path: r.get(0)?,
             title: r.get(1)?,
@@ -387,10 +482,14 @@ fn plans(
     let order: Vec<String> = stmt
         .query_map([&todo], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let open = refs(
+    let (lo, hi) = within_bounds(owner);
+    let open = refs_in(
         search,
-        "SELECT path, title, summary FROM notes WHERE role = 'plan' AND scope = ?1 \
-         AND standing = 'active' ORDER BY path",
+        "SELECT path, title, summary FROM notes \
+         WHERE path >= ?1 AND path < ?2 AND +scope = ?3 \
+           AND +role = 'plan' AND +standing = 'active' ORDER BY path",
+        &lo,
+        &hi,
         owner,
     )?;
     let mut seen = BTreeSet::new();
@@ -432,10 +531,14 @@ fn logs(
     owner: &str,
     settings: &Settings,
 ) -> Result<(Vec<RecentLog>, usize, bool), QueryError> {
-    let all = refs(
+    let (lo, hi) = within_bounds(owner);
+    let all = refs_in(
         search,
-        "SELECT path, title, summary FROM notes WHERE role = 'log' AND scope = ?1 \
+        "SELECT path, title, summary FROM notes \
+         WHERE path >= ?1 AND path < ?2 AND +scope = ?3 AND +role = 'log' \
          ORDER BY stem DESC, path DESC",
+        &lo,
+        &hi,
         owner,
     )?;
     let total = all.len();

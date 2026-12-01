@@ -1161,37 +1161,67 @@ fn read_stdin(wait: std::time::Duration, until: Until) -> Option<String> {
     if std::io::stdin().is_terminal() {
         return Some(String::new());
     }
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut text = Vec::new();
-        let mut chunk = [0u8; 8192];
-        let mut stdin = std::io::stdin().lock().take(1 << 20);
-        loop {
-            match stdin.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    text.extend_from_slice(&chunk[..n]);
-                    // A JSON object or array ends in `}` or `]`: only then is it parsed.
-                    if until == Until::JsonValue
-                        && text
-                            .iter()
-                            .rev()
-                            .find(|b| !b.is_ascii_whitespace())
-                            .is_some_and(|b| matches!(b, b'}' | b']'))
-                        && serde_json::from_slice::<serde_json::Value>(&text).is_ok()
-                    {
-                        break;
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
+    const LIMIT: usize = 1 << 20;
+    let deadline = std::time::Instant::now() + wait;
+    let mut text = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return None;
         }
-        let _ = tx.send(text);
-    });
-    rx.recv_timeout(wait)
-        .ok()
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        let timeout_ms = i32::try_from(left.as_millis().max(1)).unwrap_or(i32::MAX);
+        let mut pfd = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd for standard input.
+        let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        if ready < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if ready == 0 {
+            return None;
+        }
+        if pfd.revents & libc::POLLNVAL != 0 {
+            break;
+        }
+        let cap = chunk.len().min(LIMIT.saturating_sub(text.len()));
+        if cap == 0 {
+            break;
+        }
+        // SAFETY: `chunk[..cap]` is writable and within bounds.
+        let n = unsafe { libc::read(libc::STDIN_FILENO, chunk.as_mut_ptr().cast(), cap) };
+        if n < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if n == 0 {
+            break;
+        }
+        text.extend_from_slice(&chunk[..n as usize]);
+        if text.len() >= LIMIT {
+            break;
+        }
+        // A JSON object or array ends in `}` or `]`: only then is it parsed.
+        if until == Until::JsonValue
+            && text
+                .iter()
+                .rev()
+                .find(|b| !b.is_ascii_whitespace())
+                .is_some_and(|b| matches!(b, b'}' | b']'))
+            && serde_json::from_slice::<serde_json::Value>(&text).is_ok()
+        {
+            break;
+        }
+    }
+    Some(String::from_utf8_lossy(&text).into_owned())
 }
 
 /// What a gate was given on standard input, read until it ends within [`INPUT_WAIT`].

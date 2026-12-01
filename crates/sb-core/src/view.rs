@@ -579,6 +579,14 @@ pub fn within(path: &str, owner: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// The half-open UTF-8 byte range `[lo, hi)` of paths strictly below `owner` (`"{owner}/..."`).
+///
+/// `'/'` (`0x2F`) is immediately followed by `'0'` (`0x30`), so in SQLite's default `BINARY`
+/// collation `col >= lo AND col < hi` holds if and only if `col` starts with `"{owner}/"`.
+pub fn within_bounds(owner: &str) -> (String, String) {
+    (format!("{owner}/"), format!("{owner}0"))
+}
+
 /// The owner a name names: an owner root (`Projects/<p>` or `System`) or a bare project slug,
 /// when a hub of that owner is indexed.
 pub fn resolve_owner(search: &Connection, name: &str) -> Result<String, QueryError> {
@@ -590,7 +598,7 @@ pub fn resolve_owner(search: &Connection, name: &str) -> Result<String, QueryErr
     for candidate in &candidates {
         let found: Option<String> = search
             .query_row(
-                "SELECT path FROM notes WHERE role = 'hub' AND scope = ?1",
+                "SELECT path FROM notes WHERE role = 'hub' AND +scope = ?1",
                 [candidate],
                 |r| r.get(0),
             )
@@ -672,6 +680,20 @@ mod tests {
         assert!(within("Projects/a/b.md", "Projects/a"));
         assert!(within("Projects/a", "Projects/a"));
         assert!(!within("Projects/ab/b.md", "Projects/a"));
+        let (lo, hi) = within_bounds("Projects/a");
+        for path in [
+            "Projects/a",
+            "Projects/a-2/b.md",
+            "Projects/a.md",
+            "Projects/a/b.md",
+            "Projects/a/sub/c.md",
+            "Projects/a0/b.md",
+            "Projects/ab/b.md",
+            "Projects/a_2/b.md",
+        ] {
+            let in_bounds = path >= lo.as_str() && path < hi.as_str();
+            assert_eq!(in_bounds, path.starts_with("Projects/a/"), "{path}");
+        }
     }
 
     #[test]

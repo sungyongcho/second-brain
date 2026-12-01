@@ -27,9 +27,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use sb_core::config::Config;
-use sb_core::context::{self, Context, OwnerContext};
+use sb_core::context::{self, OwnerContext};
 use sb_core::record::marks;
-use sb_core::record::registry::{self, Located, git_root};
+use sb_core::record::registry::{self, Claim, Located, git_root};
 use sb_core::record::trailer::is_commit_id;
 use sb_core::session::{self, ProcSource};
 use sb_core::view::{self, Settings, View, fs_git_dirs, fs_head};
@@ -121,37 +121,22 @@ fn unrecorded_note(config: &Config, view: &View, located: &Located) -> Option<St
 
 /// The owner whose `active` or `planned` hub lists a repository containing `cwd` (the most
 /// specific repository wins).
-fn owner_of(search: &rusqlite::Connection, cwd: &Path, root: Option<&Path>) -> Option<String> {
-    let mut stmt = search
-        .prepare("SELECT scope, frontmatter_json FROM notes WHERE role = 'hub'")
-        .ok()?;
-    let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        .ok()?;
+fn owner_of(claims: &[Claim], cwd: &Path, root: Option<&Path>) -> Option<String> {
     let mut best: Option<(usize, String)> = None;
-    for (owner, fm) in rows.flatten() {
-        let fm: serde_json::Value = serde_json::from_str(&fm).unwrap_or_default();
-        if !matches!(fm["status"].as_str(), Some("active" | "planned")) {
+    for claim in claims {
+        let local = Path::new(claim.repository.trim_end_matches('/'));
+        if local.as_os_str().is_empty() || !local.is_absolute() {
             continue;
         }
-        for repo in fm["repositories"].as_array().into_iter().flatten() {
-            let Some(local) = repo["local"].as_str() else {
-                continue;
-            };
-            let local = Path::new(local.trim_end_matches('/'));
-            if local.as_os_str().is_empty() || !local.is_absolute() {
-                continue;
-            }
-            // The working directory is physical (getcwd resolves symlinks); a registered path
-            // may run through one, so it matches as written or resolved.
-            let real = std::fs::canonicalize(local).ok();
-            let forms = std::iter::once(local).chain(real.as_deref().filter(|r| *r != local));
-            for form in forms {
-                let hit = cwd.starts_with(form) || root.is_some_and(|r| r == form);
-                let depth = form.components().count();
-                if hit && best.as_ref().is_none_or(|(d, _)| depth > *d) {
-                    best = Some((depth, owner.clone()));
-                }
+        // The working directory is physical (getcwd resolves symlinks); a registered path
+        // may run through one, so it matches as written or resolved.
+        let real = std::fs::canonicalize(local).ok();
+        let forms = std::iter::once(local).chain(real.as_deref().filter(|r| *r != local));
+        for form in forms {
+            let hit = cwd.starts_with(form) || root.is_some_and(|r| r == form);
+            let depth = form.components().count();
+            if hit && best.as_ref().is_none_or(|(d, _)| depth > *d) {
+                best = Some((depth, claim.owner.clone()));
             }
         }
     }
@@ -319,24 +304,26 @@ pub fn session_start(
     let Ok(search) = view.search() else {
         return nothing(format).to_owned();
     };
+    // One read snapshot across hub matching and context assembly: consistent under concurrent
+    // refreshes and free of per-query WAL header re-checks.
+    let _snapshot = search.unchecked_transaction().ok();
     // A linked work tree of a listed repository is that repository.
-    let located = registry::claims_of_index(search)
-        .ok()
-        .and_then(|claims| registry::locate(&claims, cwd, &config.vault_path));
-    let Some(owner) = owner_of(search, cwd, root.as_deref())
+    let claims = registry::claims_of_index(search).unwrap_or_default();
+    let located = registry::locate(&claims, cwd, &config.vault_path);
+    let Some(owner) = owner_of(&claims, cwd, root.as_deref())
         .or_else(|| located.as_ref().map(|l| l.claim.owner.clone()))
     else {
         return nothing(format).to_owned();
     };
     let settings = Settings::from_config(config);
-    match context::answer(&view, &settings, Some(&owner), session, session::now()) {
-        Ok(Context::Owner(ctx)) => {
+    match context::hook_owner(&view, &settings, &owner, session, session::now(), 5) {
+        Ok(ctx) => {
             let note = located
                 .as_ref()
                 .and_then(|l| unrecorded_note(config, &view, l));
             emit(&render(&ctx, note.as_deref()), format)
         }
-        _ => nothing(format).to_owned(),
+        Err(_) => nothing(format).to_owned(),
     }
 }
 

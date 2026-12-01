@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::time::{Duration, Instant, SystemTime};
 
-use sb_core::context::{Context, Overview, OwnerContext, context_with};
+use sb_core::context::{Context, Overview, OwnerContext, context_with, hook_owner};
 use sb_core::documents::ApprovalKind;
 use sb_core::documents::paragraphs::paragraph_key;
 use sb_core::health::{Finding, HealthReport, health_with};
@@ -15,7 +15,7 @@ use sb_core::lock::WriterLock;
 use sb_core::rules::rules_with;
 use sb_core::storage::Db;
 use sb_core::turn::{Approval, ApprovedVia, Change, Rewritten};
-use sb_core::view::{QueryError, Settings};
+use sb_core::view::{self, QueryError, Settings, within};
 use sha2::{Digest, Sha256};
 use support::*;
 
@@ -1336,4 +1336,135 @@ fn rules_deliver_ordered_parts_even_for_known_parents() {
     );
     assert_eq!(answer.files[links], RuleFile::Missing);
     assert!(matches!(answer.files[local], RuleFile::Unreadable { .. }));
+}
+
+/// Owner-scoped `health` must return the exact same findings and size notices as full-Vault
+/// `health` filtered by `within(path, owner)`, including cross-owner shared paragraphs and
+/// incoming body links from outside the owner.
+#[test]
+fn owner_scoped_health_matches_filtered_full_health() {
+    let cross_para =
+        "This shared paragraph is longer than forty characters and spans owner and notes.";
+    let notes_only_para =
+        "This second duplicated paragraph lives only inside the Notes area outside acme.";
+    let large_acme = sized("Large Acme Note", "acme", 8_200);
+    let large_other = sized("Large Other Note", "other", 8_200);
+    let fx = indexed(&[
+        (
+            "Projects/acme-api/shared-in-owner.md",
+            &format!("# Shared In Owner\n\n{cross_para}\n"),
+        ),
+        (
+            "Notes/shared-outside.md",
+            &format!(
+                "# Shared Outside\n\n{cross_para}\n\n## Link\n\n\
+                 See [[Projects/acme-api/inbound-only|Inbound Only]].\n"
+            ),
+        ),
+        ("Notes/dup-a.md", &format!("# Dup A\n\n{notes_only_para}\n")),
+        ("Notes/dup-b.md", &format!("# Dup B\n\n{notes_only_para}\n")),
+        (
+            "Projects/acme-api/inbound-only.md",
+            "# Inbound Only\n\nLinked only from a note outside the owner.\n",
+        ),
+        (
+            "Projects/acme-api/orphan-in-owner.md",
+            "# Orphan In Owner\n\nNo body links lead to or from this note.\n",
+        ),
+        (
+            "Projects/acme-api/broken-anchor.md",
+            "# Broken Anchor\n\nSee [[Projects/acme-api/acme-api#no-such-heading|Hub]].\n",
+        ),
+        (
+            "Notes/broken-anchor-outside.md",
+            "# Broken Outside\n\nSee [[Projects/acme-api/acme-api#missing-outside|Hub]].\n",
+        ),
+        (
+            "Projects/acme-api/stale-verified.md",
+            "---\nverified: 2025-01-01\n---\n# Stale Verified\n\nSee [[Projects/acme-api/acme-api]].\n",
+        ),
+        (
+            "Notes/stale-verified-outside.md",
+            "---\nverified: 2025-01-01\n---\n# Stale Outside\n\nOld note.\n",
+        ),
+        ("Projects/acme-api/large.md", &large_acme),
+        ("Notes/large-outside.md", &large_other),
+    ]);
+    // Uncommitted edits both inside and outside the owner.
+    fx.edit(
+        "Projects/acme-api/orphan-in-owner.md",
+        "# Orphan In Owner\n\nEdited without committing.\n",
+    );
+    fx.edit(
+        "Notes/dup-a.md",
+        &format!("# Dup A\n\n{notes_only_para}\n\nEdited.\n"),
+    );
+
+    let owner = "Projects/acme-api";
+    let full = health_at(&fx, None, 100.0);
+    let scoped = health_at(&fx, Some(owner), 100.0);
+
+    let keep = |f: &Finding| f.paths.iter().any(|p| within(p, owner));
+    let expected_errors: Vec<Finding> = full.errors.into_iter().filter(keep).collect();
+    let expected_advisories: Vec<Finding> = full.advisories.into_iter().filter(keep).collect();
+    let expected_info: Vec<_> = full
+        .information
+        .into_iter()
+        .filter(|e| within(&e.path, owner))
+        .collect();
+
+    assert_eq!(scoped.errors, expected_errors);
+    assert_eq!(scoped.advisories, expected_advisories);
+    assert_eq!(scoped.information, expected_info);
+
+    // Sanity check that each category was genuinely exercised.
+    assert!(!of_kind(&scoped.errors, "shared_paragraph").is_empty());
+    assert!(!of_kind(&scoped.errors, "uncommitted").is_empty());
+    assert!(!of_kind(&scoped.advisories, "broken_anchor").is_empty());
+    assert!(!of_kind(&scoped.advisories, "stale_verified").is_empty());
+    assert!(!of_kind(&scoped.advisories, "doc_soft_limit").is_empty());
+    let orphans: Vec<String> = paths_of(&scoped.advisories, "orphan_note").concat();
+    assert!(orphans.contains(&"Projects/acme-api/orphan-in-owner.md".to_owned()));
+    assert!(!orphans.contains(&"Projects/acme-api/inbound-only.md".to_owned()));
+}
+
+/// `hook_owner` matches every field that `hook session-start` renders from full `context::answer`.
+#[test]
+fn hook_owner_matches_full_owner_context_fields() {
+    let logs: Vec<(String, String)> = (1..=7)
+        .map(|d| log(d, &format!("entry-{d}"), "Body text skipped by hook."))
+        .collect();
+    let extra: Vec<(&str, &str)> = logs.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    let fx = indexed(&extra);
+    let opts = fx.options();
+    let settings = Settings::default();
+    let view =
+        view::open_index_only(&opts.vault_path, &opts.state_path, opts.proc.clone()).unwrap();
+    let Context::Owner(full) =
+        sb_core::context::answer(&view, &settings, Some("Projects/acme-api"), Some("s-1"), T0)
+            .unwrap()
+    else {
+        panic!("an owner context")
+    };
+    let compact = hook_owner(&view, &settings, "Projects/acme-api", Some("s-1"), T0, 5).unwrap();
+    assert_eq!(compact.owner, full.owner);
+    assert_eq!(compact.hub, full.hub);
+    assert_eq!(compact.running_slices, full.running_slices);
+    assert_eq!(compact.plans, full.plans);
+    assert_eq!(compact.health, full.health);
+    assert_eq!(compact.open_followups, full.open_followups);
+    assert_eq!(compact.index, full.index);
+    let full_logs: Vec<_> = full
+        .logs
+        .iter()
+        .take(5)
+        .map(|l| (&l.path, &l.title, &l.summary))
+        .collect();
+    let compact_logs: Vec<_> = compact
+        .logs
+        .iter()
+        .map(|l| (&l.path, &l.title, &l.summary))
+        .collect();
+    assert_eq!(compact_logs, full_logs);
+    assert!(compact.logs.iter().all(|l| l.text.is_empty()));
 }

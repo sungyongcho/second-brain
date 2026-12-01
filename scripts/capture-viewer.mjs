@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -74,7 +73,37 @@ function framePage() {
   });
 }
 
-const work = await mkdtemp(join(tmpdir(), 'viewer-'));
+// Chrome's screenshots already carry no ancillary chunks here; keep only the critical chunks so
+// a browser build cannot add metadata to the committed images.
+function stripPngMetadata(input) {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.ok(input.subarray(0, 8).equals(signature), 'capture is a PNG');
+  const chunks = [signature];
+  let offset = 8;
+  let header = false;
+  let data = false;
+  let end = false;
+  while (offset + 12 <= input.length && !end) {
+    const length = input.readUInt32BE(offset);
+    const type = input.toString('latin1', offset + 4, offset + 8);
+    const stop = offset + 12 + length;
+    assert.ok(stop <= input.length, 'PNG chunk is complete');
+    if (type === 'IHDR' || type === 'IDAT' || type === 'IEND') {
+      chunks.push(input.subarray(offset, stop));
+      header ||= type === 'IHDR';
+      data ||= type === 'IDAT';
+      end = type === 'IEND';
+    }
+    offset = stop;
+  }
+  assert.ok(header && data && end && offset === input.length, 'PNG has the expected chunks');
+  return Buffer.concat(chunks);
+}
+
+const demoRoot = '/tmp/second-brain-demo';
+const demoVault = join(demoRoot, 'vault');
+await rm(demoRoot, { recursive: true, force: true });
+const work = await mkdtemp(join('/tmp', 'viewer-'));
 let viewer, chrome;
 const exits = [];
 async function launch(command, args, options) {
@@ -84,9 +113,11 @@ async function launch(command, args, options) {
   return child;
 }
 try {
-  const env = { ...process.env, TMPDIR: work };
+  const env = { ...process.env };
+  delete env.TMPDIR;
   viewer = await launch('cargo', ['run', '--quiet', '--offline', '--locked', '-p', 'sb-ui',
-    '--example', 'screenshot-viewer'], { env, stdio: ['pipe', 'pipe', 'inherit'] });
+    '--example', 'screenshot-viewer', '--', '--vault', demoVault],
+    { env, stdio: ['pipe', 'pipe', 'inherit'] });
   const auth = new URL(await firstLine(viewer.stdout, ''));
   assert.equal(auth.hostname, '127.0.0.1');
   chrome = await launch(process.env.CHROME || '/usr/bin/google-chrome', [
@@ -119,6 +150,8 @@ try {
 
   await navigate(auth.href, '/proposals');
   const first = await evaluate("document.querySelector('main ol li a').pathname");
+  const bootstrap = auth.searchParams.get('bootstrap');
+  assert.ok(bootstrap, 'the viewer printed its bootstrap token');
   const files = [];
   for (const [path, page, theme] of [
     [first, 'proposal', 'light'], [first, 'proposal', 'dark'],
@@ -130,14 +163,32 @@ try {
     assert.equal(await evaluate("document.documentElement.dataset.theme || 'light'"), theme);
     await evaluate('document.fonts.ready.then(() => true)');
     await evaluate('(' + framePage.toString() + ')()');
+    if (path === '/status') {
+      const height = await evaluate(`(() => {
+        const notes = [...document.querySelectorAll('h2')].find(h => h.textContent === 'Notes');
+        const before = notes?.previousElementSibling;
+        return before ? Math.ceil(before.getBoundingClientRect().bottom + 44) : 960;
+      })()`);
+      await call('Emulation.setDeviceMetricsOverride',
+        { width: 1256, height, deviceScaleFactor: 2, mobile: false });
+      await evaluate('document.fonts.ready.then(() => true)');
+      const visible = await evaluate('document.body.textContent');
+      assert.ok(visible.includes(demoVault), 'status shows the clean Vault path');
+      assert.ok(visible.includes('Initialize starter Vault'), 'status shows the starter commit');
+    }
+    const visible = await evaluate('document.body.textContent');
+    assert.ok(!visible.includes(work), 'capture contains no temporary capture path');
+    assert.ok(!visible.includes(bootstrap), 'capture contains no bootstrap token');
     if (path === first) {
       assert.equal(await evaluate("document.querySelector('h1').textContent"), 'Proposal 1 of 3');
       assert.ok(await evaluate(`['pre.diff .add', 'pre.diff .del', 'button.approve', 'button.reject']
         .every(s => document.querySelector(s)?.getBoundingClientRect().bottom <= innerHeight - 28)`));
     }
     const { data } = await call('Page.captureScreenshot', { format: 'png' });
+    const png = stripPngMetadata(Buffer.from(data, 'base64'));
+    assert.ok(png.length < 3 * 1024 * 1024, 'screenshot stays under 3 MiB');
     const name = 'ui-' + page + '-' + theme + '.png';
-    await writeFile(join(work, name), Buffer.from(data, 'base64'));
+    await writeFile(join(work, name), png);
     files.push(name);
   }
   for (const name of files) {
@@ -147,5 +198,6 @@ try {
   chrome?.kill();
   viewer?.stdin.end();
   await Promise.allSettled(exits);
+  await rm(demoRoot, { recursive: true, force: true });
   await rm(work, { recursive: true, force: true });
 }

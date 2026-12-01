@@ -138,6 +138,13 @@ fn doctor_reports_checks_and_redacted_t3_profiles() {
     let other = ok(&sb.run(&["doctor", "--t3", "--t3-root", empty.to_str().unwrap()]));
     assert_eq!(other["t3"]["profiles"], json!([]));
     assert_eq!(other["t3"]["root_found"], false);
+    // `--t3-root` alone asks for the same audit; it is never silently ignored.
+    let implied = ok(&sb.run(&["doctor", "--t3-root", empty.to_str().unwrap()]));
+    assert_eq!(implied["t3"], other["t3"]);
+    // Without either flag there is no T3 Code audit.
+    let none = sb.run(&["doctor"]);
+    let none: Value = serde_json::from_slice(&none.stdout).unwrap();
+    assert!(none.get("t3").is_none_or(Value::is_null), "{none}");
 
     // Without a configuration, doctor still runs and fails on config only.
     let bare = sb.raw().args(["--json", "doctor"]).output().unwrap();

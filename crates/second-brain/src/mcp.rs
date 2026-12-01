@@ -22,6 +22,18 @@ use serde_json::{Map, Value as Json, json};
 use crate::tools::{self, Ctx, Failure, Output};
 
 /// The protocol versions this server speaks, newest first.
+/// The `initialize` answer's instructions: the MCP side of `agent-instructions.md`.
+pub const INSTRUCTIONS: &str = "Second Brain is the project's durable memory, shared by every agent. \
+    Search it before relying on what you remember: search_vault returns note previews; call \
+    pull_note for full text, one section or a line span; page through list_documents to enumerate \
+    an area or folder. When a task ends with something the project must keep (a decision and its \
+    reason, a change and where it stands, a fact that will be needed again), record it once: call \
+    rules with every target path in paths and follow each role card and applicable file, then \
+    write, building every change on the revision you read. In the same change set, connect each \
+    document you create, change or leave without its last body link to a related document with a \
+    body wikilink in either direction; hubs, rules, Accounts and Life are exempt. Send the same \
+    change set with propose when write answers approval_required.";
+
 pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// A tool profile.
@@ -527,13 +539,7 @@ impl Server {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": "second-brain", "version": env!("CARGO_PKG_VERSION_MAJOR")},
-            "instructions": "Second Brain is the project's durable memory, shared by every agent. Search it before \
-                             relying on what you remember: search_vault returns note previews; call pull_note for full \
-                             text, one section or a line span. When a task ends with something the project must keep (a \
-                             decision and its reason, a change and where it stands, a fact that will be needed again), \
-                             record it once: call rules for the target path, then write, building every change on the \
-                             revision you read; send the same change set with propose when write answers \
-                             approval_required."
+            "instructions": INSTRUCTIONS
         })
     }
 

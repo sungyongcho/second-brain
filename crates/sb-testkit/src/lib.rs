@@ -137,28 +137,63 @@ impl Default for IsolatedEnv {
 /// A temporary Git-backed Vault materialized from a source tree.
 pub struct TempVault {
     env: IsolatedEnv,
-    dir: TempDir,
+    dir: Root,
+}
+
+/// Where a [`TempVault`] lives: a fresh temporary directory, or a named directory it created
+/// and removes when dropped.
+enum Root {
+    Temp(TempDir),
+    Named(PathBuf),
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        if let Root::Named(path) = self {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
 }
 
 impl TempVault {
     /// Copies every regular file under `source` into a new repository on `main` and commits it.
     pub fn materialize(source: &Path) -> Self {
+        Self::materialize_as(source, None, "Materialize fixture")
+            .expect("a temporary directory needs no name")
+    }
+
+    /// [`TempVault::materialize`] committed with `message`, at `at` when given: a directory that
+    /// must not exist yet (its parent is created), removed again when the Vault is dropped.
+    pub fn materialize_as(
+        source: &Path,
+        at: Option<&Path>,
+        message: &str,
+    ) -> std::io::Result<Self> {
         let env = IsolatedEnv::new();
-        let dir = tempfile::Builder::new()
-            .prefix("sb-vault-")
-            .tempdir()
-            .expect("temp vault");
-        copy_tree(source, dir.path());
+        let dir = match at {
+            Some(path) => {
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::create_dir(path)?;
+                Root::Named(path.to_owned())
+            }
+            None => Root::Temp(tempfile::Builder::new().prefix("sb-vault-").tempdir()?),
+        };
         let vault = Self { env, dir };
+        copy_tree(source, vault.path());
         vault.git(&["init", "-q", "-b", "main"]);
         vault.git(&["add", "-A"]);
-        vault.git(&["commit", "-q", "--no-gpg-sign", "-m", "Materialize fixture"]);
-        vault
+        vault.git(&["commit", "-q", "--no-gpg-sign", "-m", message]);
+        Ok(vault)
     }
 
     /// The Vault root.
     pub fn path(&self) -> &Path {
-        self.dir.path()
+        match &self.dir {
+            Root::Temp(dir) => dir.path(),
+            Root::Named(path) => path,
+        }
     }
 
     /// The isolated environment Git runs in.
@@ -182,7 +217,7 @@ impl TempVault {
         self.env
             .command("git")
             .arg("-C")
-            .arg(self.dir.path())
+            .arg(self.path())
             .args(args)
             .output()
             .expect("git runs")

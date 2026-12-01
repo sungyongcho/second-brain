@@ -1,9 +1,11 @@
 //! `second-brain`: one local-first binary for Vault writes, search, MCP and CLI.
 //!
-//! Every command prints one JSON document, except the human-facing `status`,
-//! `proposals list` and `proposals show`, which print text unless `--json` is given. Success
-//! goes to stdout with exit code 0; a structured refusal goes to stdout with exit code 1; an
-//! error goes to stderr as `{"status": "error", "code": ..., "detail": ...}` with exit code 1.
+//! Every command prints one JSON document, except the human-facing `status`, `list`,
+//! `project list`, `proposals list` and `proposals show`, which print text unless `--json` is
+//! given, and `version`, `agent-instructions` and `mcp-docs` without `--output`, which always
+//! print text. Success goes to stdout with exit code 0; a structured refusal goes to stdout with
+//! exit code 1; an error goes to stderr as `{"status": "error", "code": ..., "detail": ...}`
+//! with exit code 1.
 //!
 //! An active coding-agent marker blocks `approve`, `reject` and `ui`. Each requires a terminal
 //! on stdin and stdout, except that `[ui] without_terminal` allows the viewer to send its
@@ -205,7 +207,7 @@ enum Command {
         /// Also audit T3 Code provider profiles.
         #[arg(long)]
         t3: bool,
-        /// The T3 Code data directory (default: $HOME/.t3).
+        /// The T3 Code data directory (default: $HOME/.t3). Implies --t3.
         #[arg(long, value_name = "DIR")]
         t3_root: Option<PathBuf>,
     },
@@ -1261,7 +1263,8 @@ fn gate_asked(args: &[String]) -> bool {
 
 fn doctor_command(cli: &Cli, t3: bool, t3_root: Option<&Path>) -> ExitCode {
     let home = home_dir();
-    let root = t3.then(|| {
+    // Naming a T3 Code directory asks for its audit: `--t3-root` alone is never ignored.
+    let root = (t3 || t3_root.is_some()).then(|| {
         t3_root
             .map(Path::to_owned)
             .or_else(|| home.as_ref().map(|h| h.join(".t3")))

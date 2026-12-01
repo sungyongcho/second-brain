@@ -277,6 +277,19 @@ fn an_unknown_protocol_version_gets_the_newest() {
     );
     assert!(out.status.success());
     assert_eq!(responses[0]["result"]["protocolVersion"], "2025-11-25");
+    // The instructions follow `agent-instructions`: list_documents, every path to rules and the
+    // body-link requirement.
+    let instructions = responses[0]["result"]["instructions"].as_str().unwrap();
+    for wanted in [
+        "search_vault",
+        "pull_note",
+        "list_documents",
+        "rules with every target path",
+        "body wikilink",
+        "approval_required",
+    ] {
+        assert!(instructions.contains(wanted), "{wanted}: {instructions}");
+    }
 }
 
 #[test]

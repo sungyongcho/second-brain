@@ -1,7 +1,17 @@
 //! Serve a disposable copy of the starter Vault for the README screenshots. This example
 //! never reads a user's configuration, Vault or state. The capture script reads the one-time
 //! URL from a private pipe and closes stdin when done, releasing the temporary directories.
+//!
+//! The copy is committed as `second-brain init-vault` commits it ("Initialize starter Vault").
+//! `--vault <dir>` puts it at a directory that must not exist yet, such as
+//! `/tmp/second-brain-demo/vault`, so the pages show a clean path; the directory is removed on
+//! exit. Without it the copy lives in a fresh temporary directory.
+//!
+//! ```text
+//! cargo run -p sb-ui --example screenshot-viewer -- --vault /tmp/second-brain-demo/vault
+//! ```
 
+use std::path::PathBuf;
 use std::{error::Error, fs, io::Read};
 
 use sb_core::config::{Config, Environment};
@@ -13,7 +23,16 @@ use sb_testkit::{TempVault, workspace_root};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
-    let vault = TempVault::materialize(&workspace_root().join("examples/starter-vault"));
+    let at = vault_arg()?;
+    let vault = TempVault::materialize_as(
+        &workspace_root().join("examples/starter-vault"),
+        at.as_deref(),
+        "Initialize starter Vault",
+    )
+    .map_err(|e| match &at {
+        Some(dir) => format!("{}: {e} (the directory must not exist yet)", dir.display()),
+        None => e.to_string(),
+    })?;
     let state = tempfile::tempdir()?;
     let config = Config::from_paths(vault.path(), Some(state.path()), &Environment::default())?;
     let mut opts = CoreOptions::from_config(&config)?;
@@ -74,4 +93,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
     })
     .await?;
     Ok(())
+}
+
+/// The directory `--vault <dir>` names, if any; any other argument is refused.
+fn vault_arg() -> Result<Option<PathBuf>, Box<dyn Error>> {
+    let mut args = std::env::args_os().skip(1);
+    let mut vault = None;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--vault") => {
+                let dir = PathBuf::from(args.next().ok_or("--vault needs a directory")?);
+                if !dir.is_absolute() {
+                    return Err("--vault needs an absolute directory".into());
+                }
+                vault = Some(dir);
+            }
+            _ => return Err(format!("unknown argument {arg:?}; use --vault <dir>").into()),
+        }
+    }
+    Ok(vault)
 }

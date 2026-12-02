@@ -42,7 +42,7 @@ process; it changes no approval requirement, and approval still requires the hum
 By default, `approve`, `reject` and `ui` refuse `human_presence_required` unless both standard input and
 standard output are an interactive terminal and none of these coding-agent environment markers
 is set: `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION`, `T3_AGENT`, `CURSOR_AGENT`,
-`DEVIN_SESSION`, `CI`. `approve <id>` also asks the operator to type the proposal id (or its first
+`DEVIN_SESSION`, `CI`, `SECOND_BRAIN_AUDIT`. `approve <id>` also asks the operator to type the proposal id (or its first
 twelve characters) before it commits. Bulk approval asks for the displayed queue count. Every approved commit carries `Approved: tty` or
 `Approved: ui` and `Proposal-Id` trailers, and `second-brain status` lists Core commits whose
 trailers disagree.
@@ -116,6 +116,41 @@ and refuses any other address; do not publish its port from a container or throu
   `no-referrer` because a browser then sends `Origin: null` with the viewer's own forms, which the
   `Origin` check refuses. Every Markdown and diff string is HTML-escaped.
 
+## Periodic audit
+
+`second-brain audit` reviews Vault and repository drift through a provider subprocess. Built-in
+providers connect to `second-brain mcp --profile audit`, which serves the read-only tools plus
+`propose` only: `write` and `withdraw` are not in the profile. The child receives
+`SECOND_BRAIN_AUDIT=1`; under that marker `write` is mechanically gated, `record skip` refuses,
+and `propose` is forced to `manual_review`, so the provider cannot approve or directly commit the
+fixes it writes. The marker and the provider-specific launch restrictions are guardrails for a
+cooperative audit agent, not a sandbox: the configured provider is a process of the same OS user
+and therefore has the same filesystem powers as its launcher. A custom command receives no
+provider-specific sandbox beyond what its operator configured.
+
+The web UI `/audit` accepts only an allowlisted provider id, a model identifier that passes the
+safe-character check (never a leading `-` and therefore never a command-line option), one value of
+the effort enumeration and one scope. It has no input for `[audit] command` or `extra_args`; those,
+the timeout and the history bound live in `config.toml` only. Neither the effective command nor
+its extra arguments are rendered on the page or printed in CLI, dry-run or timer output. Timer
+output is deliberately minimal (`status`, `run_id`, `proposals_count` and `would_skip`). Run
+history stores bounded status, counts, ids, summaries and redacted errors, never argv arrays,
+`extra_args` or raw provider transcripts.
+
+Audit `settings.json`, `state.json`, run records, per-run files in `tmp/`, `audit.lock` and
+`settings.lock` live under `<state_path>/audit/` with owner-only permissions (`0o600` files in a
+`0o700` directory). State operations open the audit directory and its `runs` and `tmp` children
+through pinned directory descriptors and use `O_NOFOLLOW` for name lookups, so a symlink swapped
+into those paths cannot redirect state I/O. Concurrent runs are serialized by an exclusive
+`flock` on `audit.lock`; the viewer takes that lock synchronously before it starts its tracked
+background worker. Provider output is treated as untrusted text, bounded in size and HTML-escaped
+wherever the viewer renders it.
+
+The prompt is passed to the provider through standard input or a private prompt file, never as a
+shell command. The audit subprocess is argv-only, has a bounded lifetime, and its process group is
+terminated on timeout. A provider may contact its own service according to that provider's local
+configuration; Second Brain neither stores nor injects provider API keys.
+
 ## Record check
 
 The two gates (`second-brain hook stop`, `second-brain hook pre-push`) and
@@ -138,8 +173,11 @@ free text. It is best effort and excluded from backups.
 
 ## Network access
 
-The default build makes **no network request** at build time or at run time: it is pure Rust plus
-a bundled SQLite, and nothing in it opens an outbound connection.
+The default build itself makes **no direct network request** at build time or at run time: it is
+pure Rust plus a bundled SQLite, and nothing in it opens an outbound connection. `second-brain
+audit` is not an API client, but the external provider CLI it optionally starts may contact that
+provider's service under the provider's own configuration. An unchanged incremental audit does not
+start a provider at all.
 
 The optional `embed` Cargo feature is the only exception, and only when you opt into it:
 

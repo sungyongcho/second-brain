@@ -58,3 +58,37 @@ fn the_backup_units_are_user_units_that_verify_the_backup() {
     assert!(read("deploy/second-brain-backup.service").contains("backup --verify-restore"));
     assert!(read("deploy/second-brain-backup.timer").contains("OnCalendar=daily"));
 }
+
+#[test]
+fn the_audit_units_are_unprivileged_user_units() {
+    for unit in [
+        "deploy/second-brain-audit.service",
+        "deploy/second-brain-audit.timer",
+    ] {
+        // A user unit runs as the account that installs it: it pins no user or group.
+        let text = read(unit).to_lowercase();
+        for pinned in ["user=", "group="] {
+            assert!(!text.contains(pinned), "{unit} pins {pinned}");
+        }
+    }
+    let service = read("deploy/second-brain-audit.service");
+    for needle in [
+        "Type=oneshot",
+        "Environment=PATH=%h/.local/bin:%h/.cargo/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin",
+        "ExecStart=/usr/bin/env second-brain audit run --trigger timer",
+        "Nice=10",
+        "IOSchedulingClass=idle",
+        "NoNewPrivileges=true",
+    ] {
+        assert!(service.contains(needle), "audit service misses {needle}");
+    }
+    let timer = read("deploy/second-brain-audit.timer");
+    for needle in [
+        "OnCalendar=daily",
+        "RandomizedDelaySec=15min",
+        "Persistent=true",
+        "WantedBy=timers.target",
+    ] {
+        assert!(timer.contains(needle), "audit timer misses {needle}");
+    }
+}

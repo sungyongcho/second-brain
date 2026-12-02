@@ -2,13 +2,14 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, Response, StatusCode, header};
 use sb_core::config::{Config, Environment};
-use sb_core::proposals::{ProposeOutcome, propose};
+use sb_core::proposals::{ProposeOutcome, propose, propose_with_audit};
 use sb_core::session::SessionIdentity;
 use sb_core::turn::{Change, Core, CoreOptions, WriteRequest};
 use sb_core::vault::revision;
@@ -78,6 +79,14 @@ impl Fixture {
         .unwrap()
     }
 
+    fn state_path(&self) -> PathBuf {
+        self.state.path().join("state")
+    }
+
+    fn ui_with_config(&self, config: Config) -> (Arc<Ui>, String) {
+        Ui::with_git_env(config, PORT, self.git_env()).unwrap()
+    }
+
     fn core(&self) -> Core {
         let mut opts = CoreOptions::from_config(&self.config()).unwrap();
         opts.git_env = self.git_env();
@@ -105,7 +114,7 @@ impl Fixture {
     }
 
     fn ui(&self) -> (Arc<Ui>, String) {
-        Ui::with_git_env(self.config(), PORT, self.git_env()).unwrap()
+        self.ui_with_config(self.config())
     }
 
     fn state_of(&self, id: &str) -> String {
@@ -244,6 +253,136 @@ async fn login(ui: &Arc<Ui>, token: &str) -> (String, String) {
     (cookie, csrf)
 }
 
+fn csrf_of(page: &str) -> String {
+    page.split("name=\"csrf\" value=\"")
+        .nth(1)
+        .map(|rest| rest.split('"').next().unwrap().to_owned())
+        .expect("the audit page carries a CSRF token")
+}
+
+async fn audit_login(ui: &Arc<Ui>, token: &str) -> (String, String) {
+    let (cookie, _) = login(ui, token).await;
+    let response = send(ui, get("/audit", HOST, Some(&cookie))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_hardened(&response);
+    let page = text(response).await;
+    let csrf = csrf_of(&page);
+    assert_eq!(csrf.len(), 64);
+    (cookie, csrf)
+}
+
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn path_quote(path: &Path) -> String {
+    shell_quote(&path.display().to_string())
+}
+
+fn proposing_audit_stub(fx: &Fixture) -> PathBuf {
+    let stub = fx.state.path().join("audit-provider.sh");
+    let log = fx.state.path().join("audit-provider-helper.log");
+    let exe = std::env::current_exe().unwrap();
+    let script = format!(
+        r##"#!/bin/sh
+set -u
+cat > /dev/null
+if SB_UI_TEST_AUDIT_HELPER=1 SB_UI_TEST_AUDIT_VAULT={vault} SB_UI_TEST_AUDIT_STATE={state} {exe} audit_provider_child_helper --exact --nocapture > {log} 2>&1; then
+  printf '%s\n' "SECOND_BRAIN_AUDIT_RESULT: {{\"outcome\":\"proposed\",\"proposals\":[\"ui-audit-proposal\"],\"summary\":\"audit complete <script>alert('ui-xss')</script> & \u0022quoted\u0022\"}}"
+  exit 0
+fi
+cat {log} >&2
+exit 42
+"##,
+        vault = path_quote(&fx.root()),
+        state = path_quote(&fx.state_path()),
+        exe = path_quote(&exe),
+        log = path_quote(&log),
+    );
+    fs::write(&stub, script).unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    stub
+}
+
+fn custom_audit_config(fx: &Fixture, command: &Path) -> Config {
+    let mut config = fx.config();
+    config.audit.provider = "custom".to_owned();
+    config.audit.command = vec![command.display().to_string()];
+    config
+}
+
+fn write_audit_run(fx: &Fixture, id: &str, proposals: &[&str], summary: &str) {
+    let run = sb_core::audit::AuditRun {
+        id: id.to_owned(),
+        started_at: "2026-01-01T00:00:00Z".to_owned(),
+        started_at_nanos: 1,
+        finished_at: Some("2026-01-01T00:01:00Z".to_owned()),
+        trigger: "ui".to_owned(),
+        scope: "incremental".to_owned(),
+        forced: false,
+        provider: "custom".to_owned(),
+        model: None,
+        effort: None,
+        status: sb_core::audit::AuditStatus::Proposed,
+        vault_head: Some("0123456789abcdef".to_owned()),
+        fingerprint: None,
+        changed_vault_files: 1,
+        changed_repos: 0,
+        health_errors: 0,
+        health_advisories: 0,
+        proposals_created: proposals.iter().map(|id| (*id).to_owned()).collect(),
+        summary: summary.to_owned(),
+        error: None,
+    };
+    let runs = fx.state_path().join("audit/runs");
+    fs::create_dir_all(&runs).unwrap();
+    fs::create_dir_all(fx.state_path().join("audit/tmp")).unwrap();
+    fs::write(
+        runs.join(format!("{id}.json")),
+        serde_json::to_vec_pretty(&run).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn audit_provider_child_helper() {
+    if std::env::var("SB_UI_TEST_AUDIT_HELPER").ok().as_deref() != Some("1") {
+        return;
+    }
+    let vault =
+        PathBuf::from(std::env::var_os("SB_UI_TEST_AUDIT_VAULT").expect("helper Vault path"));
+    let state =
+        PathBuf::from(std::env::var_os("SB_UI_TEST_AUDIT_STATE").expect("helper state path"));
+    let config = Config::from_paths(&vault, Some(&state), &Environment::default()).unwrap();
+    let core = Core::open(CoreOptions::from_config(&config).unwrap()).unwrap();
+    let text = "# Audit UI Helper\n\nA short lead for Audit UI Helper.\n\n[[System/System]]\n\n## Details\n\nVerified by the audit UI test.\n";
+    let request = WriteRequest {
+        request_id: "ui-audit-proposal".to_owned(),
+        reason: "Fix drift found by the audit UI test".to_owned(),
+        observed: None,
+        sources: vec![],
+        changes: vec![Change::Put {
+            path: "Notes/audit-ui-helper.md".to_owned(),
+            revision: None,
+            text: text.to_owned(),
+        }],
+    };
+    let audit_run_id = std::env::var("SECOND_BRAIN_AUDIT_RUN_ID").ok();
+    let outcome = propose_with_audit(
+        &core,
+        &request,
+        &SessionIdentity::persistent("ui-audit-helper"),
+        true,
+        audit_run_id.as_deref(),
+    )
+    .unwrap();
+    assert!(
+        matches!(outcome, ProposeOutcome::Proposed(_)),
+        "{:?}",
+        outcome.to_json()
+    );
+}
+
 #[test]
 fn bind_refuses_every_host_but_loopback() {
     for host in [
@@ -277,7 +416,7 @@ fn unauthenticated_requests_are_forbidden_and_the_bootstrap_works_once() {
         format!("http://127.0.0.1:{PORT}/auth?bootstrap={token}")
     );
     runtime().block_on(async {
-        for path in ["/", "/proposals", "/proposals/test", "/status"] {
+        for path in ["/", "/proposals", "/proposals/test", "/status", "/audit"] {
             let response = send(&ui, get(path, HOST, None)).await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
             assert_hardened(&response);
@@ -760,5 +899,615 @@ fn an_initially_empty_viewer_exits_after_its_grace_period() {
             .unwrap()
             .unwrap();
         assert!(start.elapsed() >= grace);
+    });
+}
+
+async fn assert_post_forbidden(
+    ui: &Arc<Ui>,
+    path: &str,
+    cookie: Option<&str>,
+    origin: Option<&str>,
+    body: &str,
+) {
+    let response = send(ui, post(path, cookie, origin, body)).await;
+    assert_eq!(
+        response.status(),
+        StatusCode::FORBIDDEN,
+        "{path} {origin:?}"
+    );
+    assert_hardened(&response);
+}
+
+fn settings_form(csrf: &str, provider: &str, model: &str, effort: &str, scope: &str) -> String {
+    format!("csrf={csrf}&provider={provider}&model={model}&effort={effort}&scope={scope}")
+}
+
+#[test]
+fn the_audit_page_requires_a_session_and_renders_detection_and_settings() {
+    let fx = Fixture::new();
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        for (host, cookie) in [(HOST, None), ("evil.example:47123", None)] {
+            let response = send(&ui, get("/audit", host, cookie)).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{host}");
+            assert_hardened(&response);
+        }
+        let foreign = format!("{SESSION_COOKIE}={}", "cd".repeat(32));
+        let response = send(&ui, get("/audit", HOST, Some(&foreign))).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let (cookie, _) = audit_login(&ui, &token).await;
+        let response = send(&ui, get("/audit", HOST, Some(&cookie))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_hardened(&response);
+        let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        assert!(csp.split(';').any(|rule| rule.trim() == "style-src 'self'"));
+        assert!(
+            csp.split(';')
+                .any(|rule| rule.trim() == "script-src 'self'")
+        );
+        let page = text(response).await;
+        for needle in [
+            r#"<a href="/audit" aria-current="page">Audit</a>"#,
+            "Status summary",
+            "Run audit",
+            "Run incremental audit",
+            "Force run",
+            "Audit settings",
+            "Detected providers",
+            "Recent audit runs",
+            "Auto (first available configured provider)",
+            "provider default",
+            "incremental",
+            "900 seconds",
+            "not configured",
+            "No completed audit baseline.",
+            "No audit runs recorded.",
+            "codex",
+            "claude-code",
+            "devin",
+            "antigravity",
+            "opencode",
+        ] {
+            assert!(page.contains(needle), "{needle}\n{page}");
+        }
+        assert!(!page.contains("value=\"custom\""), "{page}");
+        assert!(!page.contains("style="), "{page}");
+    });
+}
+
+#[test]
+fn audit_settings_posts_require_session_origin_and_csrf() {
+    let fx = Fixture::new();
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let valid = settings_form(&csrf, "auto", "", "", "incremental");
+        for (cookie_h, origin, body) in [
+            (Some(cookie.as_str()), None, valid.clone()),
+            (Some(cookie.as_str()), Some("null"), valid.clone()),
+            (
+                Some(cookie.as_str()),
+                Some("http://evil.example"),
+                valid.clone(),
+            ),
+            (
+                Some(cookie.as_str()),
+                Some("http://127.0.0.1:1"),
+                valid.clone(),
+            ),
+            (Some(cookie.as_str()), Some(ORIGIN), String::new()),
+            (
+                Some(cookie.as_str()),
+                Some(ORIGIN),
+                settings_form(&"0".repeat(64), "auto", "", "", "incremental"),
+            ),
+            (None, Some(ORIGIN), valid.clone()),
+        ] {
+            assert_post_forbidden(&ui, "/audit/settings", cookie_h, origin, &body).await;
+        }
+        let response = send(
+            &ui,
+            Request::builder()
+                .method("POST")
+                .uri("/audit/settings")
+                .header(header::HOST, "evil.example:47123")
+                .header(header::ORIGIN, ORIGIN)
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(valid))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(!fx.state_path().join("audit/settings.json").exists());
+    });
+}
+
+#[test]
+fn audit_settings_save_valid_values_and_reject_invalid_values() {
+    let fx = Fixture::new();
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let valid = settings_form(&csrf, "auto", "model-1", "high", "full");
+        let response = send(
+            &ui,
+            post("/audit/settings", Some(&cookie), Some(ORIGIN), &valid),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit settings saved."), "{page}");
+        let settings_path = fx.state_path().join("audit/settings.json");
+        assert_eq!(
+            fs::metadata(&settings_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
+        assert_eq!(saved["provider"], "auto");
+        assert_eq!(saved["model"], "model-1");
+        assert_eq!(saved["effort"], "high");
+        assert_eq!(saved["scope"], "full");
+        for needle in [
+            r#"value="model-1""#,
+            r#"<option value="high" selected>high</option>"#,
+            r#"<option value="full" selected>full</option>"#,
+            "<dt>Model</dt><dd>model-1</dd>",
+            "<dt>Effort</dt><dd>high</dd>",
+            "<dt>Scope</dt><dd>full</dd>",
+            "Run full audit",
+            "Full audits always invoke the selected provider to inspect the Vault and registered repositories.",
+        ] {
+            assert!(page.contains(needle), "{needle}\n{page}");
+        }
+        let valid_bytes = fs::read(&settings_path).unwrap();
+        for (provider, model, effort, scope) in [
+            ("unknown", "model-1", "high", "full"),
+            ("custom", "model-1", "high", "full"),
+            ("auto", "-bad", "high", "full"),
+            ("auto", "model-1", "extreme", "full"),
+            ("auto", "model-1", "high", "everything"),
+        ] {
+            let invalid = settings_form(&csrf, provider, model, effort, scope);
+            let response = send(
+                &ui,
+                post("/audit/settings", Some(&cookie), Some(ORIGIN), &invalid),
+            )
+            .await;
+            let page = redirected(&ui, response, &cookie, "/audit").await;
+            assert!(
+                page.contains("Could not save audit settings."),
+                "{provider} {model} {effort} {scope}\n{page}"
+            );
+            assert_eq!(fs::read(&settings_path).unwrap(), valid_bytes);
+        }
+        let mut with_command = valid.clone();
+        with_command.push_str("&command=%2Fbin%2Fsh&extra_args=--unsafe&timeout_secs=30");
+        let response = send(
+            &ui,
+            post(
+                "/audit/settings",
+                Some(&cookie),
+                Some(ORIGIN),
+                &with_command,
+            ),
+        )
+        .await;
+        assert_ne!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(fs::read(&settings_path).unwrap(), valid_bytes);
+    });
+}
+
+#[test]
+fn audit_run_posts_require_session_origin_and_csrf() {
+    let fx = Fixture::new();
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let valid = format!("csrf={csrf}&force=true");
+        for (cookie_h, origin, body) in [
+            (Some(cookie.as_str()), None, valid.clone()),
+            (Some(cookie.as_str()), Some("null"), valid.clone()),
+            (
+                Some(cookie.as_str()),
+                Some("http://evil.example"),
+                valid.clone(),
+            ),
+            (
+                Some(cookie.as_str()),
+                Some("http://127.0.0.1:1"),
+                valid.clone(),
+            ),
+            (Some(cookie.as_str()), Some(ORIGIN), String::new()),
+            (
+                Some(cookie.as_str()),
+                Some(ORIGIN),
+                format!("csrf={}&force=true", "0".repeat(64)),
+            ),
+            (None, Some(ORIGIN), valid.clone()),
+        ] {
+            assert_post_forbidden(&ui, "/audit/run", cookie_h, origin, &body).await;
+        }
+        let response = send(
+            &ui,
+            Request::builder()
+                .method("POST")
+                .uri("/audit/run")
+                .header(header::HOST, "evil.example:47123")
+                .header(header::ORIGIN, ORIGIN)
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(valid))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(!sb_core::audit::is_running(&fx.state_path()));
+    });
+}
+
+#[test]
+fn audit_run_executes_a_custom_provider_records_history_links_proposals_and_escapes_output() {
+    let fx = Fixture::new();
+    let stub = proposing_audit_stub(&fx);
+    let config = custom_audit_config(&fx, &stub);
+    let (ui, token) = fx.ui_with_config(config);
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let response = send(
+            &ui,
+            post(
+                "/audit/run",
+                Some(&cookie),
+                Some(ORIGIN),
+                &format!("csrf={csrf}&force=true"),
+            ),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(
+            page.contains("Audit started in the background."),
+            "{page}"
+        );
+        let page = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                let response = send(&ui, get("/audit", HOST, Some(&cookie))).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let page = text(response).await;
+                if page.contains("proposed") && page.contains("/proposals/ui-audit-proposal") {
+                    break page;
+                }
+                if page.contains("failed") {
+                    panic!("the audit run failed: {page}");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let escaped = "audit complete &lt;script&gt;alert(&#39;ui-xss&#39;)&lt;/script&gt; &amp; &quot;quoted&quot;";
+        assert!(page.contains(escaped), "{page}");
+        assert!(!page.contains("<script>alert('ui-xss')</script>"), "{page}");
+        assert!(
+            page.contains(r#"href="/proposals/ui-audit-proposal""#),
+            "{page}"
+        );
+        assert!(page.contains(">ui-audit-pro</a>"), "{page}");
+    });
+
+    let runs = sb_core::audit::load_runs(&fx.state_path(), 20).unwrap();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let run = &runs[0];
+    assert_eq!(run.status, sb_core::audit::AuditStatus::Proposed);
+    assert_eq!(run.trigger, "ui");
+    assert!(run.forced);
+    assert_eq!(run.proposals_created, ["ui-audit-proposal"]);
+    let record = fx
+        .state_path()
+        .join("audit/runs")
+        .join(format!("{}.json", run.id));
+    assert_eq!(
+        fs::metadata(&record).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let proposal = sb_core::proposals::get_proposal(&fx.core(), "ui-audit-proposal")
+        .unwrap()
+        .unwrap();
+    assert_eq!(proposal.state, "pending");
+    assert!(
+        proposal.manifest.as_ref().is_some_and(|m| m.manual_review),
+        "{proposal:?}"
+    );
+}
+
+#[test]
+fn audit_history_links_pending_proposals_and_labels_settled_or_missing_ones() {
+    let fx = Fixture::new();
+    fx.propose_delete("pending-proposal", XSS);
+    fx.propose_delete("settled-proposal", "Notes/foo-and-bar.md");
+    let withdrawn = sb_core::proposals::withdraw_proposal(
+        &fx.core(),
+        "settled-proposal",
+        "withdrawn for the audit history test",
+        "ui-test",
+    )
+    .unwrap();
+    assert!(withdrawn.is_ok(), "{withdrawn:?}");
+    write_audit_run(
+        &fx,
+        "history-links",
+        &["pending-proposal", "settled-proposal", "missing-proposal"],
+        "proposal states are rendered",
+    );
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let (cookie, _) = audit_login(&ui, &token).await;
+        let response = send(&ui, get("/audit", HOST, Some(&cookie))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = text(response).await;
+        assert!(
+            page.contains(r#"<a href="/proposals/pending-proposal">pending-prop</a>"#),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<span class="meta mono">settled-prop (withdrawn)</span>"#),
+            "{page}"
+        );
+        assert!(
+            !page.contains(r#"href="/proposals/settled-proposal""#),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<span class="meta mono">missing-prop</span>"#),
+            "{page}"
+        );
+    });
+}
+
+#[test]
+fn a_corrupt_run_file_does_not_break_the_audit_page() {
+    let fx = Fixture::new();
+    write_audit_run(&fx, "readable-run", &[], "the readable run survives");
+    let corrupt = "corrupt-<img>.json";
+    fs::write(
+        fx.state_path().join("audit/runs").join(corrupt),
+        b"{not valid json",
+    )
+    .unwrap();
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let (cookie, _) = audit_login(&ui, &token).await;
+        let response = send(&ui, get("/audit", HOST, Some(&cookie))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = text(response).await;
+        assert!(page.contains("Unreadable run files skipped:"), "{page}");
+        assert!(page.contains("corrupt-&lt;img&gt;.json"), "{page}");
+        assert!(!page.contains("corrupt-<img>.json"), "{page}");
+        assert!(page.contains("the readable run survives"), "{page}");
+    });
+}
+
+#[test]
+fn a_manual_run_error_before_the_run_record_surfaces_on_the_audit_page() {
+    let fx = Fixture::new();
+    let missing = fx.state.path().join("missing-audit-provider");
+    let config = custom_audit_config(&fx, &missing);
+    let (ui, token) = fx.ui_with_config(config);
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let response = send(
+            &ui,
+            post(
+                "/audit/run",
+                Some(&cookie),
+                Some(ORIGIN),
+                &format!("csrf={csrf}&force=true"),
+            ),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit started in the background."), "{page}");
+        let page = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let response = send(&ui, get("/audit", HOST, Some(&cookie))).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                let page = text(response).await;
+                if page.contains("The last manual audit could not start:") {
+                    break page;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            page.contains("audit provider custom is not usable"),
+            "{page}"
+        );
+    });
+    assert!(
+        sb_core::audit::load_runs(&fx.state_path(), 20)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+fn sleeping_audit_stub(fx: &Fixture, release: &Path) -> PathBuf {
+    let stub = fx.state.path().join("sleeping-audit-provider.sh");
+    let script = format!(
+        r##"#!/bin/sh
+set -u
+cat > /dev/null &
+reader=$!
+while [ ! -f {release} ]; do
+  sleep 0.05
+done
+wait "$reader" 2>/dev/null || true
+echo "audit finished"
+"##,
+        release = path_quote(release)
+    );
+    fs::write(&stub, script).unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    stub
+}
+
+#[test]
+fn audit_run_refuses_external_and_in_flight_runs_without_starting_a_second() {
+    let fx = Fixture::new();
+    let release = fx.state.path().join("release-audit");
+    let stub = sleeping_audit_stub(&fx, &release);
+    let _release_on_drop = TouchOnDrop(release.clone());
+    let config = custom_audit_config(&fx, &stub);
+    let (ui, token) = fx.ui_with_config(config);
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let body = format!("csrf={csrf}&force=true");
+        let external = sb_core::audit::try_lock(&fx.state_path()).unwrap().unwrap();
+        let response = send(&ui, post("/audit/run", Some(&cookie), Some(ORIGIN), &body)).await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("An audit is already running."), "{page}");
+        assert!(
+            sb_core::audit::load_runs(&fx.state_path(), 20)
+                .unwrap()
+                .is_empty()
+        );
+        drop(external);
+
+        let response = send(&ui, post("/audit/run", Some(&cookie), Some(ORIGIN), &body)).await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit started in the background."), "{page}");
+        let response = send(&ui, post("/audit/run", Some(&cookie), Some(ORIGIN), &body)).await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("An audit is already running."), "{page}");
+        fs::write(&release, "release\n").unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if !sb_core::audit::is_running(&fx.state_path())
+                    && !sb_core::audit::load_runs(&fx.state_path(), 20)
+                        .unwrap()
+                        .is_empty()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let runs = sb_core::audit::load_runs(&fx.state_path(), 20).unwrap();
+        assert_eq!(runs.len(), 1, "{runs:?}");
+    });
+}
+
+struct TouchOnDrop(PathBuf);
+
+impl Drop for TouchOnDrop {
+    fn drop(&mut self) {
+        let _ = fs::write(&self.0, "release\n");
+    }
+}
+
+#[test]
+fn an_active_audit_blocks_the_until_empty_countdown() {
+    use std::time::Duration;
+    let fx = Fixture::new();
+    let release = fx.state.path().join("release-audit");
+    let stub = sleeping_audit_stub(&fx, &release);
+    let _release_on_drop = TouchOnDrop(release.clone());
+    let config = custom_audit_config(&fx, &stub);
+    let (mut ui, token) = fx.ui_with_config(config);
+    Arc::get_mut(&mut ui)
+        .unwrap()
+        .until_empty(Duration::from_secs(2));
+    runtime().block_on(async {
+        let server = tokio::spawn(sb_ui::serve(
+            bind("127.0.0.1", 0).unwrap(),
+            ui.clone(),
+            std::future::pending(),
+        ));
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let response = send(
+            &ui,
+            post(
+                "/audit/run",
+                Some(&cookie),
+                Some(ORIGIN),
+                &format!("csrf={csrf}&force=true"),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        tokio::time::sleep(Duration::from_millis(2300)).await;
+        assert!(
+            !server.is_finished(),
+            "the viewer closed while the audit ran"
+        );
+        let page = text(send(&ui, get("/proposals", HOST, Some(&cookie))).await).await;
+        assert!(
+            !page.contains("Nothing waits for approval. The viewer closes"),
+            "{page}"
+        );
+        fs::write(&release, "release\n").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    });
+}
+
+#[test]
+fn serve_waits_for_the_tracked_audit_worker_before_shutdown_returns() {
+    use std::time::Duration;
+    let fx = Fixture::new();
+    let release = fx.state.path().join("release-audit");
+    let stub = sleeping_audit_stub(&fx, &release);
+    let _release_on_drop = TouchOnDrop(release.clone());
+    let config = custom_audit_config(&fx, &stub);
+    let (ui, token) = fx.ui_with_config(config);
+    runtime().block_on(async {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(sb_ui::serve(
+            bind("127.0.0.1", 0).unwrap(),
+            ui.clone(),
+            async move {
+                let _ = stopped.await;
+            },
+        ));
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let response = send(
+            &ui,
+            post(
+                "/audit/run",
+                Some(&cookie),
+                Some(ORIGIN),
+                &format!("csrf={csrf}&force=true"),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        stop.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            !server.is_finished(),
+            "the viewer shut down while its audit worker held the lock"
+        );
+        fs::write(&release, "release\n").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!sb_core::audit::is_running(&fx.state_path()));
+        assert_eq!(
+            sb_core::audit::load_runs(&fx.state_path(), 20)
+                .unwrap()
+                .len(),
+            1
+        );
     });
 }

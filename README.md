@@ -39,8 +39,9 @@ ways every time:
 | **Context bloat.** "Just load the whole memory" burns the context window on irrelevant notes. | **Two-stage retrieval**: `search_vault` returns compact previews (path, revision, best section, route), `pull_note` reads one section or line span. Search fuses three axes: BM25 lanes, structural graph Personalized PageRank over wikilinks, and optional pure-Rust cosine over local embeddings. |
 | **Silent, black-box neglect.** Nobody notices that an agent rewrote the rules, or that half the notes were never read. | **Human-gated governance**: rule edits, log edits and deletions become proposals with a full unified diff, approved only at an interactive terminal or in the loopback viewer, and committed with `Approved:` and `Proposal-Id:` trailers. **Local observability** (`metrics.sqlite`, `status`, `/status`) shows activity per client and tool, top-read and never-read notes, without storing queries or note text. |
 
-All of it ships as a **single ~14 MB binary** with bundled SQLite. The default build makes no
-network request and downloads no model; it needs only `git` 2.38 or newer.
+All of it ships as a **single ~14 MB binary** with bundled SQLite. The default build itself makes
+no direct network request and downloads no model; it needs only `git` 2.38 or newer. An audit's
+external provider CLI, when configured and invoked, uses that provider's own connection.
 
 ## Quick start
 
@@ -211,9 +212,10 @@ first attempt through the owner's approval and the resulting Vault commit.
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md): why the SQLite files are split, and the write path.
-- [docs/cli.md](docs/cli.md): commands, exit codes, request ids, backup, search and the container
-  image.
-- [docs/governance.md](docs/governance.md): what needs approval, and the loopback viewer.
+- [docs/cli.md](docs/cli.md): commands, exit codes, request ids, backup, audits, search and the
+  container image.
+- [docs/governance.md](docs/governance.md): what needs approval, the loopback viewer and audit
+  review.
 - [docs/setup-agents.md](docs/setup-agents.md): connect Claude Code, Codex, Cursor, Devin,
   Antigravity, OpenCode and other MCP clients.
 - [docs/mcp-tools.md](docs/mcp-tools.md): the ten MCP tools and their input schemas, generated
@@ -239,8 +241,10 @@ first attempt through the owner's approval and the resulting Vault commit.
 - SQLite is bundled and must be **3.51.3** or newer; the build links SQLite through
   `rusqlite` with the `bundled` feature and every database open checks the version.
 
-The default build is pure Rust plus bundled SQLite: no network access and no model downloads at
-build or run time. The optional `embed` feature adds a vector lane: vectors are little-endian
+The default build is pure Rust plus bundled SQLite: no direct network access and no model
+downloads at build or run time. `second-brain audit` may start a locally configured provider CLI
+that uses its own network connection; an unchanged incremental audit starts none. The optional
+`embed` feature adds a vector lane: vectors are little-endian
 `f32` BLOBs in `vectors.sqlite`, scanned in pure Rust, and the `multilingual-e5-small` encoder runs
 through `fastembed` (ONNX Runtime binaries are fetched at build time on Linux glibc x86_64/aarch64
 and Apple Silicon macOS). With `embed = true` in `config.toml`, interactive searches load the
@@ -256,6 +260,13 @@ diff at an interactive terminal or in the loopback viewer. Use `approve <id>` fo
 or `approve --all` to review the queue and confirm its count once. With `gate_all_writes = true`, every
 write needs approval. The kinds of change, the viewer and the presence guard are in
 [docs/governance.md](docs/governance.md) and [SECURITY.md](SECURITY.md).
+
+`second-brain audit` adds a periodic semantic-drift review. Incremental runs fingerprint the
+Vault, registered repositories and health findings and invoke no provider when nothing changed;
+when a configured coding-agent provider finds a fix, it can only create a manual-review proposal.
+The viewer's `/audit` tab starts a serialized run, edits only the safe provider, model, effort and
+scope settings, and links each run to the proposals it created. See
+[docs/cli.md](docs/cli.md#audit) and [docs/governance.md](docs/governance.md#viewer).
 
 ## How this was built
 

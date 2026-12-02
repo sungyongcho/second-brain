@@ -2,6 +2,7 @@
 //!
 //! - The tool registry ([`TOOLS`]) names each tool's profiles. `full` (the default) serves all
 //!   ten tools; `read-only` serves the seven read tools, without `write`, `propose` and
+//!   `withdraw`; `audit` serves the seven read tools plus `propose`, never `write` or
 //!   `withdraw`. [`docs`] renders `docs/mcp-tools.md` from the same registry.
 //! - Each call is counted in `metrics.sqlite` (best effort) under the client label from
 //!   `--client`, else the `clientInfo.name` of `initialize`, normalized to the bounded set.
@@ -43,9 +44,11 @@ pub enum Profile {
     ReadOnly,
     /// Every tool, writes included.
     Full,
+    /// The read-only audit tools plus a forced manual-review `propose`.
+    Audit,
 }
 
-const BOTH: &[Profile] = &[Profile::ReadOnly, Profile::Full];
+const READS: &[Profile] = &[Profile::ReadOnly, Profile::Full, Profile::Audit];
 
 /// One registered tool.
 pub struct Tool {
@@ -63,14 +66,14 @@ pub const TOOLS: &[Tool] = &[
         description: "Stage-1 hybrid search (BM25 lanes, structural graph PPR, optional \
                       vectors). Returns compact previews with revision, best_section, route and \
                       outbound_links; never full bodies. Follow up with pull_note.",
-        profiles: BOTH,
+        profiles: READS,
         schema: search_schema,
         call: call_search,
     },
     Tool {
         name: "list_documents",
         description: "List documents under a Vault area or folder in path order, with path, role, title and filtered total. Pass next_offset as offset until it is null.",
-        profiles: BOTH,
+        profiles: READS,
         schema: list_schema,
         call: call_list,
     },
@@ -79,7 +82,7 @@ pub const TOOLS: &[Tool] = &[
         description: "Stage-2 reader: a whole document (up to 64 KiB, with revision, committed \
                       flag and links), one section by breadcrumb, or a 1-based inclusive line \
                       span. Pass the revision from search_vault to detect stale spans.",
-        profiles: BOTH,
+        profiles: READS,
         schema: pull_schema,
         call: call_pull,
     },
@@ -88,21 +91,21 @@ pub const TOOLS: &[Tool] = &[
         description: "Without owner: the owners, pending proposals and open followups. With \
                       owner (Projects/<p>, a project slug, or System): its hub, running slices, \
                       open plans, recent logs and health summary.",
-        profiles: BOTH,
+        profiles: READS,
         schema: owner_schema,
         call: call_context,
     },
     Tool {
         name: "rules",
         description: "Role cards and ordered rule paths for one or more documents. Each rule file is followed by its listed parts. The shared files object includes each path once. Known revisions are marked omitted.",
-        profiles: BOTH,
+        profiles: READS,
         schema: rules_schema,
         call: call_rules,
     },
     Tool {
         name: "history",
         description: "A document's commits, newest first, across moves and retirements.",
-        profiles: BOTH,
+        profiles: READS,
         schema: history_schema,
         call: call_history,
     },
@@ -111,7 +114,7 @@ pub const TOOLS: &[Tool] = &[
         description: "Errors and advisories (stale verification, stale slices, document size, \
                       broken anchors, orphan notes, open followups) and informational sizes for \
                       protected documents, for the Vault or one owner.",
-        profiles: BOTH,
+        profiles: READS,
         schema: owner_schema,
         call: call_health,
     },
@@ -129,9 +132,10 @@ pub const TOOLS: &[Tool] = &[
         name: "propose",
         description: "Submit a gated change set for the human owner's review: stores the full \
                       diff (explicit changes and computed inbound link rewrites) as a pending \
-                      proposal. Refuses approval_not_needed when write would commit it directly.",
-        profiles: FULL,
-        schema: request_schema,
+                      proposal. Routine changes refuse approval_not_needed unless manual_review \
+                      is true, [governance] gate_all_writes is true, or audit mode is active.",
+        profiles: PROPOSE,
+        schema: propose_schema,
         call: call_propose,
     },
     Tool {
@@ -145,12 +149,14 @@ pub const TOOLS: &[Tool] = &[
 ];
 
 const FULL: &[Profile] = &[Profile::Full];
+const PROPOSE: &[Profile] = &[Profile::Full, Profile::Audit];
 
 impl Profile {
     pub fn as_str(self) -> &'static str {
         match self {
             Profile::ReadOnly => "read-only",
             Profile::Full => "full",
+            Profile::Audit => "audit",
         }
     }
 }
@@ -309,6 +315,16 @@ fn request_schema() -> Json {
     })
 }
 
+fn propose_schema() -> Json {
+    let mut schema = request_schema();
+    schema["properties"]["manual_review"] = json!({
+        "type": "boolean",
+        "default": false,
+        "description": "Route even ungated changes through human review (manual_review approval)."
+    });
+    schema
+}
+
 fn withdraw_schema() -> Json {
     json!({
         "type": "object",
@@ -416,8 +432,11 @@ fn call_write(ctx: &Ctx, args: &Map<String, Json>) -> Result<Output, Failure> {
 }
 
 fn call_propose(ctx: &Ctx, args: &Map<String, Json>) -> Result<Output, Failure> {
-    let request = tools::parse_request(Json::Object(args.clone()))?;
-    tools::propose(ctx, &request)
+    let manual_review = opt_bool(args, "manual_review")?.unwrap_or(false);
+    let mut args = args.clone();
+    args.remove("manual_review");
+    let request = tools::parse_request(Json::Object(args))?;
+    tools::propose_with(ctx, &request, manual_review)
 }
 
 fn call_withdraw(ctx: &Ctx, args: &Map<String, Json>) -> Result<Output, Failure> {

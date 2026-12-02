@@ -13,8 +13,10 @@
 //!   consumes it atomically (a replay gets `403`), sets an in-memory session cookie
 //!   (`sb-ui-session`, `HttpOnly; SameSite=Strict; Path=/`) and answers `303 See Other` to
 //!   `/proposals`, so the token leaves the address bar and the history.
-//! - Every private route (`/`, `/proposals`, `/proposals/{id}`, `/status` and the two `POST` actions) requires a
-//!   session this process issued; unknown cookies, including those of other ports, get `403`.
+//! - Every private route (`/`, `/proposals`, `/proposals/{id}`, `/status`, `/audit`,
+//!   `POST /proposals/{id}/approve`, `POST /proposals/{id}/reject`, `POST /audit/settings` and
+//!   `POST /audit/run`) requires a session this process issued; unknown cookies, including those
+//!   of other ports, get `403`.
 //! - Every `POST` also requires an exact `Origin` and the session's CSRF token in the form.
 //! - Every response carries `Cache-Control: no-store`, `Referrer-Policy: same-origin`,
 //!   `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and a strict
@@ -23,6 +25,10 @@
 //!   because a browser then sends `Origin: null` with the viewer's own forms, which the `Origin`
 //!   check refuses.
 //! - Approve and reject call the same Core proposal engine as the CLI (`Approved: ui`).
+//! - `/audit` renders provider detection, safe audit settings and recent runs. `POST /audit/settings`
+//!   accepts only provider, model, effort and scope overrides; commands, extra arguments, timeouts
+//!   and paths stay in `config.toml`. `POST /audit/run` starts one serialized background audit and
+//!   holds off an `--until-empty` shutdown while it runs.
 
 //!
 //! The server lives behind the `server` feature (on by default). Without it the crate offers only

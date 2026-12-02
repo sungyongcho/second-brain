@@ -1,8 +1,9 @@
 # CLI
 
 Most commands print one JSON document (`--json` for a single line). The `status`, `list`,
-`approve --all`, `proposals list`, `proposals show`, `project list` and `doctor` commands print
-a human summary unless `--json` is given. `version` always prints text; `agent-instructions` and
+`approve --all`, `proposals list`, `proposals show`, `project list`, `audit providers`,
+`audit status`, `audit configure` and `doctor` commands print a human summary unless `--json`
+is given. `version` always prints text; `agent-instructions` and
 `mcp-docs` produce Markdown.
 Success exits 0. A structured refusal prints on stdout and exits 1, except `hook stop`: with
 `--format text` a refusal prints on stderr and exits 2, while `--format json` and
@@ -28,6 +29,10 @@ second-brain doctor [--t3] [--t3-root <dir>]
 second-brain check-config
 second-brain backup [--dest <dir>] [--verify-restore] [--retain N]
 second-brain --vault ~/vault --state ~/.local/state/second-brain index [--rebuild]
+second-brain audit [run] [--force] [--full] [--dry-run] [--provider <id>] [--model <m>] [--effort <e>]
+second-brain audit providers
+second-brain audit status [--limit N]
+second-brain audit configure [--provider <id>] [--model <m> | --clear-model] [--effort <e> | --clear-effort] [--scope incremental|full]
 second-brain --vault ~/vault health [owner]
 second-brain --vault ~/vault context [owner] [--index-only]
 second-brain --vault ~/vault rules <path>... [--known <revision>]...
@@ -38,14 +43,14 @@ second-brain --vault ~/vault search slow search queries [--scope Projects/acme] 
     [--area ...] [--role ...] [--tag ...] [--limit 5] [--include-finished]
 second-brain --vault ~/vault list Devices [--role note]
 second-brain --vault ~/vault pull Notes/topic.md [--revision <sha256>] [--section "A > B" | --lines 10:20]
-echo '{"request_id": "...", "reason": "...", "changes": [...]}' | second-brain --vault ~/vault propose -
+echo '{"request_id": "...", "reason": "...", "changes": [...]}' | second-brain --vault ~/vault propose [--manual-review] -
 second-brain --vault ~/vault proposals [list [--all] | show <id> [--no-color]]
 second-brain --vault ~/vault approve (<id> | --all)       # interactive terminal only
 second-brain --vault ~/vault reject <id> --reason "..."   # interactive terminal only
 second-brain --vault ~/vault withdraw <id> "reason"
 second-brain --vault ~/vault ui [--bind <addr>] [--port 0] [--open] [--until-empty]
 second-brain --vault ~/vault status
-second-brain --vault ~/vault mcp [--profile full|read-only]
+second-brain --vault ~/vault mcp [--profile full|read-only|audit] [--audit-run-id <id>]
 second-brain agent-instructions
 second-brain mcp-docs [--output docs/mcp-tools.md]
 second-brain --vault ~/vault embed-pending [--batch-size 32] [--max-threads N] [--offline]  # embed builds
@@ -270,6 +275,71 @@ the manifest's object format and head branch; verify `vault.bundle`; fetch it wi
 `+refs/*:refs/*`; reset to the manifest's head object; write the manifest's Vault id to
 `.git/second-brain-vault-id`; then run `second-brain --vault <dir> --state <dir> index --rebuild`.
 
+## Audit
+
+`second-brain audit` (or `audit run`) starts one semantic drift audit. The audit fingerprints the
+Vault `HEAD`, the `HEAD` of every registered repository it can read, and the current health
+findings. With the default `incremental` scope, an unchanged fingerprint makes the run exit as
+`skipped_unchanged` without invoking any provider, so it uses no provider quota. `--force` runs
+even when the fingerprint is unchanged; `--full` selects the full recent-history baseline rather
+than the incremental one after the watermark.
+
+The built-in provider ids are `codex`, `claude-code`, `devin`, `antigravity` and `opencode`.
+The default `auto` uses the first available configured provider. A provider is invoked as one
+argv-only subprocess, never through a shell, with a private prompt file and a bounded timeout.
+`provider = "custom"` uses `[audit] command` as the argv array; custom commands, `extra_args`,
+`timeout_secs` and `max_history` live in `config.toml` only. The audit subprocess receives
+`SECOND_BRAIN_AUDIT=1` and `SECOND_BRAIN_AUDIT_RUN_ID`; under that marker `write` is mechanically
+gated, `record skip` refuses, and `propose` is forced through manual review even without the flag,
+so a proposed fix always waits for the owner. The exact exported `SECOND_BRAIN_VAULT` and
+`SECOND_BRAIN_STATE` paths are used in audit context unless the corresponding command-line flag
+was passed explicitly.
+
+Every built-in provider connects to a `second-brain mcp --profile audit` server. That profile
+serves eight tools: the seven read tools plus `propose`; `write` and `withdraw` are absent.
+Provider isolation is provider-specific:
+
+- Codex runs `codex exec --sandbox read-only` with configuration overrides that point its
+  Second Brain MCP server at the audit profile.
+- Claude Code runs `claude -p --tools Read,Grep,Glob --strict-mcp-config` with only the audit
+  MCP configuration and tools.
+- Devin runs `devin -p --permission-mode auto --sandbox --config <file>` with an audit-only MCP
+  configuration and deny rules for writing tools. Devin rejects an `effort` override as
+  unsupported.
+- Antigravity runs `agy --input-format stream-json --output-format stream-json --mode plan
+  --sandbox` with audit-only settings.
+- OpenCode runs `opencode run --standalone --agent audit`. An effort override is encoded as
+  `model#effort`; it therefore requires a `model` that does not already contain `#`.
+- A custom command receives no provider-specific sandbox. It does receive
+  `SECOND_BRAIN_AUDIT_MODEL` and `SECOND_BRAIN_AUDIT_EFFORT` when those values are set, in
+  addition to the audit variables above.
+
+The provider must end with an explicit terminal marker, for example
+`SECOND_BRAIN_AUDIT_RESULT: {"outcome":"clean","summary":"..."}` or the `proposed` form listing
+the proposal ids it created. Exiting 0 without that marker is a failure: it neither marks the
+Vault clean nor advances the watermark. Claimed proposal ids are checked against proposals
+actually attributed to the run.
+
+Incremental coverage is bounded so one run cannot fall permanently behind: each run covers at
+most 30 Vault commits and, for each registered repository, at most 15 commits. When more commits
+are pending, the watermark advances only to the last covered commit, leaving the uncovered newer
+commits for the next run. The unchanged-input fingerprint is saved only when coverage reaches
+the current heads. A full audit uses the same per-run bounds over its larger selected baseline.
+
+`--dry-run` is strictly read-only for audit state and telemetry: it invokes no provider and
+writes neither `<state_path>/audit/` nor `metrics.sqlite`. Its output contains the prompt and
+display-safe effective settings, never `command` or `extra_args`. `--trigger timer` prints the
+minimal non-sensitive result object (`status`, `run_id`, `proposals_count` and `would_skip`),
+with command lines, extra arguments and raw provider transcripts omitted.
+
+`audit providers` shows CLI and client-configuration detection. `audit status` shows the lock,
+watermark and bounded run history, skipping unreadable run files with a warning. `audit configure`
+writes only the safe overrides the viewer may also write: provider, model, effort and scope. A
+model override is validated as a model name, never as a leading-dash option. `propose
+--manual-review` (and the MCP `propose` argument `manual_review: true`) routes even an otherwise
+routine change through review. Audit state is private under `<state_path>/audit/` and does not
+change the SQLite schema.
+
 ## Paths
 
 `state_path`, `--state` and `backup --dest` are compared with the Vault as the filesystem
@@ -298,10 +368,12 @@ it.
 
 ## MCP server
 
-`mcp` serves ten tools over stdio (JSON-RPC 2.0, one message per line): the read tools
+`mcp` serves tools over stdio (JSON-RPC 2.0, one message per line): the read tools
 `search_vault`, `list_documents`, `pull_note`, `context`, `rules`, `history` and `health`, plus
-`write`, `propose` and `withdraw` under the default `full` profile; `--profile read-only` serves
-the seven read tools.
+`write`, `propose` and `withdraw` under the default `full` profile (ten tools). `--profile
+read-only` serves the seven read tools. `--profile audit` serves the seven read tools plus
+`propose` (eight tools), never `write` or `withdraw`; `--audit-run-id <id>` attributes proposals
+made through that server to the named audit run.
 `agent-instructions` prints the Markdown memory block in the [agent setup guide](setup-agents.md)
 without loading a configuration or opening a Vault.
 

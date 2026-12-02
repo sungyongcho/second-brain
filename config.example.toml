@@ -49,6 +49,19 @@ gate_all_writes = false
 # Optional notification program and arguments. Defaults to an empty list.
 # on_proposal = ["systemctl", "--user", "start", "second-brain-approvals.service"]
 
+# Semantic drift audits. provider is auto, codex, claude-code, devin, antigravity, opencode,
+# or custom. command and extra_args are config-only: the UI can never write them.
+# [audit]
+# provider = "auto"
+# model = "model-name"    # optional; must not begin with -
+# effort = "high"         # low, medium, high, xhigh, or max
+# scope = "incremental"   # incremental or full
+# extra_args = []
+# command = []            # [program, arg...] for provider = "custom"; the command receives
+#                         # SECOND_BRAIN_AUDIT_MODEL / SECOND_BRAIN_AUDIT_EFFORT when set
+# timeout_secs = 900      # 30..=7200
+# max_history = 30        # 1..=200
+
 # Native approval viewer. Permit opening the link directly when stdin or stdout lacks a terminal.
 # [ui]
 # without_terminal = false

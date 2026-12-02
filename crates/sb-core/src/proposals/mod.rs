@@ -58,7 +58,7 @@ named paths again, build the change set on their current revisions and send a fr
 pub const NOT_NEEDED_NEXT_STEP: &str = "Use write directly.";
 
 /// Environment variables that mark a coding agent's process.
-pub const AGENT_MARKERS: [&str; 7] = [
+pub const AGENT_MARKERS: [&str; 8] = [
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
     "CODEX_SESSION",
@@ -66,6 +66,7 @@ pub const AGENT_MARKERS: [&str; 7] = [
     "CURSOR_AGENT",
     "DEVIN_SESSION",
     "CI",
+    "SECOND_BRAIN_AUDIT",
 ];
 
 /// The next step a successful `propose` returns.
@@ -200,6 +201,13 @@ pub struct DiffManifest {
     /// changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purge: Option<PurgeScope>,
+    /// Whether the proposal was explicitly routed through human review even when local
+    /// governance would otherwise commit the change directly.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual_review: bool,
+    /// The audit run that submitted the proposal, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_run_id: Option<String>,
 }
 
 /// The owner folder a purge removes and the members it held when it was proposed.
@@ -506,6 +514,8 @@ pub(crate) fn manifest_of(
         paths,
         approvals: kinds_json(&ev.gated),
         purge: None,
+        manual_review: false,
+        audit_run_id: None,
     })
 }
 
@@ -725,7 +735,38 @@ pub fn propose(
     request: &WriteRequest,
     who: &SessionIdentity,
 ) -> Result<ProposeOutcome, CoreError> {
-    propose_scoped(core, request, who, None)
+    propose_scoped(core, request, who, None, false, None)
+}
+
+/// Submits a change set through human review even when local governance would otherwise commit
+/// it directly.
+pub fn propose_manual(
+    core: &Core,
+    request: &WriteRequest,
+    who: &SessionIdentity,
+) -> Result<ProposeOutcome, CoreError> {
+    propose_scoped(core, request, who, None, true, None)
+}
+
+/// Submits an audit change set through human review, attributed to its audit run.
+pub fn propose_audit(
+    core: &Core,
+    request: &WriteRequest,
+    who: &SessionIdentity,
+    audit_run_id: Option<&str>,
+) -> Result<ProposeOutcome, CoreError> {
+    propose_scoped(core, request, who, None, true, audit_run_id)
+}
+
+/// [`propose`], with explicit manual-review routing and optional audit-run attribution.
+pub fn propose_with_audit(
+    core: &Core,
+    request: &WriteRequest,
+    who: &SessionIdentity,
+    manual_review: bool,
+    audit_run_id: Option<&str>,
+) -> Result<ProposeOutcome, CoreError> {
+    propose_scoped(core, request, who, None, manual_review, audit_run_id)
 }
 
 /// Submits the deletion of every file under `owner` (`project delete --purge`): the manifest
@@ -736,7 +777,7 @@ pub fn propose_purge(
     who: &SessionIdentity,
     owner: &str,
 ) -> Result<ProposeOutcome, CoreError> {
-    propose_scoped(core, request, who, Some(owner))
+    propose_scoped(core, request, who, Some(owner), false, None)
 }
 
 fn propose_scoped(
@@ -744,6 +785,8 @@ fn propose_scoped(
     request: &WriteRequest,
     who: &SessionIdentity,
     purge: Option<&str>,
+    manual_review: bool,
+    audit_run_id: Option<&str>,
 ) -> Result<ProposeOutcome, CoreError> {
     request.validate()?;
     // One request-id namespace with `write`: the writer lock keeps a proposal from claiming an
@@ -789,7 +832,18 @@ fn propose_scoped(
             && status == "pending"
             && let Ok(manifest) = serde_json::from_str::<DiffManifest>(&manifest)
         {
-            return Ok(ProposeOutcome::Proposed(proposed_receipt(&manifest, true)));
+            if manifest.manual_review == manual_review
+                && manifest.audit_run_id.as_deref() == audit_run_id
+            {
+                return Ok(ProposeOutcome::Proposed(proposed_receipt(&manifest, true)));
+            }
+            return Ok(ProposeOutcome::Refused(Refusal::new(
+                RefusalCode::RequestConflict,
+                format!(
+                    "request id {} already names a pending proposal with different review routing",
+                    request.request_id
+                ),
+            )));
         }
         return Ok(ProposeOutcome::Refused(Refusal::new(
             RefusalCode::RequestConflict,
@@ -801,7 +855,7 @@ fn propose_scoped(
     }
 
     let snap = core.snapshot()?;
-    let ev = match core.evaluate(request, snap, &BTreeSet::new())? {
+    let ev = match core.evaluate_with(request, snap, &BTreeSet::new(), manual_review)? {
         Ok(ev) => ev,
         Err(refusal) => {
             return match core.refuse(&mut state, request, &ctx, refusal)? {
@@ -849,6 +903,8 @@ fn propose_scoped(
             members,
         });
     }
+    manifest.manual_review = manual_review;
+    manifest.audit_run_id = audit_run_id.map(str::to_owned);
     let receipt = proposed_receipt(&manifest, false);
     let change_set = request.to_json().to_string();
     let manifest_text = serde_json::to_string(&manifest).expect("a manifest serializes");
@@ -912,6 +968,41 @@ fn propose_scoped(
 pub fn list_proposals(core: &Core, pending_only: bool) -> Result<Vec<Proposal>, CoreError> {
     let state = core.storage()?.open(Db::State)?;
     Ok(list(&state, pending_only)?)
+}
+
+/// Every proposal attributed to one audit run, in all states, oldest first.
+pub fn proposals_for_audit_run(core: &Core, run_id: &str) -> Result<Vec<Proposal>, CoreError> {
+    let state = core.storage()?.open(Db::State)?;
+    let sql = format!("SELECT {COLUMNS} FROM proposals ORDER BY created_at, rowid");
+    let mut stmt = state.prepare(&sql).map_err(StorageError::from)?;
+    let rows = stmt
+        .query_map([], row_to_proposal)
+        .map_err(StorageError::from)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(StorageError::from)?;
+    Ok(rows
+        .into_iter()
+        .filter(|p| p.manifest.as_ref().and_then(|m| m.audit_run_id.as_deref()) == Some(run_id))
+        .collect())
+}
+
+/// Request ids of proposals that carry an audit-run attribution.
+pub fn audit_pending_request_ids(state: &Connection) -> Result<BTreeSet<String>, StorageError> {
+    let mut stmt = state.prepare("SELECT request_id, diff_manifest FROM proposals")?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut out = BTreeSet::new();
+    for (id, manifest) in rows {
+        if serde_json::from_str::<DiffManifest>(&manifest)
+            .ok()
+            .and_then(|m| m.audit_run_id)
+            .is_some()
+        {
+            out.insert(id);
+        }
+    }
+    Ok(out)
 }
 
 /// One proposal by full id or unique prefix.
@@ -1310,6 +1401,37 @@ mod tests {
         }
         let off = env_of(&[("CI", "false"), ("CLAUDECODE", "")]);
         assert!(check_human_presence(&off, true, true).is_ok());
+    }
+
+    #[test]
+    fn manifests_without_manual_review_deserialize_as_unforced() {
+        let manifest = DiffManifest {
+            version: 1,
+            request_id: "req".to_owned(),
+            input_digest: "digest".to_owned(),
+            reason: "reason".to_owned(),
+            observed: None,
+            sources: Vec::new(),
+            changes: Vec::new(),
+            rewrites: Vec::new(),
+            paths: Vec::new(),
+            approvals: BTreeMap::new(),
+            purge: None,
+            manual_review: false,
+            audit_run_id: None,
+        };
+        let value = serde_json::to_value(&manifest).unwrap();
+        assert!(value.get("manual_review").is_none());
+        let back: DiffManifest = serde_json::from_value(value).unwrap();
+        assert!(!back.manual_review);
+        let forced = DiffManifest {
+            manual_review: true,
+            ..manifest
+        };
+        let value = serde_json::to_value(&forced).unwrap();
+        assert_eq!(value["manual_review"], true);
+        let back: DiffManifest = serde_json::from_value(value).unwrap();
+        assert!(back.manual_review);
     }
 
     #[test]

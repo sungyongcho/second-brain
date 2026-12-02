@@ -145,6 +145,17 @@ pub fn health_with(
     report(&view, settings, owner, now)
 }
 
+/// `health` over the index-only read path: no Git mutation, stat walk, writer lock, or index write.
+pub fn health_read_only(
+    opts: &CoreOptions,
+    settings: &Settings,
+    owner: Option<&str>,
+    now: f64,
+) -> Result<HealthReport, QueryError> {
+    let view = view::open_index_only(&opts.vault_path, &opts.state_path, opts.proc.clone())?;
+    report(&view, settings, owner, now)
+}
+
 /// `health` over an open view.
 pub fn report(
     view: &View,

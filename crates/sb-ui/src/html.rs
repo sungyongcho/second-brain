@@ -1,5 +1,10 @@
 //! HTML rendering: every dynamic string passes through [`escape`].
 
+use std::collections::BTreeMap;
+
+use sb_core::audit::{
+    AuditRun, AuditSettings, AuditStatus, AuditWatermark, DetectedProvider, PublicAuditSettings,
+};
 use sb_core::proposals::{Proposal, Tag};
 
 use crate::status::StatusReport;
@@ -80,12 +85,13 @@ fn page(title: &str, current: &str, body: &str, countdown: Countdown) -> String 
          <link rel=\"icon\" type=\"image/svg+xml\" href=\"/static/logo.svg\">\n\
          <link rel=\"stylesheet\" href=\"/static/app.css\">\n\
          <script src=\"/static/app.js\"></script>\n</head>\n<body>\n\
-         <header class=\"bar\"><span class=\"name\">Second Brain</span><nav>{}{}</nav>\
+         <header class=\"bar\"><span class=\"name\">Second Brain</span><nav>{}{}{}</nav>\
          <span class=\"spacer\"></span>\
          <button type=\"button\" id=\"theme-toggle\" aria-label=\"Toggle light or dark theme\">Theme</button>\
          </header>\n<main>\n{notice}{body}\n</main>\n</body>\n</html>\n",
         link("/proposals", "Proposals"),
         link("/status", "Status"),
+        link("/audit", "Audit"),
         title = escape(title),
         notice = countdown.notice(),
     )
@@ -442,6 +448,301 @@ pub fn status_page(r: &StatusReport, countdown: Countdown) -> String {
     page("Status", "/status", &body, countdown)
 }
 
+/// Everything `/audit` needs for one rendering. Settings and run history are data loaded from
+/// `<state_path>/audit/`; command and extra arguments are deliberately absent.
+pub struct AuditView<'a> {
+    pub csrf: &'a str,
+    pub notice: Option<&'a Notice>,
+    pub detected: &'a [DetectedProvider],
+    pub overrides: &'a AuditSettings,
+    pub effective: &'a PublicAuditSettings,
+    pub configured_model: Option<&'a str>,
+    pub watermark: &'a AuditWatermark,
+    pub runs: &'a [AuditRun],
+    pub unreadable_runs: &'a [String],
+    pub last_error: Option<String>,
+    pub proposal_states: &'a BTreeMap<String, String>,
+    pub running: bool,
+    pub countdown: Countdown,
+}
+
+fn option_tag(value: &str, label: &str, current: &str) -> String {
+    let selected = if value == current { " selected" } else { "" };
+    format!(
+        r#"<option value="{}"{}>{}</option>"#,
+        escape(value),
+        selected,
+        escape(label)
+    )
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    let mut chars = text.chars();
+    let mut out: String = chars.by_ref().take(max).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+/// `/audit`: provider discovery, safe audit settings, a manual run trigger and run history.
+pub fn audit_page(view: AuditView<'_>) -> String {
+    let mut body = format!("<h1>Audit</h1>{}", render_notice(view.notice));
+    let effective = view.effective;
+    let model = effective.model.as_deref().unwrap_or("provider default");
+    let effort = effective.effort.as_deref().unwrap_or("provider default");
+    body.push_str(&format!(
+        "<section class=\"card\"><h2>Status summary</h2>\
+         <dl class=\"facts\">\
+         <dt>Provider</dt><dd>{}</dd>\
+         <dt>Model</dt><dd>{}</dd>\
+         <dt>Effort</dt><dd>{}</dd>\
+         <dt>Scope</dt><dd>{}</dd>\
+         <dt>Timeout</dt><dd>{} seconds</dd>\
+         <dt>Custom command</dt><dd>{}</dd>\
+         </dl>",
+        escape(&effective.provider),
+        escape(model),
+        escape(effort),
+        escape(&effective.scope),
+        effective.timeout_secs,
+        if effective.custom_command_configured {
+            "configured in config.toml"
+        } else {
+            "not configured"
+        }
+    ));
+    if let Some(error) = &view.last_error {
+        body.push_str(&format!(
+            r#"<p class="error" role="alert">The last manual audit could not start: {}</p>"#,
+            escape(error)
+        ));
+    }
+    if view.running {
+        body.push_str(
+            r#"<p class="notice" role="status">An audit is currently running in the background. Refresh to see the result.</p>"#,
+        );
+    }
+    match (
+        &view.watermark.last_completed_at,
+        &view.watermark.last_vault_head,
+    ) {
+        (Some(at), Some(head)) => {
+            let short: String = head.chars().take(12).collect();
+            body.push_str(&format!(
+                "<p class=\"meta\">Last completed audit: {} &middot; Vault HEAD <span class=\"mono\">{}</span></p>",
+                escape(at),
+                escape(&short)
+            ));
+        }
+        (Some(at), None) => body.push_str(&format!(
+            "<p class=\"meta\">Last completed audit: {}</p>",
+            escape(at)
+        )),
+        _ => body.push_str("<p class=\"meta\">No completed audit baseline.</p>"),
+    }
+    body.push_str("</section>");
+
+    let disabled = if view.running { " disabled" } else { "" };
+    let full_scope = effective.scope == "full";
+    let run_help = if full_scope {
+        "Full audits always invoke the selected provider to inspect the Vault and registered repositories."
+    } else {
+        "Incremental audits skip provider invocation (zero quota) when neither the Vault, registered repositories, nor health findings changed since the last audit. Any proposed fixes appear in Proposals for your review."
+    };
+    let run_buttons = if full_scope {
+        format!(
+            r#"<button type="submit" name="force" value="true"{}>Run full audit</button>"#,
+            disabled
+        )
+    } else {
+        format!(
+            r#"<button type="submit" name="force" value=""{}>Run incremental audit</button><button type="submit" name="force" value="true"{}>Force run</button>"#,
+            disabled, disabled
+        )
+    };
+    body.push_str(&format!(
+        "<section class=\"card\"><h2>Run audit</h2>\
+         <p class=\"meta\">{}</p>\
+         <form method=\"post\" action=\"/audit/run\" class=\"button-row\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+         {}\
+         </form></section>",
+        run_help,
+        escape(view.csrf),
+        run_buttons
+    ));
+
+    let provider_value = view
+        .overrides
+        .provider
+        .as_deref()
+        .unwrap_or(&effective.provider);
+    let mut provider_options = String::new();
+    provider_options.push_str(&option_tag(
+        "auto",
+        "Auto (first available configured provider)",
+        provider_value,
+    ));
+    for provider in view
+        .detected
+        .iter()
+        .filter(|p| p.selectable && (p.id != "custom" || effective.custom_command_configured))
+    {
+        let label = if provider.available {
+            format!("{} ({})", provider.label, provider.id)
+        } else {
+            format!("{} ({}) — unavailable", provider.label, provider.id)
+        };
+        provider_options.push_str(&option_tag(&provider.id, &label, provider_value));
+    }
+
+    let effort_value = view.overrides.effort.as_deref().unwrap_or("");
+    let mut effort_options = String::new();
+    for (value, label) in [
+        ("", "Provider default"),
+        ("low", "low"),
+        ("medium", "medium"),
+        ("high", "high"),
+        ("xhigh", "xhigh"),
+        ("max", "max"),
+    ] {
+        effort_options.push_str(&option_tag(value, label, effort_value));
+    }
+
+    let scope_value = view.overrides.scope.as_deref().unwrap_or(&effective.scope);
+    let mut scope_options = String::new();
+    for value in ["incremental", "full"] {
+        scope_options.push_str(&option_tag(value, value, scope_value));
+    }
+
+    let model_value = view.overrides.model.as_deref().unwrap_or("");
+    let model_help = match (view.overrides.model.as_ref(), view.configured_model) {
+        (Some(_), Some(default)) => format!(
+            "The configuration default is <span class=\"mono\">{}</span>; clearing this field restores it.",
+            escape(default)
+        ),
+        _ => "Leave empty to use the configured or provider default.".to_owned(),
+    };
+    body.push_str(&format!(
+        "<section class=\"card\"><h2>Audit settings</h2>\
+         <form method=\"post\" action=\"/audit/settings\" class=\"form-grid\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+         <label>Provider <select name=\"provider\">{}</select></label>\
+         <label>Model <input type=\"text\" name=\"model\" value=\"{}\" placeholder=\"Provider default\" maxlength=\"128\"></label>\
+         <p class=\"meta field-help\">{}</p>\
+         <label>Effort <select name=\"effort\">{}</select></label>\
+         <label>Scope <select name=\"scope\">{}</select></label>\
+         <div class=\"button-row\"><button type=\"submit\">Save settings</button></div>\
+         </form>\
+         <p class=\"meta\">Custom commands (<span class=\"mono\">[audit] command</span>), extra arguments \
+         (<span class=\"mono\">extra_args</span>), and timeouts are configured in \
+         <span class=\"mono\">config.toml</span> only.</p></section>",
+        escape(view.csrf),
+        provider_options,
+        escape(model_value),
+        model_help,
+        effort_options,
+        scope_options
+    ));
+
+    body.push_str("<section class=\"card\"><h2>Detected providers</h2>");
+    body.push_str(&table(
+        &["Provider", "Binary", "CLI Found", "Client Config", "Status"],
+        view.detected
+            .iter()
+            .map(|p| {
+                vec![
+                    format!("{} ({})", p.label, p.id),
+                    p.binary.clone(),
+                    yes_no(p.binary_found).to_owned(),
+                    yes_no(p.config_found).to_owned(),
+                    format!(
+                        "{}: {}",
+                        if p.available {
+                            "available"
+                        } else {
+                            "unavailable"
+                        },
+                        p.note
+                    ),
+                ]
+            })
+            .collect(),
+    ));
+    body.push_str("</section>");
+
+    body.push_str("<section class=\"card\"><h2>Recent audit runs</h2>");
+    if !view.unreadable_runs.is_empty() {
+        body.push_str(&format!(
+            "<p class=\"error\" role=\"alert\">Unreadable run files skipped: {}</p>",
+            escape(&view.unreadable_runs.join(", "))
+        ));
+    }
+    if view.runs.is_empty() {
+        body.push_str("<p class=\"meta\">No audit runs recorded.</p>");
+    } else {
+        body.push_str("<table><thead><tr><th>Started (UTC)</th><th>Status</th><th>Provider</th><th>Scope</th><th>Changes</th><th>Proposals</th><th>Summary</th></tr></thead><tbody>");
+        for run in view.runs {
+            let proposals = if run.proposals_created.is_empty() {
+                "—".to_owned()
+            } else {
+                run.proposals_created
+                    .iter()
+                    .map(|id| {
+                        let short: String = id.chars().take(12).collect();
+                        match view.proposal_states.get(id).map(String::as_str) {
+                            Some("pending") => format!(
+                                r#"<a href="/proposals/{}">{}</a>"#,
+                                encode_segment(id),
+                                escape(&short)
+                            ),
+                            Some(state)
+                                if matches!(state, "committed" | "withdrawn" | "refused") =>
+                            {
+                                format!(
+                                    r#"<span class="meta mono">{} ({})</span>"#,
+                                    escape(&short),
+                                    escape(state)
+                                )
+                            }
+                            _ => format!(r#"<span class="meta mono">{}</span>"#, escape(&short)),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            let detail = if run.status == AuditStatus::Failed {
+                run.error.as_deref().unwrap_or(&run.summary)
+            } else {
+                &run.summary
+            };
+            let detail = truncate_chars(detail, 160);
+            body.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                escape(&run.started_at),
+                escape(run.status.as_str()),
+                escape(&run.provider),
+                escape(&run.scope),
+                escape(&format!(
+                    "{} vault files, {} repositories",
+                    run.changed_vault_files, run.changed_repos
+                )),
+                proposals,
+                escape(&detail)
+            ));
+        }
+        body.push_str("</tbody></table>");
+    }
+    body.push_str("</section>");
+
+    page("Audit", "/audit", &body, view.countdown)
+}
+
 /// `n` with the singular or plural noun: `1 path`, `0 paths`, `2 paths`.
 pub fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -555,5 +856,334 @@ mod tests {
             rendered.contains("Approval anomalies: deadbeef&lt;1&gt;"),
             "{rendered}"
         );
+    }
+
+    fn detected_provider(id: &str, selectable: bool, available: bool) -> DetectedProvider {
+        DetectedProvider {
+            id: id.to_owned(),
+            label: format!("Provider {id}"),
+            binary: "provider-bin".to_owned(),
+            available,
+            binary_found: selectable,
+            config_found: available,
+            selectable,
+            note: "detection note".to_owned(),
+        }
+    }
+
+    fn effective_audit() -> PublicAuditSettings {
+        PublicAuditSettings {
+            provider: "auto".to_owned(),
+            model: None,
+            effort: None,
+            scope: "incremental".to_owned(),
+            timeout_secs: 900,
+            max_history: 30,
+            custom_command_configured: false,
+        }
+    }
+
+    fn audit_run(id: &str) -> AuditRun {
+        AuditRun {
+            id: id.to_owned(),
+            started_at: "2026-01-01T00:00:00Z".to_owned(),
+            started_at_nanos: 0,
+            finished_at: Some("2026-01-01T00:01:00Z".to_owned()),
+            trigger: "ui".to_owned(),
+            scope: "incremental".to_owned(),
+            forced: false,
+            provider: "custom".to_owned(),
+            model: None,
+            effort: None,
+            status: AuditStatus::Proposed,
+            vault_head: Some("0123456789abcdef".to_owned()),
+            fingerprint: None,
+            changed_vault_files: 2,
+            changed_repos: 1,
+            health_errors: 0,
+            health_advisories: 0,
+            proposals_created: vec!["proposal-1".to_owned()],
+            summary: "One verified fix was proposed.".to_owned(),
+            error: None,
+        }
+    }
+
+    struct AuditRenderExtras<'a> {
+        unreadable_runs: &'a [String],
+        proposal_states: &'a BTreeMap<String, String>,
+        last_error: Option<String>,
+        running: bool,
+    }
+
+    fn render_audit_with(
+        detected: &[DetectedProvider],
+        overrides: &AuditSettings,
+        effective: &PublicAuditSettings,
+        watermark: &AuditWatermark,
+        runs: &[AuditRun],
+        extras: AuditRenderExtras<'_>,
+    ) -> String {
+        audit_page(AuditView {
+            csrf: "csrf-token",
+            notice: None,
+            detected,
+            overrides,
+            effective,
+            configured_model: None,
+            watermark,
+            runs,
+            unreadable_runs: extras.unreadable_runs,
+            last_error: extras.last_error,
+            proposal_states: extras.proposal_states,
+            running: extras.running,
+            countdown: Countdown::Disabled,
+        })
+    }
+
+    fn render_audit(
+        detected: &[DetectedProvider],
+        overrides: &AuditSettings,
+        effective: &PublicAuditSettings,
+        watermark: &AuditWatermark,
+        runs: &[AuditRun],
+        unreadable_runs: &[String],
+        running: bool,
+    ) -> String {
+        let proposal_states = runs
+            .iter()
+            .flat_map(|run| run.proposals_created.iter())
+            .map(|id| (id.clone(), "pending".to_owned()))
+            .collect();
+        render_audit_with(
+            detected,
+            overrides,
+            effective,
+            watermark,
+            runs,
+            AuditRenderExtras {
+                unreadable_runs,
+                proposal_states: &proposal_states,
+                last_error: None,
+                running,
+            },
+        )
+    }
+
+    #[test]
+    fn audit_page_escapes_every_dynamic_value_and_encodes_proposal_links() {
+        let xss = "<script>alert('x')</script>";
+        let detected = vec![detected_provider("custom", true, true)];
+        let overrides = AuditSettings::default();
+        let mut effective = effective_audit();
+        effective.model = Some(xss.to_owned());
+        let mut run = audit_run("run-1");
+        run.status = AuditStatus::Failed;
+        run.summary = xss.to_owned();
+        run.error = Some(xss.to_owned());
+        run.proposals_created = vec![format!("bad/{xss}")];
+        let runs = vec![run];
+        let watermark = AuditWatermark {
+            last_completed_at: Some("2026-01-01T00:01:00Z".to_owned()),
+            last_vault_head: Some("0123456789abcdef".to_owned()),
+            ..Default::default()
+        };
+        let page = render_audit(
+            &detected,
+            &overrides,
+            &effective,
+            &watermark,
+            &runs,
+            &[],
+            false,
+        );
+        assert!(!page.contains(xss), "{page}");
+        assert!(page.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"));
+        assert!(
+            page.contains("href=\"/proposals/bad%2F%3Cscript%3E"),
+            "{page}"
+        );
+        assert!(page.contains("0123456789ab") && !page.contains("0123456789abc"));
+        assert!(!page.contains("style="), "{page}");
+    }
+
+    #[test]
+    fn audit_page_run_controls_follow_the_effective_scope() {
+        let detected = vec![];
+        let overrides = AuditSettings::default();
+        let watermark = AuditWatermark::default();
+        let incremental = render_audit(
+            &detected,
+            &overrides,
+            &effective_audit(),
+            &watermark,
+            &[],
+            &[],
+            false,
+        );
+        assert!(
+            incremental.contains("Run incremental audit"),
+            "{incremental}"
+        );
+        assert!(incremental.contains("Force run"), "{incremental}");
+        assert!(!incremental.contains("Run full audit"), "{incremental}");
+
+        let mut full = effective_audit();
+        full.scope = "full".to_owned();
+        let page = render_audit(&detected, &overrides, &full, &watermark, &[], &[], false);
+        assert!(
+            page.contains("Full audits always invoke the selected provider to inspect the Vault and registered repositories."),
+            "{page}"
+        );
+        assert!(
+            page.contains(
+                r#"<button type="submit" name="force" value="true">Run full audit</button>"#
+            ),
+            "{page}"
+        );
+        assert!(!page.contains("Force run"), "{page}");
+        assert!(!page.contains("Run incremental audit"), "{page}");
+    }
+
+    #[test]
+    fn audit_page_links_only_pending_proposals_and_labels_settled_states() {
+        let mut run = audit_run("run-1");
+        run.proposals_created = vec![
+            "pending-1".to_owned(),
+            "committed-1".to_owned(),
+            "withdrawn-1".to_owned(),
+            "refused-1".to_owned(),
+            "missing-1".to_owned(),
+        ];
+        let runs = vec![run];
+        let states = BTreeMap::from([
+            ("pending-1".to_owned(), "pending".to_owned()),
+            ("committed-1".to_owned(), "committed".to_owned()),
+            ("withdrawn-1".to_owned(), "withdrawn".to_owned()),
+            ("refused-1".to_owned(), "refused".to_owned()),
+        ]);
+        let page = render_audit_with(
+            &[],
+            &AuditSettings::default(),
+            &effective_audit(),
+            &AuditWatermark::default(),
+            &runs,
+            AuditRenderExtras {
+                unreadable_runs: &[],
+                proposal_states: &states,
+                last_error: None,
+                running: false,
+            },
+        );
+        assert!(
+            page.contains(r#"<a href="/proposals/pending-1">pending-1</a>"#),
+            "{page}"
+        );
+        for (id, state) in [
+            ("committed-1", "committed"),
+            ("withdrawn-1", "withdrawn"),
+            ("refused-1", "refused"),
+        ] {
+            assert!(
+                page.contains(&format!(r#"<span class="meta mono">{id} ({state})</span>"#)),
+                "{page}"
+            );
+            assert!(
+                !page.contains(&format!(r#"href="/proposals/{id}""#)),
+                "{page}"
+            );
+        }
+        assert!(
+            page.contains(r#"<span class="meta mono">missing-1</span>"#),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn audit_page_surfaces_unreadable_runs_and_last_error_safely() {
+        let xss = "<script>alert('x')</script>";
+        let unreadable = vec![format!("corrupt-{xss}.json")];
+        let empty_states = BTreeMap::new();
+        let page = render_audit_with(
+            &[],
+            &AuditSettings::default(),
+            &effective_audit(),
+            &AuditWatermark::default(),
+            &[],
+            AuditRenderExtras {
+                unreadable_runs: &unreadable,
+                proposal_states: &empty_states,
+                last_error: Some(format!("provider setup failed at {xss}")),
+                running: false,
+            },
+        );
+        assert!(!page.contains(xss), "{page}");
+        assert!(page.contains("Unreadable run files skipped:"), "{page}");
+        assert!(
+            page.contains("corrupt-&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;.json"),
+            "{page}"
+        );
+        assert!(
+            page.contains(
+                "The last manual audit could not start: provider setup failed at &lt;script&gt;"
+            ),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn audit_page_marks_its_navigation_and_shows_empty_and_populated_states() {
+        let detected = vec![
+            detected_provider("codex", true, false),
+            detected_provider("missing", false, false),
+        ];
+        let overrides = AuditSettings::default();
+        let effective = effective_audit();
+        let watermark = AuditWatermark::default();
+        let empty = render_audit(
+            &detected,
+            &overrides,
+            &effective,
+            &watermark,
+            &[],
+            &[],
+            false,
+        );
+        assert!(
+            empty.contains(r#"<a href="/audit" aria-current="page">Audit</a>"#),
+            "{empty}"
+        );
+        assert!(empty.contains("No audit runs recorded."), "{empty}");
+        assert!(empty.contains("No completed audit baseline."), "{empty}");
+        assert!(
+            empty.contains("Provider codex (codex) — unavailable"),
+            "{empty}"
+        );
+        assert!(!empty.contains("value=\"missing\""), "{empty}");
+
+        let runs = vec![audit_run("run-1")];
+        let populated = render_audit(
+            &detected,
+            &overrides,
+            &effective,
+            &watermark,
+            &runs,
+            &[],
+            true,
+        );
+        assert!(
+            !populated.contains("No audit runs recorded."),
+            "{populated}"
+        );
+        assert!(
+            populated.contains(r#"<a href="/proposals/proposal-1">proposal-1</a>"#),
+            "{populated}"
+        );
+        assert!(
+            populated.contains("2 vault files, 1 repositories"),
+            "{populated}"
+        );
+        assert!(populated.contains("An audit is currently running in the background."));
+        assert_eq!(populated.matches(" disabled>Run").count(), 1);
+        assert_eq!(populated.matches(" disabled>Force").count(), 1);
     }
 }

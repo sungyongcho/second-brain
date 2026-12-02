@@ -824,11 +824,23 @@ impl Core {
     /// Steps 4–7 over a snapshot, without writing anything: unreadable targets, manual edits,
     /// stale revisions, inbound-link rewrites, the judge and the Plan Gate, and the approvals
     /// local governance gates on. Shared by the write turn and `propose`.
+    #[allow(dead_code)] // Kept as the non-forced counterpart required by the audit API.
     pub(crate) fn evaluate(
         &self,
         request: &WriteRequest,
         snap: Snapshot,
         scaffold: &BTreeSet<String>,
+    ) -> Result<Result<Evaluated, Refusal>, CoreError> {
+        self.evaluate_with(request, snap, scaffold, false)
+    }
+
+    /// [`Core::evaluate`], optionally forcing `manual_review` on every named path.
+    pub(crate) fn evaluate_with(
+        &self,
+        request: &WriteRequest,
+        snap: Snapshot,
+        scaffold: &BTreeSet<String>,
+        force_manual_review: bool,
     ) -> Result<Result<Evaluated, Refusal>, CoreError> {
         let named = request.paths();
         let blocked: Vec<(String, String)> = named
@@ -1004,7 +1016,7 @@ impl Core {
                 gated.remove(path);
             }
         }
-        if self.opts.gate_all_writes {
+        if self.opts.gate_all_writes || force_manual_review {
             for path in &named {
                 gated
                     .entry(path.clone())
@@ -1176,7 +1188,12 @@ impl Core {
         let snap = self.snapshot()?;
         index::refresh(&mut search, &snap, &self.repo, &BTreeSet::new())?;
         let ev = match skip {
-            None => match self.evaluate(request, snap, &ctx.scaffold)? {
+            None => match self.evaluate_with(
+                request,
+                snap,
+                &ctx.scaffold,
+                ctx.reviewed.as_ref().is_some_and(|r| r.manual_review),
+            )? {
                 Ok(ev) => ev,
                 Err(refusal) => return self.refuse(&mut state, request, ctx, refusal),
             },
@@ -1190,6 +1207,8 @@ impl Core {
         if let Some(reviewed) = &ctx.reviewed {
             let mut now = crate::proposals::manifest_of(self, request, &ev)?;
             now.purge = reviewed.purge.clone();
+            now.manual_review = reviewed.manual_review;
+            now.audit_run_id = reviewed.audit_run_id.clone();
             if &now != reviewed {
                 let mut refusal = Refusal::new(
                     RefusalCode::Stale,

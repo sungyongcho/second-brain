@@ -1,0 +1,23 @@
+# Periodic Second Brain semantic drift audit, run by deploy/second-brain-audit.timer.
+#
+# A systemd user unit: install both files under ~/.config/systemd/user/, then
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now second-brain-audit.timer
+# An unchanged day exits 0 immediately after the fingerprint check: no provider is invoked and
+# no provider quota is used. A changed input runs the configured provider read-only; any fixes
+# appear as ordinary proposals for the owner's review.
+
+[Unit]
+Description=Second Brain semantic drift audit
+Documentation=https://github.com/sungyongcho/second-brain
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin
+# Uses $XDG_CONFIG_HOME/second-brain/config.toml; state goes to <state_path>/audit.
+# Timer output is minimal and non-sensitive: status, run id, proposal count and skip state only.
+# It never prints the provider command, extra arguments or raw provider transcripts.
+ExecStart=/usr/bin/env second-brain audit run --trigger timer
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true

@@ -1,10 +1,12 @@
 //! The loopback HTTP server (`server` feature). See the crate documentation for its contract.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener};
+use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -15,6 +17,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use sb_core::audit::{self, AuditRunRequest, AuditSettings};
 use sb_core::config::Config;
 use sb_core::metrics::{Client, Metrics, Transport};
 use sb_core::proposals;
@@ -105,7 +108,12 @@ pub fn bind(host: &str, port: u16) -> Result<TcpListener, UiError> {
 /// The viewer's per-process state.
 pub struct Ui {
     config: Config,
+    config_path: Option<PathBuf>,
     git_env: Vec<(OsString, OsString)>,
+    audit_admission: tokio::sync::Mutex<()>,
+    audit_in_flight: Arc<AtomicBool>,
+    audit_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    last_audit_error: Mutex<Option<String>>,
     host: String,
     port: u16,
     empty_grace: Option<Duration>,
@@ -129,7 +137,12 @@ impl Ui {
         Ok((
             Arc::new(Ui {
                 config,
+                config_path: None,
                 git_env: Vec::new(),
+                audit_admission: tokio::sync::Mutex::new(()),
+                audit_in_flight: Arc::new(AtomicBool::new(false)),
+                audit_worker: Mutex::new(None),
+                last_audit_error: Mutex::new(None),
                 host: host.to_owned(),
                 port,
                 empty_grace: None,
@@ -160,6 +173,38 @@ impl Ui {
         self.empty_grace = Some(grace);
     }
 
+    /// The configuration file audits pass to their provider subprocess, when one was loaded.
+    pub fn set_config_path(&mut self, path: Option<PathBuf>) {
+        self.config_path = path;
+    }
+
+    fn audit_running(&self) -> bool {
+        self.audit_in_flight.load(Ordering::Acquire)
+            || sb_core::audit::is_running(&self.config.state_path)
+    }
+
+    fn tracked_audit_active(&self) -> bool {
+        let mut worker = self
+            .audit_worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if worker.as_ref().is_some_and(|handle| handle.is_finished()) {
+            *worker = None;
+        }
+        worker.is_some()
+    }
+
+    fn take_audit_worker(&self) -> Option<tokio::task::JoinHandle<()>> {
+        self.audit_worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+
+    fn cancel_deadline(&self) {
+        *self.deadline.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
     fn countdown(&self) -> html::Countdown {
         if self.empty_grace.is_none() {
             return html::Countdown::Disabled;
@@ -177,13 +222,16 @@ impl Ui {
         let ui = self.clone();
         // Serialize checks without holding the rendering lock during disk access.
         let _check = self.queue_check.lock().await;
+        let _admission = self.audit_admission.lock().await;
         blocking(move || {
             let pending = ui.options().and_then(|opts| {
                 let core = Core::open(opts).map_err(|e| e.to_string())?;
                 proposals::list_proposals(&core, true).map_err(|e| e.to_string())
             });
+            let audit_running = ui.audit_running();
+            let queue_empty = pending.is_ok_and(|queue| queue.is_empty());
             let mut deadline = ui.deadline.lock().unwrap_or_else(PoisonError::into_inner);
-            if pending.is_ok_and(|queue| queue.is_empty()) {
+            if !audit_running && queue_empty && !ui.audit_running() {
                 deadline.get_or_insert_with(|| Instant::now() + grace);
             } else {
                 *deadline = None;
@@ -201,7 +249,14 @@ impl Ui {
                 Some(end) => {
                     let left = end.saturating_duration_since(Instant::now());
                     if left.is_zero() {
-                        return;
+                        let _admission = self.audit_admission.lock().await;
+                        let ui = self.clone();
+                        let running = blocking(move || ui.audit_running()).await.unwrap_or(false);
+                        if !running {
+                            return;
+                        }
+                        deadline = None;
+                        continue;
                     }
                     left.min(poll)
                 }
@@ -497,6 +552,299 @@ async fn status_page(State(ui): State<Arc<Ui>>, headers: HeaderMap) -> Response 
     }
 }
 
+#[derive(Deserialize)]
+struct AuditQuery {
+    notice: Option<String>,
+}
+
+async fn audit_page(
+    State(ui): State<Arc<Ui>>,
+    headers: HeaderMap,
+    Query(query): Query<AuditQuery>,
+) -> Response {
+    let Some(csrf) = ui.session(&headers) else {
+        return forbidden();
+    };
+    let began = Instant::now();
+    let worker = ui.clone();
+    let loaded = blocking(move || -> Result<_, String> {
+        let settings =
+            audit::load_settings(&worker.config.state_path).map_err(|e| e.to_string())?;
+        let effective = audit::effective_settings(&worker.config, &settings).public();
+        let detected = audit::detect_providers(&worker.config);
+        let watermark =
+            audit::load_watermark(&worker.config.state_path).map_err(|e| e.to_string())?;
+        let history =
+            audit::load_run_history(&worker.config.state_path, 20).map_err(|e| e.to_string())?;
+        let proposal_states = worker
+            .options()
+            .ok()
+            .and_then(|opts| Core::open(opts).ok())
+            .and_then(|core| proposals::list_proposals(&core, false).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|proposal| (proposal.request_id, proposal.state))
+            .collect::<BTreeMap<_, _>>();
+        let running = worker.audit_running();
+        Ok((
+            detected,
+            settings,
+            effective,
+            watermark,
+            history,
+            proposal_states,
+            running,
+        ))
+    })
+    .await
+    .unwrap_or_else(|| Err("the worker failed".into()));
+    ui.record("audit", loaded.is_ok(), began);
+    match loaded {
+        Ok((detected, settings, effective, watermark, history, proposal_states, running)) => {
+            let notices = ui.notices.lock().unwrap_or_else(PoisonError::into_inner);
+            let notice = notices
+                .iter()
+                .find(|(key, _)| Some(key) == query.notice.as_ref())
+                .map(|(_, n)| n);
+            let body = html::audit_page(html::AuditView {
+                csrf: &csrf,
+                notice,
+                detected: &detected,
+                overrides: &settings,
+                effective: &effective,
+                configured_model: ui.config.audit.model.as_deref(),
+                watermark: &watermark,
+                runs: &history.runs,
+                unreadable_runs: &history.unreadable,
+                last_error: ui
+                    .last_audit_error
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
+                proposal_states: &proposal_states,
+                running,
+                countdown: ui.countdown(),
+            });
+            html(StatusCode::OK, body)
+        }
+        Err(e) => html(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            html::result_page("Audit unavailable", false, &e, ui.countdown()),
+        ),
+    }
+}
+
+fn store_notice(ui: &Ui, notice: html::Notice) -> Option<String> {
+    let key = random_token().ok()?;
+    let mut notices = ui.notices.lock().unwrap_or_else(PoisonError::into_inner);
+    if notices.len() == 64 {
+        notices.pop_front();
+    }
+    notices.push_back((key.clone(), notice));
+    Some(key)
+}
+
+fn redirect_with_notice(ui: &Ui, path: &str, notice: html::Notice) -> Response {
+    let Some(key) = store_notice(ui, notice) else {
+        return html(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            html::result_page(
+                "Audit unavailable",
+                false,
+                "Could not prepare the confirmation.",
+                ui.countdown(),
+            ),
+        );
+    };
+    see_other(&format!("{path}?notice={key}"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuditSettingsForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    effort: String,
+    #[serde(default)]
+    scope: String,
+}
+
+fn nonempty_trimmed(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+async fn audit_settings(
+    State(ui): State<Arc<Ui>>,
+    headers: HeaderMap,
+    Form(form): Form<AuditSettingsForm>,
+) -> Response {
+    if !post_allowed(&ui, &headers, &form.csrf) {
+        return forbidden();
+    }
+    let began = Instant::now();
+    let settings = AuditSettings {
+        provider: Some(form.provider.trim().to_owned()),
+        model: nonempty_trimmed(&form.model),
+        effort: nonempty_trimmed(&form.effort),
+        scope: Some(form.scope.trim().to_owned()),
+    };
+    let worker = ui.clone();
+    let saved = blocking(move || {
+        audit::save_settings(&worker.config.state_path, &worker.config, &settings)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .unwrap_or_else(|| Err("the worker failed".into()));
+    let notice = match saved {
+        Ok(()) => html::Notice {
+            ok: true,
+            message: "Audit settings saved.".to_owned(),
+        },
+        Err(error) => html::Notice {
+            ok: false,
+            message: format!("Could not save audit settings. {error}"),
+        },
+    };
+    ui.record("audit_settings", notice.ok, began);
+    redirect_with_notice(&ui, "/audit", notice)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuditRunForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    force: Option<String>,
+}
+
+struct AuditInFlightGuard(Arc<AtomicBool>);
+
+impl Drop for AuditInFlightGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn spawn_audit(
+    ui: Arc<Ui>,
+    forced: bool,
+    lock: audit::AuditLock,
+    guard: AuditInFlightGuard,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let worker = ui.clone();
+        let joined = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            let mut request = AuditRunRequest::new("ui");
+            request.forced = forced;
+            request.config_path = worker.config_path.clone();
+            if let Err(error) = audit::run_with_lock(&worker.config, &request, lock) {
+                let message = audit::redact_home_paths(&error.to_string());
+                *worker
+                    .last_audit_error
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(message);
+            }
+        })
+        .await;
+        if joined.is_err() {
+            let mut last_error = ui
+                .last_audit_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if last_error.is_none() {
+                *last_error = Some("the audit worker failed unexpectedly".to_owned());
+            }
+        }
+        ui.refresh_deadline().await;
+    })
+}
+
+enum AuditAdmission {
+    Started,
+    AlreadyRunning,
+    Failed(String),
+}
+
+async fn audit_run(
+    State(ui): State<Arc<Ui>>,
+    headers: HeaderMap,
+    Form(form): Form<AuditRunForm>,
+) -> Response {
+    if !post_allowed(&ui, &headers, &form.csrf) {
+        return forbidden();
+    }
+    let began = Instant::now();
+    let forced = matches!(
+        form.force.as_deref().map(str::trim),
+        Some("1") | Some("true")
+    );
+    let outcome = {
+        let _admission = ui.audit_admission.lock().await;
+        if ui.audit_in_flight.load(Ordering::Acquire) || ui.tracked_audit_active() {
+            AuditAdmission::AlreadyRunning
+        } else {
+            let state_path = ui.config.state_path.clone();
+            let locked = match blocking(move || audit::try_lock(&state_path)).await {
+                Some(result) => result.map_err(|error| error.to_string()),
+                None => Err("the worker failed".to_owned()),
+            };
+            match locked {
+                Ok(None) => AuditAdmission::AlreadyRunning,
+                Err(error) => AuditAdmission::Failed(error),
+                Ok(Some(lock)) => {
+                    ui.audit_in_flight.store(true, Ordering::Release);
+                    let guard = AuditInFlightGuard(ui.audit_in_flight.clone());
+                    *ui.last_audit_error
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = None;
+                    ui.cancel_deadline();
+                    let handle = spawn_audit(ui.clone(), forced, lock, guard);
+                    *ui.audit_worker
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(handle);
+                    AuditAdmission::Started
+                }
+            }
+        }
+    };
+    let (started, notice) = match outcome {
+        AuditAdmission::Started => (
+            true,
+            html::Notice {
+                ok: true,
+                message: "Audit started in the background. Refresh this page to check progress, or open Proposals once complete.".to_owned(),
+            },
+        ),
+        AuditAdmission::AlreadyRunning => (
+            false,
+            html::Notice {
+                ok: false,
+                message: "An audit is already running.".to_owned(),
+            },
+        ),
+        AuditAdmission::Failed(error) => (
+            false,
+            html::Notice {
+                ok: false,
+                message: format!(
+                    "Could not start the audit. {}",
+                    audit::redact_home_paths(&error)
+                ),
+            },
+        ),
+    };
+    ui.record("audit_run", started, began);
+    redirect_with_notice(&ui, "/audit", notice)
+}
+
 /// The session's CSRF token when the request is an authenticated `POST` from an allowed origin.
 fn post_allowed(ui: &Ui, headers: &HeaderMap, form_csrf: &str) -> bool {
     let origin_ok = headers
@@ -677,6 +1025,9 @@ pub fn router(ui: Arc<Ui>) -> Router {
         .route("/proposals", get(proposals_page))
         .route("/proposals/{id}", get(proposal_page))
         .route("/status", get(status_page))
+        .route("/audit", get(audit_page))
+        .route("/audit/settings", post(audit_settings))
+        .route("/audit/run", post(audit_run))
         .route("/proposals/{id}/approve", post(approve))
         .route("/proposals/{id}/reject", post(reject))
         .route(
@@ -714,17 +1065,23 @@ pub async fn serve(
 ) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::from_std(listener)?;
     let monitor = ui.clone();
-    if monitor.empty_grace.is_some() {
+    let worker = ui.clone();
+    let result = if monitor.empty_grace.is_some() {
         let deadline = monitor.refresh_deadline().await;
-        return axum::serve(listener, router(ui))
+        axum::serve(listener, router(ui))
             .with_graceful_shutdown(async move {
                 tokio::select! { _ = shutdown => (), _ = monitor.wait_until_empty(deadline) => () }
             })
-            .await;
+            .await
+    } else {
+        axum::serve(listener, router(ui))
+            .with_graceful_shutdown(shutdown)
+            .await
+    };
+    if let Some(handle) = worker.take_audit_worker() {
+        let _ = handle.await;
     }
-    axum::serve(listener, router(ui))
-        .with_graceful_shutdown(shutdown)
-        .await
+    result
 }
 
 fn open_link(settings: &sb_core::config::UiConfig, url: &str) -> io::Result<tokio::process::Child> {
@@ -763,16 +1120,35 @@ async fn close_window(child: &mut tokio::process::Child) -> io::Result<()> {
     Ok(())
 }
 
+/// How one viewer process binds, opens and shuts down.
+#[derive(Debug, Clone, Copy)]
+pub struct RunOptions<'a> {
+    /// Fixed loopback host, or `None` for the per-launch address.
+    pub bind_host: Option<&'a str>,
+    /// Port to bind; zero asks the operating system.
+    pub port: u16,
+    /// Send the one-time link to the configured opener.
+    pub open: bool,
+    /// Whether the interactive-terminal guard passed.
+    pub terminal: bool,
+    /// Close after the approval queue has stayed empty for its grace period.
+    pub until_empty: bool,
+}
+
 /// Bind the viewer, deliver its bootstrap link and serve until shutdown.
 pub fn run(
     config: Config,
-    bind_host: Option<&str>,
-    port: u16,
-    open: bool,
-    terminal: bool,
-    until_empty: bool,
+    config_path: Option<PathBuf>,
+    options: RunOptions<'_>,
     out: &mut dyn std::io::Write,
 ) -> Result<(), UiError> {
+    let RunOptions {
+        bind_host,
+        port,
+        open,
+        terminal,
+        until_empty,
+    } = options;
     let (host, listener) = match bind_host {
         Some(host) => (host.to_owned(), bind(host, port)?),
         None => {
@@ -788,6 +1164,9 @@ pub fn run(
     };
     let port = listener.local_addr()?.port();
     let (mut ui, token) = Ui::on_host(config, &host, port)?;
+    Arc::get_mut(&mut ui)
+        .expect("fresh Arc")
+        .set_config_path(config_path);
     if until_empty {
         Arc::get_mut(&mut ui)
             .expect("fresh Arc")

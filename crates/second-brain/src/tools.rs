@@ -10,6 +10,29 @@ use sb_core::{context, health, history, rules, session};
 use sb_search::{PullOutcome, PullRequest, SearchRequest, Services};
 use serde_json::{Value as Json, json};
 
+/// Whether this process is an audit subprocess. A truthy value is non-empty, not `0`, and not
+/// ASCII case-insensitive `false`.
+pub fn audit_mode_env() -> bool {
+    std::env::var("SECOND_BRAIN_AUDIT")
+        .is_ok_and(|v| !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false"))
+}
+
+/// The audit run id exported to an audit subprocess, when it has the safe run-id shape.
+pub fn audit_run_id_env() -> Option<String> {
+    std::env::var("SECOND_BRAIN_AUDIT_RUN_ID")
+        .ok()
+        .filter(|id| valid_run_id(id))
+}
+
+/// Whether `id` is safe to use as an audit run id (`^[A-Za-z0-9._-]{1,80}$`).
+pub fn valid_run_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 80
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// What a command produced.
 pub enum Output {
     Done(Json),
@@ -87,6 +110,10 @@ pub struct Ctx {
     pub services: Services,
     pub transport: Transport,
     pub client: Client,
+    /// Whether writes of this process must be proposal-only.
+    pub audit_mode: bool,
+    /// The audit run this process belongs to, when the provider launched one.
+    pub audit_run_id: Option<String>,
 }
 
 impl Ctx {
@@ -97,6 +124,8 @@ impl Ctx {
             services: Services::new(),
             transport: Transport::Cli,
             client: Client::Cli,
+            audit_mode: audit_mode_env(),
+            audit_run_id: audit_run_id_env(),
         }
     }
 
@@ -119,7 +148,11 @@ impl Ctx {
     }
 
     pub fn options(&self) -> Result<CoreOptions, Failure> {
-        Ok(CoreOptions::from_config(&self.config)?)
+        let mut opts = CoreOptions::from_config(&self.config)?;
+        if self.audit_mode {
+            opts.gate_all_writes = true;
+        }
+        Ok(opts)
     }
 
     pub fn settings(&self) -> Settings {
@@ -206,9 +239,30 @@ pub fn write(ctx: &Ctx, request: &WriteRequest) -> Result<Output, Failure> {
     })
 }
 
+#[allow(dead_code)] // Kept as the ordinary public helper; audit-aware callers use propose_with.
 pub fn propose(ctx: &Ctx, request: &WriteRequest) -> Result<Output, Failure> {
+    propose_with(ctx, request, false)
+}
+
+/// [`propose`], optionally forcing every path through `manual_review`. Audit subprocesses are
+/// always forced so they can never turn a routine write into an unreviewed commit.
+pub fn propose_with(
+    ctx: &Ctx,
+    request: &WriteRequest,
+    manual_review: bool,
+) -> Result<Output, Failure> {
     let who = session::current(ctx.session.as_deref());
-    let outcome = proposals::propose(&ctx.core()?, request, &who)?;
+    let audit_run_id = ctx
+        .audit_mode
+        .then_some(ctx.audit_run_id.as_deref())
+        .flatten();
+    let outcome = proposals::propose_with_audit(
+        &ctx.core()?,
+        request,
+        &who,
+        manual_review || ctx.audit_mode,
+        audit_run_id,
+    )?;
     Ok(proposal_output(&ctx.config, outcome))
 }
 

@@ -6,20 +6,20 @@
 
 | # | Tool | Profiles | Summary |
 |---|---|---|---|
-| 1 | `search_vault` | read-only, full | Stage-1 hybrid search (BM25 lanes, structural graph PPR, optional vectors). |
-| 2 | `list_documents` | read-only, full | List documents under a Vault area or folder in path order, with path, role, title and filtered total. |
-| 3 | `pull_note` | read-only, full | Stage-2 reader: a whole document (up to 64 KiB, with revision, committed flag and links), one section by breadcrumb, or a 1-based inclusive line span. |
-| 4 | `context` | read-only, full | Without owner: the owners, pending proposals and open followups. |
-| 5 | `rules` | read-only, full | Role cards and ordered rule paths for one or more documents. |
-| 6 | `history` | read-only, full | A document's commits, newest first, across moves and retirements. |
-| 7 | `health` | read-only, full | Errors and advisories (stale verification, stale slices, document size, broken anchors, orphan notes, open followups) and informational sizes for protected documents, for the Vault or one owner. |
+| 1 | `search_vault` | read-only, full, audit | Stage-1 hybrid search (BM25 lanes, structural graph PPR, optional vectors). |
+| 2 | `list_documents` | read-only, full, audit | List documents under a Vault area or folder in path order, with path, role, title and filtered total. |
+| 3 | `pull_note` | read-only, full, audit | Stage-2 reader: a whole document (up to 64 KiB, with revision, committed flag and links), one section by breadcrumb, or a 1-based inclusive line span. |
+| 4 | `context` | read-only, full, audit | Without owner: the owners, pending proposals and open followups. |
+| 5 | `rules` | read-only, full, audit | Role cards and ordered rule paths for one or more documents. |
+| 6 | `history` | read-only, full, audit | A document's commits, newest first, across moves and retirements. |
+| 7 | `health` | read-only, full, audit | Errors and advisories (stale verification, stale slices, document size, broken anchors, orphan notes, open followups) and informational sizes for protected documents, for the Vault or one owner. |
 | 8 | `write` | full | Atomically judge and commit a change set (put, move, delete) built on the revisions you read; updates the index synchronously and returns the receipt with role-specific size advisories and information. |
-| 9 | `propose` | full | Submit a gated change set for the human owner's review: stores the full diff (explicit changes and computed inbound link rewrites) as a pending proposal. |
+| 9 | `propose` | full, audit | Submit a gated change set for the human owner's review: stores the full diff (explicit changes and computed inbound link rewrites) as a pending proposal. |
 | 10 | `withdraw` | full | Withdraw your pending proposal or close your open followups for a refused write. |
 
 ## `search_vault`
 
-Profiles: `read-only`, `full`
+Profiles: `read-only`, `full`, `audit`
 
 Stage-1 hybrid search (BM25 lanes, structural graph PPR, optional vectors). Returns compact previews with revision, best_section, route and outbound_links; never full bodies. Follow up with pull_note.
 
@@ -86,7 +86,7 @@ Input schema:
 
 ## `list_documents`
 
-Profiles: `read-only`, `full`
+Profiles: `read-only`, `full`, `audit`
 
 List documents under a Vault area or folder in path order, with path, role, title and filtered total. Pass next_offset as offset until it is null.
 
@@ -134,7 +134,7 @@ Input schema:
 
 ## `pull_note`
 
-Profiles: `read-only`, `full`
+Profiles: `read-only`, `full`, `audit`
 
 Stage-2 reader: a whole document (up to 64 KiB, with revision, committed flag and links), one section by breadcrumb, or a 1-based inclusive line span. Pass the revision from search_vault to detect stale spans.
 
@@ -174,7 +174,7 @@ Input schema:
 
 ## `context`
 
-Profiles: `read-only`, `full`
+Profiles: `read-only`, `full`, `audit`
 
 Without owner: the owners, pending proposals and open followups. With owner (Projects/<p>, a project slug, or System): its hub, running slices, open plans, recent logs and health summary.
 
@@ -194,7 +194,7 @@ Input schema:
 
 ## `rules`
 
-Profiles: `read-only`, `full`
+Profiles: `read-only`, `full`, `audit`
 
 Role cards and ordered rule paths for one or more documents. Each rule file is followed by its listed parts. The shared files object includes each path once. Known revisions are marked omitted.
 
@@ -228,7 +228,7 @@ Input schema:
 
 ## `history`
 
-Profiles: `read-only`, `full`
+Profiles: `read-only`, `full`, `audit`
 
 A document's commits, newest first, across moves and retirements.
 
@@ -257,7 +257,7 @@ Input schema:
 
 ## `health`
 
-Profiles: `read-only`, `full`
+Profiles: `read-only`, `full`, `audit`
 
 Errors and advisories (stale verification, stale slices, document size, broken anchors, orphan notes, open followups) and informational sizes for protected documents, for the Vault or one owner.
 
@@ -424,9 +424,9 @@ Input schema:
 
 ## `propose`
 
-Profiles: `full`
+Profiles: `full`, `audit`
 
-Submit a gated change set for the human owner's review: stores the full diff (explicit changes and computed inbound link rewrites) as a pending proposal. Refuses approval_not_needed when write would commit it directly.
+Submit a gated change set for the human owner's review: stores the full diff (explicit changes and computed inbound link rewrites) as a pending proposal. Routine changes refuse approval_not_needed unless manual_review is true, [governance] gate_all_writes is true, or audit mode is active.
 
 Input schema:
 
@@ -535,6 +535,11 @@ Input schema:
       "maxItems": 100,
       "minItems": 1,
       "type": "array"
+    },
+    "manual_review": {
+      "default": false,
+      "description": "Route even ungated changes through human review (manual_review approval).",
+      "type": "boolean"
     },
     "observed": {
       "description": "Optional observation date, YYYY-MM-DD.",

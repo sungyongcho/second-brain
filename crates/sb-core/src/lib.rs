@@ -22,6 +22,7 @@
 //!   its trailer, its cache and whether a checkout holds unrecorded work.
 //! - [`scaffold`][]: embedded starter templates.
 
+pub mod audit;
 pub mod config;
 pub mod context;
 pub mod digest;

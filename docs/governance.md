@@ -55,7 +55,16 @@ in the Vault's history, and `status` lists the reasons of the last 7 days
 
 `propose` judges the change set like a write and stores a versioned diff manifest in
 `state.sqlite`: every explicit change, every inbound wikilink rewrite Core computed, the affected
-paths and the approval kinds of each. It refuses `approval_not_needed` when nothing is gated.
+paths and the approval kinds of each. It refuses `approval_not_needed` when nothing is gated,
+unless the caller explicitly asks for review with `second-brain propose --manual-review` or the
+MCP `propose` argument `manual_review: true`; the manifest then carries `manual_review` and even
+a routine change waits for the owner.
+
+`second-brain mcp --profile audit` serves the read tools plus `propose`, never `write` or
+`withdraw`, and forces every proposal through `manual_review`. A proposal made for an audit run
+carries that run's id as `audit_run_id` in its diff manifest. Replaying the same request id and
+input digest is a replay only when the stored `manual_review` flag and `audit_run_id` also match;
+a mismatch refuses `request_conflict` instead of silently reusing a proposal routed differently.
 `approve` (terminal) and the viewer recompute the manifest under the writer lock and refuse
 `stale` on any drift; the commit carries `Approved: tty|ui` and `Proposal-Id` trailers and
 settles the proposal, the request ledger and the followups in one `state.sqlite` transaction.
@@ -65,7 +74,7 @@ open followups left behind for that session and a settled proposal, recording `s
 A session can withdraw its own refused write by full request ID and give a one-line reason
 that is recorded on each open followup it closes. A transient refusal leaves the proposal pending and its followups open.
 `approve`, `reject` and `ui` refuse `human_presence_required` when a coding-agent marker (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION`,
-`T3_AGENT`, `CURSOR_AGENT`, `DEVIN_SESSION`, `CI`) is set. All three require terminals on stdin and stdout by default.
+`T3_AGENT`, `CURSOR_AGENT`, `DEVIN_SESSION`, `CI`, `SECOND_BRAIN_AUDIT`) is set. All three require terminals on stdin and stdout by default.
 Only the viewer can opt out with `[ui] without_terminal`. The `approve` command also asks for the proposal
 id for a single approval. With `approve --all`, review the list and type its count. Each
 proposal gets its own decision, oldest first. An earlier commit can make a later proposal
@@ -129,10 +138,29 @@ or open an individual request. At `/proposals/{id}`, review its position, paths 
 move to a neighboring request, or approve or reject it. A decision redirects to the next pending
 request, wrapping to the oldest when needed. The destination shows the outcome, including Core's
 reason for a refusal. When the queue is empty, the redirect opens the overview and
-`--until-empty` starts its five-second countdown.
+`--until-empty` starts its five-second countdown. A running audit pauses that countdown; when the
+audit finishes, the empty queue's countdown starts or resumes from a fresh check.
 
 `/status` shows recent commits, 7- and
 30-day activity, top-read and never-read notes, graph counts and health findings.
+
+`/audit` shows semantic-drift audit provider discovery, the effective provider, model, effort,
+scope and timeout, the last completed audit baseline, the safe settings a browser may write, and
+up to twenty recent runs. Unreadable run files are skipped with a warning instead of breaking the
+page, and a manual run that fails before its run record exists leaves a redacted error banner.
+With an incremental scope the page shows **Run incremental audit** and **Force run**; with a full
+scope it shows **Run full audit**. `POST /audit/run` serializes admission, takes `audit.lock`
+synchronously before its redirect and spawns no worker when the lock is already held. The worker
+is tracked while it runs, and viewer shutdown waits for it rather than abandoning the lock and
+run record. The settings form accepts only provider, model, effort and scope. Custom commands,
+`extra_args` and timeouts remain in `config.toml` only. When a run creates proposals, its row
+links each pending proposal id to its review page. A settled proposal id is labeled with its
+final state (`committed`, `withdrawn` or `refused`) without a dead review link. The page never
+edits a provider command or reveals its arguments. A daily systemd user timer can run the same
+audit outside the viewer; install
+[`deploy/second-brain-audit.service`](../deploy/second-brain-audit.service) and
+[`deploy/second-brain-audit.timer`](../deploy/second-brain-audit.timer). On an unchanged day the
+timer exits after the fingerprint check without invoking a provider.
 
 Every page links the README mark as its icon. The viewer serves it without a session at
 `GET /static/logo.svg`, under the same host check and cache policy as its stylesheet.

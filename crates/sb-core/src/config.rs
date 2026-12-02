@@ -14,6 +14,12 @@
 //! [governance]                         # optional
 //! gate_all_writes = false
 //!
+//! [audit]                              # optional: semantic drift audits
+//! provider = "auto"                    # auto, a built-in provider, or custom
+//! scope = "incremental"                # incremental or full
+//! timeout_secs = 900
+//! max_history = 30
+//!
 //! [ui]                                 # optional: the native approval viewer
 //! without_terminal = false             # open the link privately when either stream is not a tty
 //! open = []                            # or a program and arguments containing {url}
@@ -92,6 +98,109 @@ pub struct Governance {
     pub on_proposal: Vec<String>,
 }
 
+fn default_audit_provider() -> String {
+    "auto".to_owned()
+}
+
+fn default_audit_scope() -> String {
+    "incremental".to_owned()
+}
+
+fn default_audit_timeout() -> u64 {
+    900
+}
+
+fn default_audit_history() -> usize {
+    30
+}
+
+/// The `[audit]` table: the semantic drift audit's safe defaults. Only this file may name a
+/// custom command or extra arguments; the UI-facing settings never do.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuditConfig {
+    #[serde(default = "default_audit_provider")]
+    pub provider: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    #[serde(default = "default_audit_scope")]
+    pub scope: String,
+    pub extra_args: Vec<String>,
+    pub command: Vec<String>,
+    #[serde(default = "default_audit_timeout")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_audit_history")]
+    pub max_history: usize,
+}
+
+impl Default for AuditConfig {
+    fn default() -> AuditConfig {
+        AuditConfig {
+            provider: default_audit_provider(),
+            model: None,
+            effort: None,
+            scope: default_audit_scope(),
+            extra_args: Vec::new(),
+            command: Vec::new(),
+            timeout_secs: default_audit_timeout(),
+            max_history: default_audit_history(),
+        }
+    }
+}
+
+/// Checks a provider-independent audit model name: 1 to 128 ASCII characters, the first
+/// alphanumeric so it can never become a leading-dash option, the rest letters, digits or
+/// `. _ : / @ # -` without whitespace or control characters.
+pub fn validate_audit_model(model: &str) -> Result<(), String> {
+    if model.is_empty() || model.len() > 128 || !model.is_ascii() {
+        return Err("must hold 1 to 128 ASCII characters".to_owned());
+    }
+    let mut chars = model.chars();
+    if !chars.next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+        return Err("must start with an ASCII letter or digit".to_owned());
+    }
+    if !chars
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '@' | '#' | '-'))
+    {
+        return Err("may hold only ASCII letters, digits and . _ : / @ # -".to_owned());
+    }
+    Ok(())
+}
+
+/// Checks an audit provider id.
+pub fn validate_audit_provider(provider: &str) -> Result<(), String> {
+    if provider == "auto"
+        || provider == "custom"
+        || ["codex", "claude-code", "devin", "antigravity", "opencode"].contains(&provider)
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "{provider:?} is not auto, a built-in provider, or custom"
+        ))
+    }
+}
+
+/// Checks an audit effort level.
+pub fn validate_audit_effort(effort: &str) -> Result<(), String> {
+    if ["low", "medium", "high", "xhigh", "max"].contains(&effort) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{effort:?} is not low, medium, high, xhigh, or max"
+        ))
+    }
+}
+
+/// Checks an audit scope.
+pub fn validate_audit_scope(scope: &str) -> Result<(), String> {
+    if ["incremental", "full"].contains(&scope) {
+        Ok(())
+    } else {
+        Err(format!("{scope:?} is not incremental or full"))
+    }
+}
+
 /// How the native viewer presents the one-time link.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -157,6 +266,8 @@ struct Raw {
     allow_non_exchange_rename: Option<bool>,
     vault: Option<VaultConfig>,
     governance: Option<Governance>,
+    #[serde(default)]
+    audit: AuditConfig,
     ui: Option<UiConfig>,
     record: Option<RecordConfig>,
 }
@@ -177,6 +288,7 @@ pub struct Config {
     pub allow_non_exchange_rename: bool,
     pub vault: VaultConfig,
     pub governance: Governance,
+    pub audit: AuditConfig,
     pub ui: UiConfig,
     pub record: RecordConfig,
 }
@@ -345,6 +457,7 @@ impl Config {
                 allow_non_exchange_rename: None,
                 vault: None,
                 governance: None,
+                audit: AuditConfig::default(),
                 ui: None,
                 record: None,
             },
@@ -412,6 +525,46 @@ impl Config {
                 "the program name is empty",
             ));
         }
+        let audit = raw.audit;
+        validate_audit_provider(&audit.provider).map_err(|e| invalid("audit.provider", e))?;
+        if let Some(model) = &audit.model {
+            validate_audit_model(model).map_err(|e| invalid("audit.model", e))?;
+        }
+        if let Some(effort) = &audit.effort {
+            validate_audit_effort(effort).map_err(|e| invalid("audit.effort", e))?;
+        }
+        validate_audit_scope(&audit.scope).map_err(|e| invalid("audit.scope", e))?;
+        if audit.extra_args.iter().any(|a| a.contains('\0')) {
+            return Err(invalid("audit.extra_args", "an argument contains NUL"));
+        }
+        if audit.command.iter().any(|a| a.contains('\0')) {
+            return Err(invalid("audit.command", "an argument contains NUL"));
+        }
+        if audit
+            .command
+            .first()
+            .is_some_and(|program| program.trim().is_empty())
+        {
+            return Err(invalid("audit.command", "the program name is empty"));
+        }
+        if audit.provider == "custom" && audit.command.is_empty() {
+            return Err(invalid(
+                "audit.command",
+                "provider custom needs a non-empty command in config.toml",
+            ));
+        }
+        if !(30..=7200).contains(&audit.timeout_secs) {
+            return Err(invalid(
+                "audit.timeout_secs",
+                format!("{} is outside 30..=7200", audit.timeout_secs),
+            ));
+        }
+        if !(1..=200).contains(&audit.max_history) {
+            return Err(invalid(
+                "audit.max_history",
+                format!("{} is outside 1..=200", audit.max_history),
+            ));
+        }
         let mut record = raw.record.unwrap_or_default();
         for file in &mut record.instruction_files {
             *file = checked_path("record.instruction_files", file)?;
@@ -440,6 +593,7 @@ impl Config {
             allow_non_exchange_rename: raw.allow_non_exchange_rename.unwrap_or(false),
             vault: raw.vault.unwrap_or_default(),
             governance,
+            audit,
             ui,
             record,
         };
@@ -512,6 +666,7 @@ mod tests {
         assert_eq!((c.context_max_logs, c.context_max_bytes), (10, 24576));
         assert!(!c.embed && !c.allow_non_exchange_rename && !c.governance.gate_all_writes);
         assert!(c.governance.on_proposal.is_empty());
+        assert_eq!(c.audit, AuditConfig::default());
         assert_eq!(c.ui, UiConfig::default());
         assert!(c.vault.sign_in_providers.is_empty());
         assert_eq!(c.judge_rules().unwrap().providers.len(), 4);
@@ -633,6 +788,58 @@ instruction_files = ["/srv/agents/AGENTS.md", "/srv/my agents/CLAUDE.md"]
             ),
             ("refuse", "warn", "off")
         );
+    }
+
+    #[test]
+    fn audit_settings_are_validated() {
+        let valid = r#"
+vault_path = "/srv/vault"
+
+[audit]
+provider = "custom"
+model = "model-1.0:/@#_"
+effort = "xhigh"
+scope = "full"
+extra_args = ["--safe"]
+command = ["audit-program", "--flag"]
+timeout_secs = 30
+max_history = 200
+"#;
+        let c = Config::parse(valid, &env()).unwrap();
+        assert_eq!(c.audit.provider, "custom");
+        assert_eq!(c.audit.model.as_deref(), Some("model-1.0:/@#_"));
+        assert_eq!(c.audit.effort.as_deref(), Some("xhigh"));
+        assert_eq!(c.audit.scope, "full");
+        assert_eq!(c.audit.extra_args, ["--safe"]);
+        assert_eq!(c.audit.command, ["audit-program", "--flag"]);
+        assert_eq!(c.audit.timeout_secs, 30);
+        assert_eq!(c.audit.max_history, 200);
+
+        let err = |entry: &str| {
+            Config::parse(&format!("vault_path = '/v'\n[audit]\n{entry}"), &env())
+                .unwrap_err()
+                .to_string()
+        };
+        for bad in [
+            "provider = 'bad'",
+            "provider = 'custom'",
+            "model = '-rf'",
+            "model = ''",
+            "model = 'white space'",
+            "effort = 'extreme'",
+            "scope = 'changed'",
+            "timeout_secs = 29",
+            "timeout_secs = 7201",
+            "max_history = 0",
+            "max_history = 201",
+            "command = ['  ']",
+        ] {
+            assert!(err(bad).contains("audit."), "{bad}: {}", err(bad));
+        }
+        assert!(err("unknown = true").contains("unknown field `unknown`"));
+        assert!(validate_audit_model("model").is_ok());
+        assert!(validate_audit_model("-model").is_err());
+        assert!(validate_audit_model(&"a".repeat(129)).is_err());
     }
 
     #[test]

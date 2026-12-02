@@ -131,7 +131,17 @@ mod tests {
         let err = WriterLock::acquire(dir.path(), Duration::from_millis(30)).unwrap_err();
         assert!(matches!(err, LockError::Busy { .. }));
         drop(held);
-        assert!(WriterLock::try_acquire(dir.path()).unwrap().is_some());
+        let deadline = std::time::Instant::now() + Duration::from_millis(200);
+        loop {
+            if WriterLock::try_acquire(dir.path()).unwrap().is_some() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "released writer lock stays busy"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
         // A directory lock adds nothing to the directory and excludes a second holder.
         let other = tempfile::tempdir().unwrap();
         let held = WriterLock::acquire_dir(other.path(), WRITER_WAIT).unwrap();

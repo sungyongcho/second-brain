@@ -18,6 +18,7 @@
 //! The two gates, `hook stop` and `hook pre-push`, never fail: whatever goes wrong, a wrong
 //! argument and a panic included, they print a warning and let the turn end or the push pass.
 
+mod audit;
 mod backup;
 mod bulk;
 mod doctor;
@@ -232,10 +233,23 @@ enum Command {
         #[arg(long)]
         rebuild: bool,
     },
+    /// Run or configure semantic drift audits. With no subcommand, `run` is the default.
+    #[command(args_conflicts_with_subcommands = true)]
+    Audit {
+        #[command(subcommand)]
+        action: Option<audit::AuditAction>,
+        #[command(flatten)]
+        run: audit::RunArgs,
+    },
     /// Commit a change set: a JSON request, or `-` to read it from stdin.
     Write { request: String },
     /// Submit a gated change set for the owner's review: a JSON request, or `-` for stdin.
-    Propose { request: String },
+    Propose {
+        request: String,
+        /// Route even ungated changes through human review.
+        #[arg(long)]
+        manual_review: bool,
+    },
     /// Withdraw this session’s pending proposal or open followups for a refused write.
     Withdraw { id: String, reason: String },
     /// List pending proposals or show one proposal's diff.
@@ -354,6 +368,9 @@ enum Command {
     Mcp {
         #[arg(long, value_enum, default_value_t = mcp::Profile::Full)]
         profile: mcp::Profile,
+        /// Attribute proposals of an audit-profile server to this audit run.
+        #[arg(long, value_name = "ID", value_parser = parse_audit_run_id)]
+        audit_run_id: Option<String>,
     },
     /// Encode indexed chunks that have no vector yet (`embed` builds only).
     EmbedPending {
@@ -366,6 +383,14 @@ enum Command {
         #[arg(long)]
         offline: bool,
     },
+}
+
+fn parse_audit_run_id(text: &str) -> Result<String, String> {
+    if tools::valid_run_id(text) {
+        Ok(text.to_owned())
+    } else {
+        Err("must match ^[A-Za-z0-9._-]{1,80}$".to_owned())
+    }
 }
 
 fn parse_lines(text: &str) -> Result<(usize, usize), String> {
@@ -412,10 +437,35 @@ fn default_config_path() -> Option<PathBuf> {
         .map(|h| h.join(".config/second-brain/config.toml"))
 }
 
+/// Whether this invocation is part of an audit provider subprocess. In that context the exact
+/// exported Vault and state paths win over ambient configuration unless the corresponding CLI
+/// flag was explicitly passed.
+fn audit_context(cli: &Cli) -> bool {
+    tools::audit_mode_env()
+        || matches!(&cli.command, Command::Mcp { profile, .. } if *profile == mcp::Profile::Audit)
+}
+
+fn audit_env_path(name: &str) -> Result<Option<PathBuf>, Failure> {
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .map(|p| absolute(&p))
+        .transpose()
+}
+
 fn load_config(cli: &Cli) -> Result<Config, Failure> {
     let env = Environment::from_process();
-    let vault = cli.vault.as_deref().map(absolute).transpose()?;
-    let state = cli.state.as_deref().map(absolute).transpose()?;
+    let audit = audit_context(cli);
+    let mut vault = cli.vault.as_deref().map(absolute).transpose()?;
+    let mut state = cli.state.as_deref().map(absolute).transpose()?;
+    if audit {
+        if vault.is_none() {
+            vault = audit_env_path("SECOND_BRAIN_VAULT")?;
+        }
+        if state.is_none() {
+            state = audit_env_path("SECOND_BRAIN_STATE")?;
+        }
+    }
     if let Some(path) = &cli.config {
         return Ok(Config::load(path, &env)?.with_paths(vault.as_deref(), state.as_deref())?);
     }
@@ -437,7 +487,7 @@ fn load_config(cli: &Cli) -> Result<Config, Failure> {
             ),
         ));
     }
-    Ok(Config::load(&path, &env)?.with_paths(None, state.as_deref())?)
+    Ok(Config::load(&path, &env)?.with_paths(vault.as_deref(), state.as_deref())?)
 }
 
 fn read_request(arg: &str) -> Result<String, Failure> {
@@ -662,7 +712,18 @@ fn run(cli: &Cli) -> Result<Printed, Failure> {
                 Ok(record::status(&config, repo.as_deref(), *all)?.into())
             }
             RecordAction::Skip { reason, repo } => {
-                Ok(record::skip(&ctx_of(cli, &config), reason, repo.as_deref())?.into())
+                let ctx = ctx_of(cli, &config);
+                if ctx.audit_mode {
+                    return Ok(Output::Refused(
+                        Refusal::new(
+                            RefusalCode::ApprovalRequired,
+                            "record skip is disabled during an audit",
+                        )
+                        .to_json(),
+                    )
+                    .into());
+                }
+                Ok(record::skip(&ctx, reason, repo.as_deref())?.into())
             }
         },
         Command::CheckConfig => {
@@ -690,12 +751,16 @@ fn run(cli: &Cli) -> Result<Printed, Failure> {
             )?
             .into())
         }
-        Command::Propose { request } => {
+        Command::Audit { action, run: args } => audit::execute(&config, cli, action.as_ref(), args),
+        Command::Propose {
+            request,
+            manual_review,
+        } => {
             let request = tools::parse_request(
                 serde_json::from_str(&read_request(request)?)
                     .map_err(|e| Failure::new("invalid_request", e))?,
             )?;
-            Ok(tools::propose(&ctx_of(cli, &config), &request)?.into())
+            Ok(tools::propose_with(&ctx_of(cli, &config), &request, *manual_review)?.into())
         }
         Command::Withdraw { id, reason } => {
             Ok(tools::withdraw(&ctx_of(cli, &config), id, reason)?.into())
@@ -945,6 +1010,18 @@ fn version() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Whether an audit command is strictly a dry run and therefore must not write metrics.
+fn audit_dry_run(command: &Command) -> bool {
+    match command {
+        Command::Audit { action, run } => match action {
+            Some(audit::AuditAction::Run { args }) => args.dry_run,
+            None => run.dry_run,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// The telemetry name of a command; `None` for commands that are not counted here (before
 /// configuration, or counted by their own server).
 fn tool_name(command: &Command) -> Option<&'static str> {
@@ -964,6 +1041,7 @@ fn tool_name(command: &Command) -> Option<&'static str> {
         Command::Project { .. } => "project",
         Command::Record { .. } => "record",
         Command::Backup { .. } => "backup",
+        Command::Audit { .. } => "audit",
         // The index-only path stays free of any write.
         Command::Context {
             index_only: true, ..
@@ -1029,13 +1107,23 @@ fn ui(cli: &Cli, bind: Option<&str>, port: u16, open: bool, until_empty: bool) -
         print(&refusal.to_json(), cli.json, false);
         return ExitCode::FAILURE;
     }
+    let config_path = match audit::config_file(cli) {
+        Ok(path) => path,
+        Err(failure) => {
+            print(&failure.to_json(), cli.json, true);
+            return ExitCode::FAILURE;
+        }
+    };
     match sb_ui::run(
         config,
-        bind,
-        port,
-        open,
-        terminal,
-        until_empty,
+        config_path,
+        sb_ui::RunOptions {
+            bind_host: bind,
+            port,
+            open,
+            terminal,
+            until_empty,
+        },
         &mut std::io::stdout(),
     ) {
         Ok(()) => ExitCode::SUCCESS,
@@ -1453,10 +1541,17 @@ fn main() -> ExitCode {
             open,
             until_empty,
         } => return ui(&cli, bind.as_deref(), *port, *open, *until_empty),
-        Command::Mcp { profile } => {
+        Command::Mcp {
+            profile,
+            audit_run_id,
+        } => {
             return match load_config(&cli) {
                 Ok(config) => {
                     let mut ctx = Ctx::new(config, cli.session.clone());
+                    if *profile == mcp::Profile::Audit {
+                        ctx.audit_mode = true;
+                        ctx.audit_run_id = audit_run_id.clone().or(ctx.audit_run_id);
+                    }
                     ctx.transport = Transport::McpStdio;
                     ctx.client = client_label(&cli, Client::Unknown);
                     mcp::run(ctx, *profile, cli.client.is_some());
@@ -1476,7 +1571,8 @@ fn main() -> ExitCode {
         result,
         Ok(Printed::Text(_)) | Ok(Printed::Output(Output::Done(_)))
     );
-    if let Some(tool) = tool_name(&cli.command)
+    if !audit_dry_run(&cli.command)
+        && let Some(tool) = tool_name(&cli.command)
         && let Ok(config) = load_config(&cli)
         && let Some(metrics) = Metrics::for_vault(&config.state_path, &config.vault_path)
     {

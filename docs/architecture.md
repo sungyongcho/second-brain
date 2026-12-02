@@ -21,6 +21,30 @@ commit, created with `commit-tree` and moved onto the branch with an expected-ol
 of those files or workflow state that Git does not hold. `index --rebuild` recreates the search
 projection from the files.
 
+## Semantic drift audits
+
+Audit state is plain JSON under `<state_path>/audit/`: `settings.json` for the UI-writable
+overrides, `state.json` for the watermark, `runs/<run-id>.json` for bounded run history, `tmp/`
+for per-run provider files, `audit.lock` for the advisory lock that serializes runs, and
+`settings.lock` for settings updates. The audit directory and those children are opened through
+pinned directory descriptors with `O_NOFOLLOW` name lookups, so replacing a component with a
+symlink cannot redirect reads or writes. Audit state is outside the SQLite databases and does not
+change their schema version; losing it loses audit history, not proposals, the ledger or the
+search projection.
+
+The audit boundary is a provider subprocess, not an API client in this binary. Core builds one
+argv array, never invokes a shell, writes the prompt to a private file, caps captured output and
+terminates the child's process group at the configured timeout. The executable itself needs no
+provider API key: a built-in provider uses the authentication already configured for its CLI or
+local client, and a custom command comes only from `config.toml`. Each built-in provider connects
+to `second-brain mcp --profile audit`, which serves the read tools plus `propose` and omits
+`write` and `withdraw`. The child receives `SECOND_BRAIN_AUDIT=1`, so the write tool is
+mechanically gated and proposed fixes enter the same approval workflow as every other change.
+
+A proposal created by that audit MCP server carries the run id as `audit_run_id` in the JSON
+`DiffManifest` stored in the existing `state.sqlite` proposal row. Attribution therefore needs no
+SQLite schema bump and `schema_version` remains `"1"`.
+
 ## Storage
 
 A default build uses three SQLite files under the state directory. A fourth exists only when an

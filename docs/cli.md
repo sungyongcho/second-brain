@@ -1,7 +1,7 @@
 # CLI
 
 Most commands print one JSON document (`--json` for a single line). The `status`, `list`,
-`approve --all`, `proposals list`, `proposals show`, `project list`, `audit providers`,
+`approve --all`, `proposals list`, `proposals show`, `project list`, `organize`, `audit providers`,
 `audit status`, `audit configure` and `doctor` commands print a human summary unless `--json`
 is given. `version` always prints text; `agent-instructions` and
 `mcp-docs` produce Markdown.
@@ -29,11 +29,12 @@ second-brain doctor [--t3] [--t3-root <dir>]
 second-brain check-config
 second-brain backup [--dest <dir>] [--verify-restore] [--retain N]
 second-brain --vault ~/vault --state ~/.local/state/second-brain index [--rebuild]
-second-brain audit [run] [--force] [--full] [--dry-run] [--provider <id>] [--model <m>] [--effort <e>]
+second-brain audit [run] [--force] [--full] [--organize | --no-organize] [--dry-run] [--provider <id>] [--model <m>] [--effort <e>]
 second-brain audit providers
 second-brain audit status [--limit N]
-second-brain audit configure [--provider <id>] [--model <m> | --clear-model] [--effort <e> | --clear-effort] [--scope incremental|full]
+second-brain audit configure [--provider <id>] [--model <m> | --clear-model] [--effort <e> | --clear-effort] [--scope incremental|full] [--organize true|false]
 second-brain --vault ~/vault health [owner]
+second-brain --vault ~/vault organize [owner] [--near-limit] [--min-folder-notes N]
 second-brain --vault ~/vault context [owner] [--index-only]
 second-brain --vault ~/vault rules <path>... [--known <revision>]...
 second-brain --vault ~/vault history Notes/topic.md --limit 20
@@ -275,14 +276,55 @@ the manifest's object format and head branch; verify `vault.bundle`; fetch it wi
 `+refs/*:refs/*`; reset to the manifest's head object; write the manifest's Vault id to
 `.git/second-brain-vault-id`; then run `second-brain --vault <dir> --state <dir> index --rebuild`.
 
+## Organize
+
+`second-brain organize` is a deterministic, read-only structural organization analyzer. It uses
+the existing `search.sqlite` projection: H2 sections and chunk extents, intra-document heading and
+block-anchor links, inbound `#anchor` callers, tags, prefixes and the wikilink graph. Hub, todo and
+rule neighbors are discounted so generic navigation links do not create false topic affinity. No
+LLM or provider quota is involved, and the command does not change the Vault.
+
+Split review covers editable documents over `soft_doc_chars`; `--near-limit` also includes editable
+documents at 80% or more of that limit when they contain separable topic clusters. A split plan
+keeps framing material in the parent, proposes topic groups and destination paths, and lists every
+inbound heading or block link that needs updating, including occurrences in the parent. Under a
+large framing section such as a device's `## Current Configuration`, direct H3 topics can move
+while the heading and introduction stay. Role-owned sections and targets of anchors in finished
+slices stay in place. Rules use their flat parts folder. Owner documents delegate detail into
+`<owner>/knowledge/`, and ordinary notes extract topics within the same project or device scope.
+Logs, finished slices, `Life/` records and notes with a `kept_whole` reason stay whole.
+
+Grouping review finds editable sibling notes in flat folders. `--min-folder-notes N` sets the
+minimum sibling count for subfolder cluster suggestions (default 6, minimum 3). Subfolder clusters
+use corroborated direct links, shared non-hub neighbors, specific tags and filename prefixes; the
+suggested operation is a set of `move` changes. Tiny compatible fragments can instead name a
+successor for consolidation with `delete` plus `successor`, after which Core rewrites inbound
+wikilinks automatically. A feasible consolidation takes precedence over an overlapping folder
+move. Each suggestion fits one write request of at most 100 changes. Split plans count the
+parent edit, extracted notes and distinct caller files.
+
+The same analyzer enriches successful `write` receipts with `split_hints` and a more specific
+`doc_soft_limit` advisory, and gives `health` the same structural next step. In JSON output the
+report is the exact deterministic evidence; without `--json`, `organize` prints a human summary.
+
 ## Audit
 
 `second-brain audit` (or `audit run`) starts one semantic drift audit. The audit fingerprints the
-Vault `HEAD`, the `HEAD` of every registered repository it can read, and the current health
-findings. With the default `incremental` scope, an unchanged fingerprint makes the run exit as
+Vault `HEAD`, the `HEAD` of every registered repository it can read, the current health
+findings and, when organization review is enabled, the deterministic structural organization
+candidates. With the default `incremental` scope, an unchanged fingerprint makes the run exit as
 `skipped_unchanged` without invoking any provider, so it uses no provider quota. `--force` runs
 even when the fingerprint is unchanged; `--full` selects the full recent-history baseline rather
-than the incremental one after the watermark.
+than the incremental one after the watermark. `[audit] organize = true` is the default. It adds
+the split and grouping candidates to the prompt and fingerprint; `--no-organize` restricts one run
+to factual semantic drift, while `--organize` explicitly re-enables the structural review for that
+run.
+
+When factual drift and structural fixes both exist, the prompt asks for two separate manual-review
+proposals: one atomic factual proposal and one atomic structural proposal. The terminal marker
+lists every submitted proposal id, and Core attributes both ids to the same audit run. Structural
+fixes must preserve every fact, update listed inbound `#anchor` callers in the same proposal, use
+`move` for subfolder clustering and `delete` with `successor` for fragment consolidation.
 
 The built-in provider ids are `codex`, `claude-code`, `devin`, `antigravity` and `opencode`.
 The default `auto` uses the first available configured provider. A provider is invoked as one
@@ -316,15 +358,17 @@ Provider isolation is provider-specific:
 
 The provider must end with an explicit terminal marker, for example
 `SECOND_BRAIN_AUDIT_RESULT: {"outcome":"clean","summary":"..."}` or the `proposed` form listing
-the proposal ids it created. Exiting 0 without that marker is a failure: it neither marks the
-Vault clean nor advances the watermark. Claimed proposal ids are checked against proposals
-actually attributed to the run.
+the proposal ids it created. A run with attributed proposals succeeds only when its final marker
+reports `proposed` and lists exactly those ids. A missing or mismatched result records a failed
+run with its attributed ids and leaves the previous watermark in place.
 
 Incremental coverage is bounded so one run cannot fall permanently behind: each run covers at
 most 30 Vault commits and, for each registered repository, at most 15 commits. When more commits
 are pending, the watermark advances only to the last covered commit, leaving the uncovered newer
 commits for the next run. The unchanged-input fingerprint is saved only when coverage reaches
-the current heads. A full audit uses the same per-run bounds over its larger selected baseline.
+the current heads and the structural excerpt is complete. The prompt shows up to six split reviews
+and six grouping suggestions. It identifies sampled members and anchor callers and reports
+omissions. A full audit uses the same per-run bounds over its larger selected baseline.
 
 `--dry-run` is strictly read-only for audit state and telemetry: it invokes no provider and
 writes neither `<state_path>/audit/` nor `metrics.sqlite`. Its output contains the prompt and
@@ -334,8 +378,8 @@ with command lines, extra arguments and raw provider transcripts omitted.
 
 `audit providers` shows CLI and client-configuration detection. `audit status` shows the lock,
 watermark and bounded run history, skipping unreadable run files with a warning. `audit configure`
-writes only the safe overrides the viewer may also write: provider, model, effort and scope. A
-model override is validated as a model name, never as a leading-dash option. `propose
+writes only the safe overrides the viewer may also write: provider, model, effort, scope and the
+`--organize true|false` structural-review toggle. A model override is validated as a model name, never as a leading-dash option. `propose
 --manual-review` (and the MCP `propose` argument `manual_review: true`) routes even an otherwise
 routine change through review. Audit state is private under `<state_path>/audit/` and does not
 change the SQLite schema.

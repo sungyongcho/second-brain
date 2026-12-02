@@ -34,6 +34,7 @@ pub mod history;
 pub mod index;
 pub mod lock;
 pub mod metrics;
+pub mod organize;
 pub mod plan_gate;
 pub mod proposals;
 pub mod record;

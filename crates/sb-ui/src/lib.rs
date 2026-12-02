@@ -26,7 +26,7 @@
 //!   check refuses.
 //! - Approve and reject call the same Core proposal engine as the CLI (`Approved: ui`).
 //! - `/audit` renders provider detection, safe audit settings and recent runs. `POST /audit/settings`
-//!   accepts only provider, model, effort and scope overrides; commands, extra arguments, timeouts
+//!   accepts provider, model, effort, scope and organize overrides. Commands, extra arguments, timeouts
 //!   and paths stay in `config.toml`. `POST /audit/run` starts one serialized background audit and
 //!   holds off an `--until-empty` shutdown while it runs.
 

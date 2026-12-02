@@ -344,7 +344,7 @@ use crate::index::survey_keys as keys;
 fn walk_differs(survey: &Survey, stored: &BTreeMap<String, String>, recorded: &Json) -> bool {
     let rejected = keys(&recorded["rejected"]);
     let hidden: BTreeSet<String> = survey.hidden.iter().cloned().collect();
-    if hidden != keys(&recorded["hidden"]) {
+    if hidden != keys(&recorded["hidden"]) || survey.directories != keys(&recorded["directories"]) {
         return true;
     }
     let skipped: BTreeMap<String, String> = survey

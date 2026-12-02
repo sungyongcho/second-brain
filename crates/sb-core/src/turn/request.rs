@@ -425,6 +425,8 @@ pub struct CommittedReceipt {
     pub commit_sha: String,
     pub changed_paths: Vec<String>,
     pub advisories: Vec<Advisory>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split_hints: Vec<crate::organize::SplitPlan>,
     pub information: Vec<crate::documents::size::SizeNotice>,
     pub replayed: bool,
     pub rewritten: Vec<Rewritten>,

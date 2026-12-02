@@ -18,6 +18,26 @@ pub use self::sync::{
 };
 use crate::git::Repo;
 
+/// Read an optional frontmatter chunk without coercing YAML dates to strings.
+pub(crate) fn read_header(
+    row: &rusqlite::Row<'_>,
+    column: usize,
+) -> rusqlite::Result<Option<crate::documents::yaml::Value>> {
+    row.get::<_, Option<String>>(column)?
+        .map(|raw| {
+            crate::documents::load_header(&raw, crate::documents::text::split(&raw)).map_err(
+                |(why, _)| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        column,
+                        rusqlite::types::Type::Text,
+                        why.into(),
+                    )
+                },
+            )
+        })
+        .transpose()
+}
+
 /// The paths a survey entry names: the keys of an object or the strings of a list.
 pub fn survey_keys(value: &Json) -> BTreeSet<String> {
     match value {

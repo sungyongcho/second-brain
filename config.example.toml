@@ -56,6 +56,7 @@ gate_all_writes = false
 # model = "model-name"    # optional; must not begin with -
 # effort = "high"         # low, medium, high, xhigh, or max
 # scope = "incremental"   # incremental or full
+# organize = true         # include deterministic split and grouping candidates in audits
 # extra_args = []
 # command = []            # [program, arg...] for provider = "custom"; the command receives
 #                         # SECOND_BRAIN_AUDIT_MODEL / SECOND_BRAIN_AUDIT_EFFORT when set

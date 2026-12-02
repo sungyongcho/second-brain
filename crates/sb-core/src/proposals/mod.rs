@@ -719,7 +719,7 @@ fn open_state(core: &Core) -> Result<Result<Connection, Refusal>, CoreError> {
 }
 
 /// The state of the proposal a request id names, if any.
-pub(crate) fn state_of(state: &Connection, id: &str) -> Result<Option<String>, StorageError> {
+pub fn state_of(state: &Connection, id: &str) -> Result<Option<String>, StorageError> {
     Ok(state
         .query_row(
             "SELECT state FROM proposals WHERE request_id = ?1",

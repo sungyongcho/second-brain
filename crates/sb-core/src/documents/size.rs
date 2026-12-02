@@ -24,33 +24,50 @@ enum Guidance<'a> {
     Information(&'a str),
 }
 
-fn guidance<'a>(role: Role, path: &str, header: Option<&'a Value>) -> Guidance<'a> {
-    let field = |key| header.and_then(|h| h.get(key));
+/// The role-specific reason to preserve an oversized source, shared with the index analyzer.
+pub(crate) fn whole_reason<'a>(
+    role: Role,
+    path: &str,
+    finished: bool,
+    kept_whole: Option<&'a str>,
+) -> Option<&'a str> {
     if role == Role::Note
-        && let Some(reason) = field("kept_whole").and_then(nonempty_text)
+        && let Some(reason) = kept_whole.map(str::trim).filter(|s| !s.is_empty())
     {
-        return Guidance::Information(reason);
+        return Some(reason);
     }
     if path.starts_with("Life/") {
-        return Guidance::Information("Life records preserve their original material.");
+        return Some("Life records preserve their original material.");
+    }
+    match role {
+        Role::Log => Some("A log records one event."),
+        Role::Slice if finished => {
+            Some("Completed and cancelled slices keep their state and content.")
+        }
+        _ => None,
+    }
+}
+
+fn guidance<'a>(role: Role, path: &str, header: Option<&'a Value>) -> Guidance<'a> {
+    let field = |key| header.and_then(|h| h.get(key));
+    let finished = field("state")
+        .and_then(Value::as_str)
+        .and_then(SliceState::from_name)
+        .is_some_and(SliceState::is_finished);
+    if let Some(reason) = whole_reason(
+        role,
+        path,
+        finished,
+        field("kept_whole").and_then(Value::as_str),
+    ) {
+        return Guidance::Information(reason);
     }
     let (step, exception) = match role {
-        Role::Log => return Guidance::Information("A log records one event."),
-        Role::Slice => {
-            if field("state")
-                .and_then(Value::as_str)
-                .and_then(SliceState::from_name)
-                .is_some_and(SliceState::is_finished)
-            {
-                return Guidance::Information(
-                    "Completed and cancelled slices keep their state and content.",
-                );
-            }
-            (
-                REVIEW,
-                "For completed and cancelled slices `health` reports the size as information. Otherwise ",
-            )
-        }
+        Role::Log => unreachable!("logs are informational"),
+        Role::Slice => (
+            REVIEW,
+            "For completed and cancelled slices `health` reports the size as information. Otherwise ",
+        ),
         Role::Note => (
             REVIEW,
             "For Life records and notes with a `kept_whole` reason `health` reports the size as information. Otherwise ",

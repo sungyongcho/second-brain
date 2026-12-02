@@ -53,6 +53,10 @@ With `[governance] gate_all_writes = true` in `config.toml`, every write needs `
 in the Vault's history, and `status` lists the reasons of the last 7 days
 ([hooks.md](hooks.md#the-record-check)).
 
+A successful `write` receipt can also carry deterministic `split_hints` when an edited document
+exceeds the soft size. Core checks that the indexed revision matches the committed bytes and
+returns hints and their advisory text once the receipt is durably stored for replay.
+
 `propose` judges the change set like a write and stores a versioned diff manifest in
 `state.sqlite`: every explicit change, every inbound wikilink rewrite Core computed, the affected
 paths and the approval kinds of each. It refuses `approval_not_needed` when nothing is gated,
@@ -145,15 +149,20 @@ audit finishes, the empty queue's countdown starts or resumes from a fresh check
 30-day activity, top-read and never-read notes, graph counts and health findings.
 
 `/audit` shows semantic-drift audit provider discovery, the effective provider, model, effort,
-scope and timeout, the last completed audit baseline, the safe settings a browser may write, and
-up to twenty recent runs. Unreadable run files are skipped with a warning instead of breaking the
+scope, organization toggle and timeout, the last completed audit baseline, the safe settings a
+browser may write, a live read-only preview of structural organization candidates, and up to
+twenty recent runs. `GET /audit` reads existing databases and leaves telemetry untouched.
+Unreadable run files are skipped with a warning instead of breaking the
 page, and a manual run that fails before its run record exists leaves a redacted error banner.
 With an incremental scope the page shows **Run incremental audit** and **Force run**; with a full
 scope it shows **Run full audit**. `POST /audit/run` serializes admission, takes `audit.lock`
 synchronously before its redirect and spawns no worker when the lock is already held. The worker
 is tracked while it runs, and viewer shutdown waits for it rather than abandoning the lock and
-run record. The settings form accepts only provider, model, effort and scope. Custom commands,
-`extra_args` and timeouts remain in `config.toml` only. When a run creates proposals, its row
+run record. The settings form merges submitted fields under `settings.lock`. The organize
+selector inherits its configured default until an explicit override is saved. Custom commands,
+`extra_args` and timeouts remain in `config.toml` only. An audit that finds both factual drift and
+structural organization work submits them as separate manual-review proposals, so the owner can
+review each atomic diff on its own. When a run creates proposals, its row
 links each pending proposal id to its review page. A settled proposal id is labeled with its
 final state (`committed`, `withdrawn` or `refused`) without a dead review link. The page never
 edits a provider command or reveals its arguments. A daily systemd user timer can run the same

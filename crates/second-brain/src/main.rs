@@ -1,7 +1,7 @@
 //! `second-brain`: one local-first binary for Vault writes, search, MCP and CLI.
 //!
 //! Every command prints one JSON document, except the human-facing `status`, `doctor`, `list`,
-//! `project list`, `proposals list`, `proposals show` and `approve --all`, which print text
+//! `project list`, `proposals list`, `proposals show`, `organize` and `approve --all`, which print text
 //! unless `--json` is given, and `version`, `agent-instructions` and `mcp-docs` without
 //! `--output`, which always print text. Success goes to stdout with exit code 0; a structured
 //! refusal goes to stdout with exit code 1 (except `hook stop --format text`, which exits 2 on
@@ -308,6 +308,16 @@ enum Command {
     },
     /// Errors, advisories and informational document sizes for the Vault or one owner.
     Health { owner: Option<String> },
+    /// Graph- and causality-aware split and grouping suggestions for the Vault or one owner.
+    Organize {
+        owner: Option<String>,
+        /// Also include editable documents at 80% or more of soft_doc_chars with separable topic clusters.
+        #[arg(long)]
+        near_limit: bool,
+        /// Minimum flat editable notes in one folder before suggesting subfolder clusters (default: 6, minimum: 3).
+        #[arg(long, value_name = "N")]
+        min_folder_notes: Option<usize>,
+    },
     /// A document's commits, newest first, across moves and retirements.
     History {
         path: String,
@@ -605,6 +615,113 @@ fn show_text(p: &proposals::Proposal, color: bool) -> String {
     out
 }
 
+fn organize_text(report: &sb_core::organize::OrganizeReport) -> String {
+    use sb_core::organize::{GroupKind, SplitStrategy};
+    use sb_core::proposals::escape_controls;
+
+    if report.split_plans.is_empty() && report.group_suggestions.is_empty() {
+        return "No split or grouping candidates found.\n".to_owned();
+    }
+    let mut out = String::new();
+    if let Some(owner) = &report.owner {
+        out.push_str(&format!("Owner: {}\n\n", escape_controls(owner)));
+    }
+    if !report.split_plans.is_empty() {
+        out.push_str("Split candidates:\n");
+        for plan in &report.split_plans {
+            let strategy = match plan.strategy {
+                SplitStrategy::ExtractTopics => "extract_topics",
+                SplitStrategy::RuleParts => "rule_parts",
+                SplitStrategy::DelegateDetail => "delegate_detail",
+                SplitStrategy::ReviewWhole => "review_whole",
+            };
+            out.push_str(&format!(
+                "- {} ({} chars, strategy: {})\n",
+                escape_controls(&plan.path),
+                plan.chars,
+                strategy
+            ));
+            if plan.proposed_groups.is_empty() {
+                out.push_str("  Proposed groups: none; review the document as a whole\n");
+            }
+            for group in &plan.proposed_groups {
+                out.push_str(&format!(
+                    "  - {} -> {} ({} chars; headings: {})\n",
+                    escape_controls(&group.label),
+                    escape_controls(&group.suggested_path),
+                    group.chars,
+                    escape_controls(&group.headings.join(", "))
+                ));
+                if group.inbound_anchor_callers.is_empty() {
+                    out.push_str("    inbound anchor callers: none\n");
+                } else {
+                    out.push_str("    inbound anchor callers:\n");
+                    for caller in &group.inbound_anchor_callers {
+                        out.push_str(&format!(
+                            "    - {}:{} occurrence {} #{}",
+                            escape_controls(&caller.source),
+                            caller.line,
+                            caller.ordinal,
+                            escape_controls(&caller.anchor)
+                        ));
+                        if let Some(place) = &caller.place {
+                            out.push_str(&format!(" ({})", escape_controls(place)));
+                        }
+                        out.push('\n');
+                    }
+                }
+            }
+            out.push_str(&format!(
+                "  summary: {}\n",
+                escape_controls(&plan.summary_hint)
+            ));
+        }
+        out.push('\n');
+    }
+    if !report.group_suggestions.is_empty() {
+        out.push_str("Grouping candidates:\n");
+        for group in &report.group_suggestions {
+            let kind = match group.kind {
+                GroupKind::ConsolidateFragments => "consolidate_fragments",
+                GroupKind::SubfolderCluster => "subfolder_cluster",
+            };
+            out.push_str(&format!(
+                "- {} in {} ({} total chars)\n",
+                kind,
+                escape_controls(&group.folder),
+                group.total_chars
+            ));
+            if let Some(folder) = &group.suggested_folder {
+                out.push_str(&format!(
+                    "  suggested folder: {}\n",
+                    escape_controls(folder)
+                ));
+            }
+            if let Some(successor) = &group.successor {
+                out.push_str(&format!("  successor: {}\n", escape_controls(successor)));
+            }
+            out.push_str(&format!(
+                "  members: {}\n  rationale: {}\n",
+                escape_controls(&group.members.join(", ")),
+                escape_controls(&group.rationale)
+            ));
+            if !group.connecting_edges.is_empty() {
+                out.push_str("  connecting edges:\n");
+                for edge in &group.connecting_edges {
+                    out.push_str(&format!(
+                        "  - {} <-> {} ({} half-points; {})\n",
+                        escape_controls(&edge.source),
+                        escape_controls(&edge.target),
+                        edge.weight_half_points,
+                        escape_controls(&edge.reasons.join(", "))
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
 fn approve(config: &Config, id: Option<&str>, json: bool) -> Result<Printed, Failure> {
     if let Err(refusal) = presence() {
         return Ok(Output::Refused(refusal.to_json()).into());
@@ -750,6 +867,29 @@ fn run(cli: &Cli) -> Result<Printed, Failure> {
                 session::now(),
             )?
             .into())
+        }
+        Command::Organize {
+            owner,
+            near_limit,
+            min_folder_notes,
+        } => {
+            if min_folder_notes.is_some_and(|n| n < 3) {
+                return Err(Failure::new(
+                    "invalid_request",
+                    "--min-folder-notes must be at least 3",
+                ));
+            }
+            let report = sb_core::organize::organize(
+                &config,
+                owner.as_deref(),
+                *near_limit,
+                *min_folder_notes,
+            )?;
+            if cli.json {
+                Ok(Output::Done(with_status("ok", to_json(report))).into())
+            } else {
+                Ok(Printed::Text(organize_text(&report)))
+            }
         }
         Command::Audit { action, run: args } => audit::execute(&config, cli, action.as_ref(), args),
         Command::Propose {
@@ -1056,6 +1196,7 @@ fn tool_name(command: &Command) -> Option<&'static str> {
         Command::Status => "status",
         Command::Context { .. } => "context",
         Command::Health { .. } => "health",
+        Command::Organize { .. } => "organize",
         Command::History { .. } => "history",
         Command::Recover => "recover",
         Command::Rules { .. } => "rules",

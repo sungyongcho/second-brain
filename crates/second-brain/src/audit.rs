@@ -49,6 +49,12 @@ pub struct RunArgs {
     /// Override the configured effort for this run.
     #[arg(long, value_name = "LEVEL")]
     pub effort: Option<String>,
+    /// Include structural split and grouping candidates in this run.
+    #[arg(long, conflicts_with = "no_organize")]
+    pub organize: bool,
+    /// Restrict this run to factual semantic drift.
+    #[arg(long, conflicts_with = "organize")]
+    pub no_organize: bool,
     /// Print the prompt and change counts without invoking a provider or exposing sensitive arguments.
     #[arg(long)]
     pub dry_run: bool,
@@ -97,6 +103,9 @@ pub enum AuditAction {
         /// Audit scope override.
         #[arg(long, value_name = "SCOPE")]
         scope: Option<String>,
+        /// Include structural split and grouping candidates.
+        #[arg(long, value_name = "true|false")]
+        organize: Option<bool>,
     },
 }
 
@@ -143,8 +152,12 @@ fn providers(config: &Config, json_output: bool) -> Result<Printed, Failure> {
         ));
     }
     out.push_str(&format!(
-        "\nEffective: provider={} scope={} timeout={}s max_history={}",
-        effective.provider, effective.scope, effective.timeout_secs, effective.max_history
+        "\nEffective: provider={} scope={} organize={} timeout={}s max_history={}",
+        effective.provider,
+        effective.scope,
+        if effective.organize { "on" } else { "off" },
+        effective.timeout_secs,
+        effective.max_history
     ));
     if let Some(model) = &effective.model {
         out.push_str(&format!(" model={model}"));
@@ -176,10 +189,11 @@ fn status(config: &Config, limit: usize, json_output: bool) -> Result<Printed, F
         .into());
     }
     let mut out = format!(
-        "Audit: {}\nProvider: {}  Scope: {}  Timeout: {}s  History: {}\nWatermark: {}\n",
+        "Audit: {}\nProvider: {}  Scope: {}  organize={}  Timeout: {}s  History: {}\nWatermark: {}\n",
         if running { "running" } else { "idle" },
         effective.provider,
         effective.scope,
+        if effective.organize { "on" } else { "off" },
         effective.timeout_secs,
         effective.max_history,
         watermark.last_completed_at.as_deref().unwrap_or("none")
@@ -195,14 +209,22 @@ fn status(config: &Config, limit: usize, json_output: bool) -> Result<Printed, F
     } else {
         out.push_str("\nRecent runs:\n");
         for run in &runs {
+            let mut candidates = String::new();
+            if run.split_candidates > 0 {
+                candidates.push_str(&format!(" split_candidates={}", run.split_candidates));
+            }
+            if run.group_candidates > 0 {
+                candidates.push_str(&format!(" group_candidates={}", run.group_candidates));
+            }
             out.push_str(&format!(
-                "{}  {:<17}  {:<12}  provider={} changes={} repos={} proposals={}  {}\n",
+                "{}  {:<17}  {:<12}  provider={} changes={} repos={}{} proposals={}  {}\n",
                 run.started_at,
                 run.id,
                 run.status.as_str(),
                 run.provider,
                 run.changed_vault_files,
                 run.changed_repos,
+                candidates,
                 run.proposals_created.len(),
                 run.summary.lines().next().unwrap_or("")
             ));
@@ -218,6 +240,7 @@ struct ConfigureInput<'a> {
     effort: &'a Option<String>,
     clear_effort: bool,
     scope: &'a Option<String>,
+    organize: Option<bool>,
     json_output: bool,
 }
 
@@ -239,6 +262,9 @@ fn configure(config: &Config, input: ConfigureInput<'_>) -> Result<Printed, Fail
         if let Some(scope) = input.scope {
             settings.scope = Some(scope.clone());
         }
+        if let Some(organize) = input.organize {
+            settings.organize = Some(organize);
+        }
     })
     .map_err(failure)?;
     let effective = effective_settings(config, &settings).public();
@@ -251,8 +277,10 @@ fn configure(config: &Config, input: ConfigureInput<'_>) -> Result<Printed, Fail
         Ok(Output::Done(value).into())
     } else {
         Ok(Printed::Text(format!(
-            "Audit settings saved: provider={} scope={}\n",
-            effective.provider, effective.scope
+            "Audit settings saved: provider={} scope={} organize={}\n",
+            effective.provider,
+            effective.scope,
+            if effective.organize { "on" } else { "off" }
         )))
     }
 }
@@ -261,6 +289,13 @@ fn run_request(args: &RunArgs, cli: &Cli) -> Result<AuditRunRequest, Failure> {
     let mut request = AuditRunRequest::new(args.trigger.as_str());
     request.forced = args.force;
     request.scope = args.full.then(|| "full".to_owned());
+    request.organize = if args.organize {
+        Some(true)
+    } else if args.no_organize {
+        Some(false)
+    } else {
+        None
+    };
     request.provider = args.provider.clone();
     request.model = args.model.clone();
     request.effort = args.effort.clone();
@@ -339,6 +374,7 @@ pub fn execute(
             effort,
             clear_effort,
             scope,
+            organize,
         }) => configure(
             config,
             ConfigureInput {
@@ -348,6 +384,7 @@ pub fn execute(
                 effort,
                 clear_effort: *clear_effort,
                 scope,
+                organize: *organize,
                 json_output: cli.json,
             },
         ),

@@ -17,9 +17,10 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use sb_core::audit::{self, AuditRunRequest, AuditSettings};
+use sb_core::audit::{self, AuditRunRequest};
 use sb_core::config::Config;
 use sb_core::metrics::{Client, Metrics, Transport};
+use sb_core::organize;
 use sb_core::proposals;
 use sb_core::turn::{ApprovedVia, Core, CoreOptions, Outcome};
 use serde::Deserialize;
@@ -565,7 +566,6 @@ async fn audit_page(
     let Some(csrf) = ui.session(&headers) else {
         return forbidden();
     };
-    let began = Instant::now();
     let worker = ui.clone();
     let loaded = blocking(move || -> Result<_, String> {
         let settings =
@@ -576,16 +576,30 @@ async fn audit_page(
             audit::load_watermark(&worker.config.state_path).map_err(|e| e.to_string())?;
         let history =
             audit::load_run_history(&worker.config.state_path, 20).map_err(|e| e.to_string())?;
-        let proposal_states = worker
-            .options()
-            .ok()
-            .and_then(|opts| Core::open(opts).ok())
-            .and_then(|core| proposals::list_proposals(&core, false).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|proposal| (proposal.request_id, proposal.state))
-            .collect::<BTreeMap<_, _>>();
+        let view = sb_core::view::open_index_only(
+            &worker.config.vault_path,
+            &worker.config.state_path,
+            Default::default(),
+        )
+        .map_err(|e| e.to_string())?;
+        let mut proposal_states = BTreeMap::new();
+        if let Some(state) = &view.state {
+            for id in history.runs.iter().flat_map(|run| &run.proposals_created) {
+                if let Some(status) = proposals::state_of(state, id).map_err(|e| e.to_string())? {
+                    proposal_states.insert(id.clone(), status);
+                }
+            }
+        }
         let running = worker.audit_running();
+        let settings_for_index = sb_core::view::Settings::from_config(&worker.config);
+        let organize_report = view.search().ok().and_then(|search| {
+            organize::analyze_vault(
+                search,
+                organize::OrganizeOptions::from_settings(&settings_for_index),
+                None,
+            )
+            .ok()
+        });
         Ok((
             detected,
             settings,
@@ -594,13 +608,22 @@ async fn audit_page(
             history,
             proposal_states,
             running,
+            organize_report,
         ))
     })
     .await
     .unwrap_or_else(|| Err("the worker failed".into()));
-    ui.record("audit", loaded.is_ok(), began);
     match loaded {
-        Ok((detected, settings, effective, watermark, history, proposal_states, running)) => {
+        Ok((
+            detected,
+            settings,
+            effective,
+            watermark,
+            history,
+            proposal_states,
+            running,
+            organize_report,
+        )) => {
             let notices = ui.notices.lock().unwrap_or_else(PoisonError::into_inner);
             let notice = notices
                 .iter()
@@ -613,6 +636,7 @@ async fn audit_page(
                 overrides: &settings,
                 effective: &effective,
                 configured_model: ui.config.audit.model.as_deref(),
+                configured_organize: ui.config.audit.organize,
                 watermark: &watermark,
                 runs: &history.runs,
                 unreadable_runs: &history.unreadable,
@@ -622,6 +646,7 @@ async fn audit_page(
                     .unwrap_or_else(PoisonError::into_inner)
                     .clone(),
                 proposal_states: &proposal_states,
+                organize_report,
                 running,
                 countdown: ui.countdown(),
             });
@@ -664,19 +689,46 @@ fn redirect_with_notice(ui: &Ui, path: &str, notice: html::Notice) -> Response {
 struct AuditSettingsForm {
     #[serde(default)]
     csrf: String,
+    displayed: Option<String>,
     #[serde(default)]
-    provider: String,
+    provider: Option<String>,
     #[serde(default)]
-    model: String,
+    model: Option<String>,
     #[serde(default)]
-    effort: String,
+    effort: Option<String>,
     #[serde(default)]
-    scope: String,
+    scope: Option<String>,
+    #[serde(default)]
+    organize: Option<String>,
 }
 
 fn nonempty_trimmed(text: &str) -> Option<String> {
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn merge_field<T: PartialEq>(
+    current: &mut Option<T>,
+    submitted: Option<Option<T>>,
+    displayed: Option<&Option<T>>,
+) {
+    if let Some(value) = submitted
+        && displayed != Some(&value)
+    {
+        *current = value;
+    }
+}
+
+fn parse_organize_form(value: Option<String>) -> Result<Option<Option<bool>>, String> {
+    match value.as_deref() {
+        None => Ok(None),
+        Some("") => Ok(Some(None)),
+        Some("true") | Some("on") => Ok(Some(Some(true))),
+        Some("false") | Some("off") => Ok(Some(Some(false))),
+        Some(other) => Err(format!(
+            "organize must be true, on, false, off, or empty, not {other:?}"
+        )),
+    }
 }
 
 async fn audit_settings(
@@ -688,21 +740,62 @@ async fn audit_settings(
         return forbidden();
     }
     let began = Instant::now();
-    let settings = AuditSettings {
-        provider: Some(form.provider.trim().to_owned()),
-        model: nonempty_trimmed(&form.model),
-        effort: nonempty_trimmed(&form.effort),
-        scope: Some(form.scope.trim().to_owned()),
+    let organize_override = match parse_organize_form(form.organize) {
+        Ok(value) => value,
+        Err(message) => {
+            ui.record("audit_settings", false, began);
+            return redirect_with_notice(
+                &ui,
+                "/audit",
+                html::Notice {
+                    ok: false,
+                    message: format!("Could not save audit settings. {message}"),
+                },
+            );
+        }
     };
     let worker = ui.clone();
     let saved = blocking(move || {
-        audit::save_settings(&worker.config.state_path, &worker.config, &settings)
-            .map_err(|e| e.to_string())
+        let displayed = form
+            .displayed
+            .as_deref()
+            .map(serde_json::from_str::<audit::AuditSettings>)
+            .transpose()
+            .map_err(|e| format!("Invalid displayed settings. {e}"))?;
+        let displayed = displayed.as_ref();
+        audit::update_settings(&worker.config.state_path, &worker.config, |settings| {
+            merge_field(
+                &mut settings.provider,
+                form.provider.map(|p| Some(p.trim().to_owned())),
+                displayed.map(|s| &s.provider),
+            );
+            merge_field(
+                &mut settings.model,
+                form.model.as_deref().map(nonempty_trimmed),
+                displayed.map(|s| &s.model),
+            );
+            merge_field(
+                &mut settings.effort,
+                form.effort.as_deref().map(nonempty_trimmed),
+                displayed.map(|s| &s.effort),
+            );
+            merge_field(
+                &mut settings.scope,
+                form.scope.map(|s| Some(s.trim().to_owned())),
+                displayed.map(|s| &s.scope),
+            );
+            merge_field(
+                &mut settings.organize,
+                organize_override,
+                displayed.map(|s| &s.organize),
+            );
+        })
+        .map_err(|e| e.to_string())
     })
     .await
     .unwrap_or_else(|| Err("the worker failed".into()));
     let notice = match saved {
-        Ok(()) => html::Notice {
+        Ok(_) => html::Notice {
             ok: true,
             message: "Audit settings saved.".to_owned(),
         },

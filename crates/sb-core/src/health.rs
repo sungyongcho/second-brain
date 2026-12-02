@@ -25,7 +25,6 @@ use crate::config::Config;
 use crate::documents::paragraphs::DUPLICATE_MIN_CHARS;
 use crate::documents::size::{SizeNotice, SizeReport};
 use crate::documents::{Code, FileKind, SliceState, place};
-use crate::documents::{load_header, text};
 use crate::session;
 use crate::turn::{CoreOptions, held_saves};
 use crate::view::{
@@ -163,7 +162,7 @@ pub fn report(
     owner: Option<&str>,
     now: f64,
 ) -> Result<HealthReport, QueryError> {
-    report_with_followups(view, settings, owner, now, None)
+    report_with_followups(view, settings, owner, now, None, true)
 }
 
 /// [`report`], reusing already-loaded `followups` when a caller (such as `context`) has read
@@ -174,6 +173,7 @@ pub(crate) fn report_with_followups(
     owner: Option<&str>,
     now: f64,
     preloaded_followups: Option<&[Followup]>,
+    include_split_hints: bool,
 ) -> Result<HealthReport, QueryError> {
     let _snapshot = view.read_snapshot()?;
     let owner = match (owner, view.index.index_ready) {
@@ -189,13 +189,26 @@ pub(crate) fn report_with_followups(
         persisted_advisories(search, settings, now, owner.as_deref(), &mut advisories)?;
         let sizes = document_sizes(search, settings.soft_doc_chars, owner.as_deref())?;
         information = sizes.information;
-        advisories.extend(sizes.advisories.into_iter().map(|size| Finding {
-            kind: "doc_soft_limit".to_owned(),
-            detail: size.measurement(),
-            paths: vec![size.path],
-            next_step: size.detail,
-            code: None,
-        }));
+        let opts = crate::organize::OrganizeOptions::from_settings(settings);
+        let mut splits = crate::organize::ReservedSplitPaths::default();
+        for size in sizes.advisories {
+            let detail = size.measurement();
+            let mut next_step = size.detail;
+            if include_split_hints
+                && let Some(plan) = splits.analyze_split(search, &size.path, opts, None)?
+                && let Some(hint) = plan.extraction_hint()
+            {
+                next_step.push(' ');
+                next_step.push_str(hint);
+            }
+            advisories.push(Finding {
+                kind: "doc_soft_limit".into(),
+                detail,
+                paths: vec![size.path],
+                next_step,
+                code: None,
+            });
+        }
     } else {
         errors.push(finding(
             "index_not_ready",
@@ -540,7 +553,6 @@ fn document_sizes(
 ) -> Result<SizeReport, QueryError> {
     let mut sizes = SizeReport::default();
     let (lo, hi) = path_bounds(owner);
-    // The frontmatter chunk preserves YAML types that JSON renders as strings, including dates.
     let rows = query(
         search,
         "SELECT n.path, n.char_count, c.text FROM notes n \
@@ -551,24 +563,12 @@ fn document_sizes(
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)? as usize,
-                r.get::<_, Option<String>>(2)?,
+                crate::index::read_header(r, 2)?,
             ))
         },
     )?;
-    for (path, chars, yaml) in rows {
+    for (path, chars, header) in rows {
         let placed = place(&path).map_err(|e| QueryError::InvalidPath(e.to_string()))?;
-        let header = yaml
-            .as_deref()
-            .map(|raw| {
-                load_header(raw, text::split(raw)).map_err(|(why, _)| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        2,
-                        rusqlite::types::Type::Text,
-                        why.into(),
-                    )
-                })
-            })
-            .transpose()?;
         sizes.check(placed.role(), &path, header.as_ref(), chars, soft_limit);
     }
     Ok(sizes)

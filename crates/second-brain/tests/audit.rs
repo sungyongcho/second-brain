@@ -309,7 +309,7 @@ if [ "$code" -ne 0 ]; then
   cat {err_log} >&2
   exit "$code"
 fi
-echo "audit proposal submitted"
+printf 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"proposed","proposals":["audit-stub-%s"],"summary":"Submitted the audit proposal."}}\n' "$count"
 exit 0
 "##,
         counter = shell_quote(&counter),
@@ -906,4 +906,365 @@ fn more_than_thirty_vault_commits_advance_only_to_the_thirtieth_covered_commit()
     assert_eq!(state["last_vault_head"], revisions[29]);
     assert_ne!(state["last_vault_head"], json!(head));
     assert_eq!(state["last_fingerprint"], Value::Null);
+}
+
+fn shell_quote_str(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn oversized_note(chars_per_section: usize) -> String {
+    format!(
+        "# Field Guide\n\nFlight procedures linked to [[Projects/acme-api/acme-api]].\n\n## Launch\n\n{}\n\n## Recovery\n\n{}\n",
+        "Check the launch pressure. ".repeat(chars_per_section / 28 + 1),
+        "Pack the recovery parachute. ".repeat(chars_per_section / 29 + 1)
+    )
+}
+
+fn seed_structural_vault(sb: &Sandbox) {
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(sb.config())
+        .unwrap();
+    writeln!(config, "soft_doc_chars = 1000").unwrap();
+    drop(config);
+
+    fs::create_dir_all(sb.vault().join("Notes")).unwrap();
+    fs::write(sb.vault().join("Notes/field-guide.md"), oversized_note(700)).unwrap();
+    fs::write(
+        sb.vault().join("Notes/flight-log.md"),
+        "# Flight Log\n\nFlight record for [[Projects/acme-api/acme-api]].\n\nSee [[Notes/field-guide#Recovery]].\n",
+    )
+    .unwrap();
+    fs::write(
+        sb.vault().join("Notes/near-limit.md"),
+        oversized_note(430).replace("Field Guide", "Near Limit"),
+    )
+    .unwrap();
+    fs::write(
+        sb.vault().join("Notes/crossing.md"),
+        oversized_note(300).replace("Field Guide", "Crossing"),
+    )
+    .unwrap();
+
+    let bench = sb.vault().join("Projects/acme-api/bench");
+    fs::create_dir_all(&bench).unwrap();
+    let names = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
+    for (i, name) in names.iter().enumerate() {
+        let next = names[(i + 1) % names.len()];
+        fs::write(
+            bench.join(format!("radio-{name}.md")),
+            format!(
+                "# Radio {name}\n\nBench note for [[Projects/acme-api/acme-api]].\n\nUse [[Projects/acme-api/bench/radio-{next}]].\n"
+            ),
+        )
+        .unwrap();
+    }
+    sb.commit_vault("seed structural organization candidates");
+    ok(&sb.run(&["index"]));
+}
+
+#[test]
+fn organize_cli_prints_human_and_json_reports_and_validates_folder_minimum() {
+    let sb = Sandbox::new();
+    sb.init();
+    seed_structural_vault(&sb);
+
+    let human_out = sb
+        .raw()
+        .arg("--config")
+        .arg(sb.config())
+        .arg("organize")
+        .output()
+        .unwrap();
+    assert_eq!(
+        human_out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&human_out.stderr)
+    );
+    let human = String::from_utf8(human_out.stdout).unwrap();
+    for needle in [
+        "Split candidates:",
+        "Notes/field-guide.md",
+        "strategy: extract_topics",
+        "inbound anchor callers:",
+        "Notes/flight-log.md:5 occurrence 1 #Recovery",
+        "Grouping candidates:",
+        "subfolder_cluster in Projects/acme-api/bench",
+        "suggested folder:",
+        "connecting edges:",
+        "direct link",
+    ] {
+        assert!(human.contains(needle), "{needle}\n{human}");
+    }
+
+    let json = ok(&sb.run(&["organize", "--near-limit", "--min-folder-notes", "3"]));
+    assert_eq!(json["status"], "ok");
+    let splits = json["split_plans"].as_array().unwrap();
+    assert!(splits.iter().any(|p| p["path"] == "Notes/field-guide.md"));
+    assert!(splits.iter().any(|p| p["path"] == "Notes/near-limit.md"));
+    assert!(
+        json["group_suggestions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g["folder"] == "Projects/acme-api/bench" && g["kind"] == "subfolder_cluster")
+    );
+    let without_near = ok(&sb.run(&["organize"]));
+    assert!(
+        !without_near["split_plans"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["path"] == "Notes/near-limit.md")
+    );
+
+    let invalid = sb.run(&["organize", "--min-folder-notes", "2"]);
+    assert_eq!(invalid.status.code(), Some(1));
+    assert_eq!(stderr_json(&invalid)["code"], "invalid_request");
+}
+
+#[test]
+fn audit_dry_run_includes_or_omits_structural_candidates_with_the_override() {
+    let sb = Sandbox::new();
+    sb.init();
+    seed_structural_vault(&sb);
+    let stub = write_shell_stub(
+        &sb,
+        "clean-organize-audit.sh",
+        "cat >/dev/null\nprintf '%s\\n' 'SECOND_BRAIN_AUDIT_RESULT: {\"outcome\":\"clean\",\"summary\":\"No semantic drift found.\"}'\nexit 0",
+    );
+    configure_audit_command(&sb, &stub, "");
+
+    let dry = ok(&sb.run(&["audit", "--dry-run"]));
+    let prompt = dry["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("## Structural organization candidates"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("Notes/field-guide.md"), "{prompt}");
+    assert_eq!(dry["run"]["organize"], true);
+    assert!(dry["run"]["split_candidates"].as_u64().unwrap() >= 1);
+    assert!(dry["run"]["group_candidates"].as_u64().unwrap() >= 1);
+
+    assert!(prompt.contains("Anchor callers") && prompt.contains("Notes/flight-log.md:5"));
+    assert!(
+        prompt.contains("Members (6):") && prompt.contains("Projects/acme-api/bench/radio-beta.md")
+    );
+    let off = ok(&sb.run(&["audit", "--dry-run", "--no-organize"]));
+    let prompt = off["prompt"].as_str().unwrap();
+    assert!(
+        !prompt.contains("## Structural organization candidates"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("subfolder clustering"), "{prompt}");
+    assert_eq!(off["run"]["organize"], false);
+    assert_eq!(off["run"]["split_candidates"], 0);
+    assert_eq!(off["run"]["group_candidates"], 0);
+}
+
+const TWO_PROPOSALS: &str = r#"SECOND_BRAIN_AUDIT_RESULT: {"outcome":"proposed","proposals":["audit-factual-fix","audit-structural-fix"],"summary":"Submitted separate factual and structural proposals."}"#;
+
+fn write_two_proposal_stub(sb: &Sandbox, terminal: &str) -> std::path::PathBuf {
+    let factual = request(
+        "audit-factual-fix",
+        "Notes/audit-factual-fix.md",
+        Value::Null,
+        &note_text("Audit Factual Fix", "A verified factual audit fix."),
+    )
+    .to_string();
+    let names = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"];
+    let moves: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            let path = format!("Projects/acme-api/bench/radio-{name}.md");
+            json!({
+                "kind": "move",
+                "path": path,
+                "to": format!("Projects/acme-api/bench/radio/radio-{name}.md"),
+                "revision": revision_of(&sb.vault().join(path)),
+            })
+        })
+        .collect();
+    let structural = json!({
+        "request_id": "audit-structural-fix",
+        "reason": "Move corroborated radio bench notes into their suggested subfolder",
+        "changes": moves,
+    })
+    .to_string();
+    let prompt = sb.root().join("two-proposal-prompt.txt");
+    let body = format!(
+        r##"cat > {prompt}
+printf '%s' {factual} | {bin} --config {config} --json --session audit-two propose --manual-review - >/dev/null
+printf '%s' {structural} | {bin} --config {config} --json --session audit-two propose --manual-review - >/dev/null
+printf '%s\n' {terminal}
+exit 0"##,
+        terminal = shell_quote_str(terminal),
+        prompt = shell_quote(&prompt),
+        factual = shell_quote_str(&factual),
+        structural = shell_quote_str(&structural),
+        bin = shell_quote(&sb.bin),
+        config = shell_quote(&sb.config()),
+    );
+    write_shell_stub(sb, "two-proposal-audit.sh", &body)
+}
+
+#[test]
+fn audit_records_separate_factual_and_structural_proposals_and_candidate_fingerprint() {
+    let sb = Sandbox::new();
+    sb.init();
+    seed_structural_vault(&sb);
+    let stub = write_two_proposal_stub(&sb, TWO_PROPOSALS);
+    configure_audit_command(&sb, &stub, "");
+
+    let out = ok(&sb.run(&["audit", "run"]));
+    assert_eq!(out["status"], "proposed");
+    assert_eq!(out["run"]["organize"], true);
+    assert!(out["run"]["split_candidates"].as_u64().unwrap() >= 1);
+    assert!(out["run"]["group_candidates"].as_u64().unwrap() >= 1);
+    let mut created: Vec<_> = out["run"]["proposals_created"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect();
+    created.sort();
+    assert_eq!(created, ["audit-factual-fix", "audit-structural-fix"]);
+    let run_id = out["run"]["id"].as_str().unwrap();
+    for id in ["audit-factual-fix", "audit-structural-fix"] {
+        let shown = ok(&sb.run(&["proposals", "show", id]));
+        assert_eq!(shown["manifest"]["manual_review"], true);
+        assert_eq!(shown["manifest"]["audit_run_id"], run_id);
+    }
+    let prompt = fs::read_to_string(sb.root().join("two-proposal-prompt.txt")).unwrap();
+    assert!(prompt.contains("## Structural organization candidates"));
+    assert!(prompt.contains("zero information loss"));
+    assert!(prompt.contains("up to 2 proposals total"));
+
+    let dry = |flag| ok(&sb.run(&["audit", "--dry-run", "--force", flag]));
+    let before = dry("--organize");
+    let off_before = dry("--no-organize");
+    let db = rusqlite::Connection::open(sb.state().join("search.sqlite")).unwrap();
+    assert_eq!(db.execute(
+        "UPDATE edges SET anchor = 'Launch' WHERE source = 'Notes/flight-log.md' AND anchor = 'Recovery'",
+        [],
+    ).unwrap(), 1);
+    let after = dry("--organize");
+    let off_after = dry("--no-organize");
+    assert_eq!(before["run"]["vault_head"], after["run"]["vault_head"]);
+    assert_eq!(
+        off_before["run"]["fingerprint"],
+        off_after["run"]["fingerprint"]
+    );
+    assert_ne!(before["run"]["fingerprint"], after["run"]["fingerprint"]);
+    assert!(
+        before["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Notes/flight-log.md:5 occurrence 2 #Recovery")
+    );
+    assert!(
+        after["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Notes/flight-log.md:5 occurrence 2 #Launch")
+    );
+}
+
+#[test]
+fn audit_configure_persists_and_merges_the_organize_override() {
+    let sb = audit_sandbox();
+    let out = ok(&sb.run(&[
+        "audit",
+        "configure",
+        "--scope",
+        "full",
+        "--organize",
+        "false",
+    ]));
+    assert_eq!(out["status"], "configured");
+    assert_eq!(out["settings"]["organize"], false);
+    assert_eq!(out["effective"]["organize"], false);
+    let saved: Value =
+        serde_json::from_slice(&fs::read(sb.state().join("audit/settings.json")).unwrap()).unwrap();
+    assert_eq!(saved["organize"], false);
+    assert_eq!(saved["scope"], "full");
+
+    let out = ok(&sb.run(&[
+        "audit",
+        "configure",
+        "--model",
+        "model-1",
+        "--organize",
+        "true",
+    ]));
+    assert_eq!(out["settings"]["organize"], true);
+    assert_eq!(out["settings"]["scope"], "full");
+    assert_eq!(out["settings"]["model"], "model-1");
+    assert_eq!(out["effective"]["organize"], true);
+}
+
+#[test]
+fn audit_requires_a_final_proposed_marker_naming_every_attributed_proposal() {
+    for terminal in [
+        r#"SECOND_BRAIN_AUDIT_RESULT: {"outcome":"proposed","proposals":["audit-factual-fix"]}"#,
+        "Submitted the proposals.",
+        r#"SECOND_BRAIN_AUDIT_RESULT: {"outcome":"clean","proposals":["audit-factual-fix","audit-structural-fix"],"summary":"Clean."}"#,
+        &format!("{TWO_PROPOSALS}\nUnverified follow-up."),
+    ] {
+        let sb = Sandbox::new();
+        sb.init();
+        seed_structural_vault(&sb);
+        let stub = write_two_proposal_stub(&sb, terminal);
+        configure_audit_command(&sb, &stub, "");
+        let out = refused(&sb.run(&["audit", "run"]));
+        assert_eq!(out["run"]["status"], "failed", "{terminal}");
+        assert_eq!(
+            out["run"]["proposals_created"],
+            json!(["audit-factual-fix", "audit-structural-fix"])
+        );
+        assert!(!sb.state().join("audit/state.json").exists());
+    }
+}
+
+#[test]
+fn omitted_structural_candidates_leave_the_next_incremental_audit_eligible() {
+    let sb = Sandbox::new();
+    sb.init();
+    seed_structural_vault(&sb);
+    for i in 0..7 {
+        fs::write(
+            sb.vault().join(format!("Notes/guide-{i}.md")),
+            oversized_note(700).replace("Field Guide", &format!("Guide {i}")),
+        )
+        .unwrap();
+    }
+    sb.commit_vault("add seven structural candidates");
+    let stub = write_shell_stub(
+        &sb,
+        "clean.sh",
+        r#"cat >/dev/null
+printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {"outcome":"clean","summary":"Reviewed the excerpt."}'"#,
+    );
+    configure_audit_command(&sb, &stub, "");
+    let run = ok(&sb.run(&["audit", "run"]));
+    assert_eq!(run["status"], "clean");
+    let mut watermark = audit::load_watermark(&sb.state()).unwrap();
+    assert!(watermark.last_fingerprint.is_none());
+    watermark.last_fingerprint = Some(run["run"]["fingerprint"].as_str().unwrap().to_owned());
+    fs::write(
+        sb.state().join("audit/state.json"),
+        serde_json::to_vec(&watermark).unwrap(),
+    )
+    .unwrap();
+    let next = ok(&sb.run(&["audit", "--dry-run"]));
+    assert_eq!(next["would_skip"], false);
+    let omitted = next["run"]["split_candidates"].as_u64().unwrap() - 6;
+    assert!(omitted >= 2);
+    assert!(
+        next["prompt"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{omitted} further split reviews"))
+    );
 }

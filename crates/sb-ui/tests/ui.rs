@@ -214,9 +214,7 @@ async fn redirected(
     text(page).await
 }
 
-/// Exchanges the bootstrap token for a session cookie and returns `name=value` and the CSRF
-/// token the proposals page carries.
-async fn login(ui: &Arc<Ui>, token: &str) -> (String, String) {
+async fn session_cookie(ui: &Arc<Ui>, token: &str) -> String {
     let response = send(ui, get(&format!("/auth?bootstrap={token}"), HOST, None)).await;
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert_eq!(response.headers()[header::LOCATION], "/proposals");
@@ -235,6 +233,11 @@ async fn login(ui: &Arc<Ui>, token: &str) -> (String, String) {
         SESSION_COOKIE.len() + 1 + 64,
         "256-bit session token"
     );
+    cookie
+}
+
+async fn login(ui: &Arc<Ui>, token: &str) -> (String, String) {
+    let cookie = session_cookie(ui, token).await;
     let overview = text(send(ui, get("/proposals", HOST, Some(&cookie))).await).await;
     let page = if let Some((url, _)) = overview
         .split(r#"<p><a href=""#)
@@ -261,7 +264,7 @@ fn csrf_of(page: &str) -> String {
 }
 
 async fn audit_login(ui: &Arc<Ui>, token: &str) -> (String, String) {
-    let (cookie, _) = login(ui, token).await;
+    let cookie = session_cookie(ui, token).await;
     let response = send(ui, get("/audit", HOST, Some(&cookie))).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_hardened(&response);
@@ -320,6 +323,9 @@ fn write_audit_run(fx: &Fixture, id: &str, proposals: &[&str], summary: &str) {
         trigger: "ui".to_owned(),
         scope: "incremental".to_owned(),
         forced: false,
+        organize: true,
+        split_candidates: 0,
+        group_candidates: 0,
         provider: "custom".to_owned(),
         model: None,
         effort: None,
@@ -1509,5 +1515,254 @@ fn serve_waits_for_the_tracked_audit_worker_before_shutdown_returns() {
                 .len(),
             1
         );
+    });
+}
+
+fn write_vault_doc(fx: &Fixture, rel: &str, text: &str) {
+    let path = fx.root().join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn seed_live_organize_candidates(fx: &Fixture) {
+    let xss_heading = "<script>alert('x')</script>";
+    write_vault_doc(
+        fx,
+        "Notes/oversized-<img>.md",
+        &format!(
+            "# Oversized\n\nA structural test note.\n\n## {xss_heading}\n\n{}\n\n## Beta\n\n{}\n",
+            "Alpha topic text. ".repeat(55),
+            "Beta topic text. ".repeat(55)
+        ),
+    );
+    write_vault_doc(
+        fx,
+        "Notes/xss/alpha.md",
+        "# Alpha\n\nUse [[Notes/xss/beta-<img>]].\n",
+    );
+    write_vault_doc(
+        fx,
+        "Notes/xss/beta-<img>.md",
+        "# Beta\n\nUse [[Notes/xss/alpha]].\n",
+    );
+    write_vault_doc(
+        fx,
+        "Notes/reader.md",
+        "# Reader\n\nUse [[Notes/xss/beta-<img>]].\n",
+    );
+    fx.vault.git(&["add", "-A"]);
+    fx.vault.git(&[
+        "commit",
+        "-q",
+        "--no-gpg-sign",
+        "-m",
+        "structural candidates",
+    ]);
+    fx.core().index(false).unwrap().unwrap();
+}
+
+#[test]
+fn audit_page_renders_live_structural_candidates_with_escaping() {
+    let fx = Fixture::new();
+    seed_live_organize_candidates(&fx);
+    let mut config = fx.config();
+    config.soft_doc_chars = 1000;
+    let (ui, token) = fx.ui_with_config(config);
+    runtime().block_on(async {
+        let (cookie, _) = audit_login(&ui, &token).await;
+        let response = send(&ui, get("/audit", HOST, Some(&cookie))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = text(response).await;
+        for needle in [
+            "Structural organization candidates",
+            "Split candidates",
+            "Grouping candidates",
+            "Notes/oversized-&lt;img&gt;.md",
+            "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;",
+            "Notes/xss/beta-&lt;img&gt;.md",
+            "consolidate_fragments",
+        ] {
+            assert!(page.contains(needle), "{needle}\n{page}");
+        }
+        assert!(!page.contains("<script>alert('x')</script>"), "{page}");
+        assert!(!page.contains("style="), "{page}");
+    });
+}
+
+#[test]
+fn audit_settings_toggle_persists_organize_and_rejects_invalid_values() {
+    let fx = Fixture::new();
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let settings_path = fx.state_path().join("audit/settings.json");
+        let base = settings_form(&csrf, "auto", "", "", "incremental");
+
+        let off = format!("{base}&organize=false");
+        let response = send(
+            &ui,
+            post("/audit/settings", Some(&cookie), Some(ORIGIN), &off),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit settings saved."), "{page}");
+        assert!(
+            page.contains("<dt>Organize</dt><dd>disabled</dd>"),
+            "{page}"
+        );
+        assert!(
+            page.contains(
+                r#"<option value="false" selected>Disabled (factual drift only)</option>"#
+            ),
+            "{page}"
+        );
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
+        assert_eq!(saved["organize"], false);
+        assert_eq!(
+            fs::metadata(&settings_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let inherit = format!("{base}&organize=");
+        let response = send(
+            &ui,
+            post("/audit/settings", Some(&cookie), Some(ORIGIN), &inherit),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("<dt>Organize</dt><dd>enabled</dd>"), "{page}");
+        assert!(
+            page.contains(r#"<option value="" selected>Use config default (enabled)</option>"#)
+        );
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
+        assert!(saved.get("organize").is_none(), "{saved}");
+
+        let off = format!("{base}&organize=false");
+        let response = send(
+            &ui,
+            post("/audit/settings", Some(&cookie), Some(ORIGIN), &off),
+        )
+        .await;
+        redirected(&ui, response, &cookie, "/audit").await;
+
+        let on = format!("{base}&organize=true");
+        let response = send(
+            &ui,
+            post("/audit/settings", Some(&cookie), Some(ORIGIN), &on),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("<dt>Organize</dt><dd>enabled</dd>"), "{page}");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
+        assert_eq!(saved["organize"], true);
+        let valid_bytes = fs::read(&settings_path).unwrap();
+
+        let invalid = format!("{base}&organize=maybe");
+        let response = send(
+            &ui,
+            post("/audit/settings", Some(&cookie), Some(ORIGIN), &invalid),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Could not save audit settings."), "{page}");
+        assert!(
+            page.contains("organize must be true, on, false, off, or empty"),
+            "{page}"
+        );
+        assert_eq!(fs::read(&settings_path).unwrap(), valid_bytes);
+    });
+}
+
+#[test]
+fn audit_get_leaves_a_fresh_vault_and_missing_state_and_metrics_untouched() {
+    let fx = Fixture {
+        vault: TempVault::materialize(&corpus_dir()),
+        state: tempfile::tempdir().unwrap(),
+    };
+    let core = fx.core();
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let cookie = session_cookie(&ui, &token).await;
+        for has_id in [false, true] {
+            if has_id {
+                core.storage().unwrap();
+            }
+            let response = send(&ui, get("/audit", HOST, Some(&cookie))).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                sb_core::view::stored_vault_id(core.repo().common_dir()).is_some(),
+                has_id
+            );
+            for name in ["state.sqlite", "metrics.sqlite", "search.sqlite"] {
+                assert!(
+                    !fx.state_path().join(name).exists(),
+                    "GET /audit created {name}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn audit_settings_merge_submitted_fields_after_the_other_writer_releases_the_lock() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    let fx = Fixture::new();
+    let mut config = fx.config();
+    config.audit.organize = false;
+    let (ui, token) = fx.ui_with_config(config.clone());
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let page = text(send(&ui, get("/audit", HOST, Some(&cookie))).await).await;
+        assert!(
+            page.contains(r#"<option value="" selected>Use config default (disabled)</option>"#)
+        );
+        let (locked, acquired) = channel();
+        let (release, wait) = channel();
+        let writer = std::thread::spawn(move || {
+            sb_core::audit::update_settings(&config.state_path, &config, |s| {
+                s.organize = Some(true);
+                s.scope = Some("full".into());
+                locked.send(()).unwrap();
+                wait.recv().unwrap();
+            })
+            .unwrap()
+        });
+        acquired.recv().unwrap();
+        let displayed = page
+            .split_once(r#"name="displayed" value=""#)
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap()
+            .replace("&quot;", "\"");
+        let body = format!(
+            "{}&organize=&displayed={}",
+            settings_form(&csrf, "auto", "from-ui", "", "incremental"),
+            sb_ui::html::encode_segment(&displayed)
+        );
+        let save = send(
+            &ui,
+            post("/audit/settings", Some(&cookie), Some(ORIGIN), &body),
+        );
+        tokio::pin!(save);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut save)
+                .await
+                .is_err()
+        );
+        release.send(()).unwrap();
+        writer.join().unwrap();
+        let page = redirected(&ui, save.await, &cookie, "/audit").await;
+        assert!(page.contains("Audit settings saved."));
+        assert!(page.contains(r#"<option value="">Use config default (disabled)</option>"#));
+        let settings = sb_core::audit::load_settings(&fx.state_path()).unwrap();
+        assert_eq!(settings.organize, Some(true));
+        assert_eq!(settings.scope.as_deref(), Some("full"));
+        assert_eq!(settings.model.as_deref(), Some("from-ui"));
     });
 }

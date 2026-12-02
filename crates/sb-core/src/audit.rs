@@ -10,7 +10,7 @@
 //! the incremental watermark, `runs/<run-id>.json` for bounded history, `tmp/` for per-run
 //! provider configuration, and `audit.lock` for a non-blocking exclusive `flock`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -486,6 +486,8 @@ pub struct AuditSettings {
     pub effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organize: Option<bool>,
 }
 
 fn validate_settings(config: &Config, settings: &AuditSettings) -> Result<(), AuditError> {
@@ -553,6 +555,7 @@ pub struct EffectiveAuditSettings {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub scope: String,
+    pub organize: bool,
     pub command: Vec<String>,
     pub extra_args: Vec<String>,
     pub timeout_secs: u64,
@@ -567,6 +570,7 @@ impl EffectiveAuditSettings {
             model: self.model.clone(),
             effort: self.effort.clone(),
             scope: self.scope.clone(),
+            organize: self.organize,
             timeout_secs: self.timeout_secs,
             max_history: self.max_history,
             custom_command_configured: !self.command.is_empty(),
@@ -581,6 +585,7 @@ pub struct PublicAuditSettings {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub scope: String,
+    pub organize: bool,
     pub timeout_secs: u64,
     pub max_history: usize,
     pub custom_command_configured: bool,
@@ -605,6 +610,7 @@ pub fn effective_settings(config: &Config, overrides: &AuditSettings) -> Effecti
             .scope
             .clone()
             .unwrap_or_else(|| config.audit.scope.clone()),
+        organize: overrides.organize.unwrap_or(config.audit.organize),
         command: config.audit.command.clone(),
         extra_args: config.audit.extra_args.clone(),
         timeout_secs: config.audit.timeout_secs,
@@ -705,6 +711,12 @@ pub struct AuditRun {
     pub trigger: String,
     pub scope: String,
     pub forced: bool,
+    #[serde(default)]
+    pub organize: bool,
+    #[serde(default)]
+    pub split_candidates: usize,
+    #[serde(default)]
+    pub group_candidates: usize,
     pub provider: String,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -1762,13 +1774,23 @@ fn fingerprint_of(
     vault_head: &str,
     repo_heads: &BTreeMap<String, String>,
     health_digest: &str,
+    organize_digest: Option<&str>,
 ) -> String {
-    let canonical = json!({
-        "vault_head": vault_head,
-        "repo_heads": repo_heads,
-        "health_digest": health_digest,
-    })
-    .to_string();
+    let canonical = match organize_digest {
+        Some(organize_digest) => json!({
+            "vault_head": vault_head,
+            "repo_heads": repo_heads,
+            "health_digest": health_digest,
+            "organize_digest": organize_digest,
+        })
+        .to_string(),
+        None => json!({
+            "vault_head": vault_head,
+            "repo_heads": repo_heads,
+            "health_digest": health_digest,
+        })
+        .to_string(),
+    };
     sha256_hex(canonical.as_bytes())
 }
 
@@ -1777,6 +1799,8 @@ struct Scan {
     repo_heads: BTreeMap<String, String>,
     health: HealthReport,
     health_digest: String,
+    organize_report: crate::organize::OrganizeReport,
+    organization: crate::organize::PromptSection,
     fingerprint: String,
 }
 
@@ -1785,6 +1809,7 @@ fn collect_scan(
     core: &Core,
     opts: &CoreOptions,
     dry_run: bool,
+    organize_enabled: bool,
 ) -> Result<Scan, AuditError> {
     let vault_head = core.repo().head()?;
     let mut repo_heads = BTreeMap::new();
@@ -1810,6 +1835,7 @@ fn collect_scan(
     } else {
         view::open_live(opts)?
     };
+    let _snapshot = view.read_snapshot().map_err(view::QueryError::from)?;
     let settings = Settings::from_config(config);
     let mut followups = view.live_followups(settings.followup_ttl_days, session::now())?;
     if let Some(state) = view.state.as_ref() {
@@ -1822,6 +1848,7 @@ fn collect_scan(
         None,
         session::now(),
         Some(&followups),
+        false,
     )?;
     let mut rows = Vec::new();
     for (severity, finding) in health
@@ -1840,12 +1867,34 @@ fn collect_scan(
     rows.sort();
     let rows_json = serde_json::to_string(&rows).expect("health rows serialize");
     let health_digest = sha256_hex(rows_json.as_bytes());
-    let fingerprint = fingerprint_of(&vault_head, &repo_heads, &health_digest);
+    let organize_report = if organize_enabled {
+        match view.search() {
+            Ok(search) => crate::organize::analyze_vault(
+                search,
+                crate::organize::OrganizeOptions::from_settings(&settings),
+                None,
+            )?,
+            Err(view::QueryError::IndexNotReady) => crate::organize::OrganizeReport::default(),
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        crate::organize::OrganizeReport::default()
+    };
+    let organize_digest =
+        organize_enabled.then(|| crate::organize::report_digest(&organize_report));
+    let fingerprint = fingerprint_of(
+        &vault_head,
+        &repo_heads,
+        &health_digest,
+        organize_digest.as_deref(),
+    );
     Ok(Scan {
         vault_head,
         repo_heads,
         health,
         health_digest,
+        organization: crate::organize::render_prompt_section(&organize_report),
+        organize_report,
         fingerprint,
     })
 }
@@ -2115,7 +2164,8 @@ fn collect_delta(
     if count == 0 {
         health_text.push_str("No current health findings.\n");
     }
-    let complete_coverage = vault_complete
+    let complete_coverage = scan.organization.complete
+        && vault_complete
         && repos_complete
         && covered_vault_head == scan.vault_head
         && covered_repo_heads == scan.repo_heads;
@@ -2138,49 +2188,91 @@ fn build_prompt(
     scope: &str,
     config: &Config,
 ) -> String {
-    let mut prompt = format!(
+    let structural = !scan.organize_report.split_plans.is_empty()
+        || !scan.organize_report.group_suggestions.is_empty();
+    let mut prompt = String::from(
         "You are running a read-only Second Brain semantic drift audit. The environment variable \
-SECOND_BRAIN_AUDIT=1 is set, and the write tool is mechanically gated.\n\n\
-Use only the exact audited paths: Vault `{}` and state `{}`. Use the configured `second-brain` MCP \
-tools, or pass those exact paths with `--vault` and `--state` to every CLI call. Never rely on ambient configuration.\n\n\
-Your task:\n\
-1. Inspect the Vault documents affected by recent Vault changes, recent repository commits, and \
-the current health findings for factual contradictions across notes, stale status, plans or TODOs, \
-duplicated rules, outdated device or configuration notes, and drift against registered repositories.\n\
-2. Never directly edit Vault files, repository files, or system configuration. Never call write: \
-it is mechanically gated.\n\
-3. Before proposing any Vault fix, call rules for every target path and pull_note for the current revisions.\n\
-4. If you find genuine, concrete semantic drift or contradictions, submit exactly one clean atomic \
-proposal containing only verified fixes. In MCP call propose with manual_review set to true; in the \
-CLI pipe the request to `second-brain propose --manual-review -`. The human owner will review the unified diff.\n\
-5. End your final reply with exactly one terminal marker line, with no text after it. For a clean result use \
-`SECOND_BRAIN_AUDIT_RESULT: {{\"outcome\":\"clean\",\"summary\":\"1-3 sentence summary\"}}`. For a proposal use \
-`SECOND_BRAIN_AUDIT_RESULT: {{\"outcome\":\"proposed\",\"proposals\":[\"<request_id>\"],\"summary\":\"1-3 sentence summary\"}}`.\n\n\
-Audit scope: {scope}\n\
-Current Vault HEAD: {head}\n\
-Previous audit Vault HEAD: {previous}\n\
-Input fingerprint: {fingerprint}\nHealth digest: {health_digest}\n\n\
-## Vault changes since the audit baseline\n{vault}\n\
-## Registered repository changes\n{repos}\n\
-## Current health findings (up to 40)\n{health}\n\
-Remember: propose at most once. Do not create a proposal for speculative style improvements; only \
-verified factual drift belongs in the review.\n",
+         SECOND_BRAIN_AUDIT=1 is set, and the write tool is mechanically gated.\n\n",
+    );
+    prompt.push_str(&format!(
+        "Use only the exact audited paths: Vault `{}` and state `{}`. Use the configured `second-brain` MCP \
+         tools, or pass those exact paths with `--vault` and `--state` to every CLI call. Never rely on ambient configuration.\n\n",
         config.vault_path.display(),
-        config.state_path.display(),
+        config.state_path.display()
+    ));
+    prompt.push_str(
+        "Your task:\n\
+         1. Inspect the Vault documents affected by recent Vault changes, recent repository commits, and \
+         the current health findings for factual contradictions across notes, stale status, plans or TODOs, \
+         duplicated rules, outdated device or configuration notes, and drift against registered repositories.\n\
+         2. Never directly edit Vault files, repository files, or system configuration. Never call write: \
+         it is mechanically gated.\n\
+         3. Before proposing any Vault fix, call rules for every target path and pull_note for the current revisions.\n",
+    );
+    if structural {
+        prompt.push_str(
+            "4. If you find genuine, concrete factual semantic drift or contradictions, submit exactly one clean \
+             atomic factual proposal containing only verified fixes. In MCP call propose with manual_review set to true; \
+             in the CLI pipe the request to `second-brain propose --manual-review -`. The human owner will review the unified diff.\n\
+             5. If the structural organization candidates below justify a split or grouping fix, submit exactly one separate \
+             atomic structural proposal with manual_review set to true. When splitting or grouping, preserve every fact \
+             (zero information loss), update all listed inbound #anchor callers in the same atomic proposal, use `move` \
+             for subfolder clustering and `delete` with `successor` for fragment consolidation (Core rewrites inbound \
+             wikilinks automatically), and never split logs, finished slices, Life/ records, or kept_whole notes. When \
+             both factual and structural fixes exist, submit up to 2 proposals total, keeping them separate.\n\
+             6. End your final reply with exactly one terminal marker line, with no text after it. For a clean result use \
+             `SECOND_BRAIN_AUDIT_RESULT: {\"outcome\":\"clean\",\"summary\":\"1-3 sentence summary\"}`. For proposals use \
+             `SECOND_BRAIN_AUDIT_RESULT: {\"outcome\":\"proposed\",\"proposals\":[\"<request_id>\"],\"summary\":\"1-3 sentence summary\"}`, \
+             listing every submitted proposal id in `proposals`.\n",
+        );
+    } else {
+        prompt.push_str(
+            "4. If you find genuine, concrete semantic drift or contradictions, submit exactly one clean atomic \
+             proposal containing only verified fixes. In MCP call propose with manual_review set to true; in the \
+             CLI pipe the request to `second-brain propose --manual-review -`. The human owner will review the unified diff.\n\
+             5. End your final reply with exactly one terminal marker line, with no text after it. For a clean result use \
+             `SECOND_BRAIN_AUDIT_RESULT: {\"outcome\":\"clean\",\"summary\":\"1-3 sentence summary\"}`. For a proposal use \
+             `SECOND_BRAIN_AUDIT_RESULT: {\"outcome\":\"proposed\",\"proposals\":[\"<request_id>\"],\"summary\":\"1-3 sentence summary\"}`.\n",
+        );
+    }
+    prompt.push_str(&format!(
+        "\nAudit scope: {scope}\n\
+         Current Vault HEAD: {head}\n\
+         Previous audit Vault HEAD: {previous}\n\
+         Input fingerprint: {fingerprint}\n\
+         Health digest: {health_digest}\n",
         scope = scope,
         head = scan.vault_head,
         previous = watermark.last_vault_head.as_deref().unwrap_or("none"),
         fingerprint = scan.fingerprint,
         health_digest = scan.health_digest,
-        vault = delta.vault_text,
-        repos = delta.repo_text,
-        health = delta.health_text,
-    );
+    ));
+    prompt.push_str(&format!(
+        "\n## Vault changes since the audit baseline\n{}\n\
+         ## Registered repository changes\n{}\n\
+         ## Current health findings (up to 40)\n{}\n",
+        delta.vault_text, delta.repo_text, delta.health_text
+    ));
+    if structural {
+        prompt.push('\n');
+        prompt.push_str(&scan.organization.text);
+    }
     if !delta.complete_coverage {
         prompt.push_str(
-            "\nCoverage limit: this audit covers the oldest bounded slice of the selected history. \
-             Do not treat uncovered newer commits as reviewed; the watermark intentionally leaves them \
-             for the next incremental audit.\n",
+            "\nCoverage limit: the prompt omits some history or structural evidence. \
+             Only the displayed evidence is covered. The next incremental audit remains eligible.\n",
+        );
+    }
+    if structural {
+        prompt.push_str(
+            "\nRemember: propose at most twice, once for factual drift and once for structural organization; never \
+             combine those kinds in one proposal. Do not create a proposal for speculative style improvements; only \
+             verified factual drift and evidence-backed structural organization belong in the review.\n",
+        );
+    } else {
+        prompt.push_str(
+            "\nRemember: propose at most once. Do not create a proposal for speculative style improvements; only \
+             verified factual drift belongs in the review.\n",
         );
     }
     prompt
@@ -2197,22 +2289,32 @@ struct ChildOutput {
 fn drain_pipe(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
     let (sender, receiver) = sync_channel(1);
     std::thread::spawn(move || {
-        let mut kept = Vec::new();
+        let mut kept = VecDeque::new();
+        let mut partial_line = false;
         let mut buf = [0u8; 8192];
         loop {
             match pipe.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
-                    let missing = OUTPUT_CAP.saturating_sub(kept.len());
-                    if missing > 0 {
-                        kept.extend_from_slice(&buf[..n.min(missing)]);
+                    let overflow = (kept.len() + n).saturating_sub(OUTPUT_CAP);
+                    if overflow > 0 {
+                        partial_line = kept[overflow - 1] != b'\n';
+                        kept.drain(..overflow);
                     }
+                    kept.extend(&buf[..n]);
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                Err(_) => return,
             }
         }
-        let _ = sender.send(kept);
+        if partial_line {
+            let end = kept
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(kept.len(), |i| i + 1);
+            kept.drain(..end);
+        }
+        let _ = sender.send(kept.into());
     });
     receiver
 }
@@ -2400,35 +2502,22 @@ fn create_temp_file(
     })
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Deserialize)]
 struct TerminalResult {
     outcome: String,
-    proposals: Vec<String>,
+    #[serde(default)]
+    proposals: BTreeSet<String>,
+    #[serde(default)]
     summary: String,
 }
 
 fn parse_terminal_result(text: &str) -> Option<TerminalResult> {
     let line = text
+        .trim_end()
         .lines()
-        .rev()
-        .find_map(|line| line.strip_prefix(TERMINAL_MARKER))?;
-    let value: Json = serde_json::from_str(line.trim()).ok()?;
-    let outcome = value["outcome"].as_str()?.to_owned();
-    let summary = value["summary"].as_str().unwrap_or_default().to_owned();
-    let proposals = value["proposals"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default();
-    Some(TerminalResult {
-        outcome,
-        proposals,
-        summary,
-    })
+        .next_back()?
+        .strip_prefix(TERMINAL_MARKER)?;
+    serde_json::from_str(line.trim()).ok()
 }
 
 fn json_text(value: &Json) -> String {
@@ -2515,6 +2604,7 @@ pub struct AuditRunRequest {
     pub trigger: String,
     pub forced: bool,
     pub scope: Option<String>,
+    pub organize: Option<bool>,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -2541,6 +2631,7 @@ impl AuditRunRequest {
             trigger: trigger.into(),
             forced: false,
             scope: None,
+            organize: None,
             provider: None,
             model: None,
             effort: None,
@@ -2610,6 +2701,9 @@ fn outcome_run(
         trigger: request.trigger.clone(),
         scope: effective.scope.clone(),
         forced: request.forced,
+        organize: effective.organize,
+        split_candidates: scan.organize_report.split_plans.len(),
+        group_candidates: scan.organize_report.group_suggestions.len(),
         provider: provider.id.clone(),
         model: effective.model.clone(),
         effort: effective.effort.clone(),
@@ -2683,12 +2777,10 @@ fn finish_from_child(
         run.summary = reason;
         return;
     }
-    let claimed: BTreeSet<String> = terminal
-        .as_ref()
-        .map(|t| t.proposals.iter().cloned().collect())
-        .unwrap_or_default();
-    let created: BTreeSet<String> = run.proposals_created.iter().cloned().collect();
-    if let Some(missing) = claimed.difference(&created).next() {
+    let attributed: BTreeSet<_> = run.proposals_created.iter().cloned().collect();
+    if let Some(result) = &terminal
+        && let Some(missing) = result.proposals.difference(&attributed).next()
+    {
         run.status = AuditStatus::Failed;
         run.error = Some(format!(
             "provider claimed proposal {missing}, but no such audited proposal exists"
@@ -2697,16 +2789,22 @@ fn finish_from_child(
             "The provider terminal result did not match the audited proposals.".to_owned();
         return;
     }
-    if !run.proposals_created.is_empty() {
+    if !attributed.is_empty() {
+        let Some(result) =
+            terminal.filter(|t| t.outcome == "proposed" && t.proposals == attributed)
+        else {
+            run.status = AuditStatus::Failed;
+            run.error = Some("the final SECOND_BRAIN_AUDIT_RESULT must report proposed and list every attributed proposal id".into());
+            run.summary =
+                "The provider terminal result did not match the audited proposals.".into();
+            return;
+        };
         run.status = AuditStatus::Proposed;
-        let fallback = format!(
-            "Submitted {} proposal(s) for review.",
-            run.proposals_created.len()
-        );
-        run.summary = terminal
-            .filter(|t| !t.summary.trim().is_empty())
-            .map(|t| clean_text(&redact_sensitive(&t.summary, effective), SUMMARY_CHARS))
-            .unwrap_or(fallback);
+        run.summary = if result.summary.trim().is_empty() {
+            format!("Submitted {} proposal(s) for review.", attributed.len())
+        } else {
+            clean_text(&redact_sensitive(&result.summary, effective), SUMMARY_CHARS)
+        };
         return;
     }
     if stream_failed {
@@ -2748,6 +2846,9 @@ fn effective_for_request(
     if let Some(scope) = &request.scope {
         effective.scope = scope.clone();
     }
+    if let Some(organize) = request.organize {
+        effective.organize = organize;
+    }
     validate_effective(&effective)?;
     Ok(effective)
 }
@@ -2765,10 +2866,11 @@ fn run_impl(
     let public = effective.public();
     let opts = CoreOptions::from_config(config)?;
     let core = Core::open(opts.clone())?;
-    let scan = collect_scan(config, &core, &opts, request.dry_run)?;
+    let scan = collect_scan(config, &core, &opts, request.dry_run, effective.organize)?;
     let watermark = load_watermark(&config.state_path)?;
     let would_skip = effective.scope == "incremental"
         && !request.forced
+        && scan.organization.complete
         && watermark.last_fingerprint.as_deref() == Some(scan.fingerprint.as_str());
     let run_id = request.run_id.clone().unwrap_or_else(new_run_id);
     let mut request = request.clone();
@@ -2959,6 +3061,24 @@ mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
 
+    #[test]
+    fn bounded_output_verifies_only_the_final_complete_marker_line() {
+        let marker = r#"SECOND_BRAIN_AUDIT_RESULT: {"outcome":"proposed","proposals":["first"]}"#;
+        for (output, valid) in [
+            (format!("{marker}\n{}", "x".repeat(OUTPUT_CAP)), false),
+            (format!("{}\n{marker}\n", "x".repeat(OUTPUT_CAP)), true),
+        ] {
+            let tail = drain_pipe(std::io::Cursor::new(output.into_bytes()))
+                .recv()
+                .unwrap();
+            assert!(tail.len() <= OUTPUT_CAP);
+            assert_eq!(
+                parse_terminal_result(&String::from_utf8(tail).unwrap()).is_some(),
+                valid
+            );
+        }
+    }
+
     fn test_run(id: &str, seconds: u128) -> AuditRun {
         AuditRun {
             id: id.to_owned(),
@@ -2968,6 +3088,9 @@ mod tests {
             trigger: "cli".to_owned(),
             scope: "incremental".to_owned(),
             forced: false,
+            organize: false,
+            split_candidates: 0,
+            group_candidates: 0,
             provider: "custom".to_owned(),
             model: None,
             effort: None,
@@ -2982,6 +3105,21 @@ mod tests {
             summary: "clean".to_owned(),
             error: None,
         }
+    }
+
+    #[test]
+    fn the_fingerprint_includes_the_organization_digest_deterministically() {
+        let mut repos = BTreeMap::new();
+        repos.insert("/repo".to_owned(), "f".repeat(40));
+        let head = "a".repeat(40);
+        let zero = "0".repeat(64);
+        let one = "1".repeat(64);
+        let base = fingerprint_of(&head, &repos, "health", None);
+        let empty = fingerprint_of(&head, &repos, "health", Some(&zero));
+        let crossed = fingerprint_of(&head, &repos, "health", Some(&one));
+        assert_eq!(base, fingerprint_of(&head, &repos, "health", None));
+        assert_ne!(base, empty);
+        assert_ne!(empty, crossed);
     }
 
     #[test]

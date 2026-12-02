@@ -45,6 +45,13 @@ A proposal created by that audit MCP server carries the run id as `audit_run_id`
 `DiffManifest` stored in the existing `state.sqlite` proposal row. Attribution therefore needs no
 SQLite schema bump and `schema_version` remains `"1"`.
 
+`sb_core::organize` is the deterministic graph- and causality-aware organization analyzer. It
+uses the lexical index to group related sections and sibling notes. The index stores source
+heading offsets in `meta` and includes directories in `meta.survey_json`. These preserve exact
+section lengths and occupied destinations under schema version `"1"`. The same report feeds write-time `split_hints`, enriched health
+advisories, the `second-brain organize` CLI, the `/audit` preview and the audit prompt
+fingerprint.
+
 ## Storage
 
 A default build uses three SQLite files under the state directory. A fourth exists only when an

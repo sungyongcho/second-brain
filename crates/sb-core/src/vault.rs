@@ -156,6 +156,8 @@ impl Skipped {
 pub struct Survey {
     /// Every eligible regular file, with its stat.
     pub files: BTreeMap<String, Stat>,
+    /// Directories the walk entered, including empty directories.
+    pub directories: BTreeSet<String>,
     /// Entries the walk refused, and why.
     pub skipped: BTreeMap<String, Skipped>,
     /// Unexpected hidden entries (`unclean_hidden_entry`).
@@ -552,6 +554,10 @@ impl Vault {
             self.walk_entry(dir, &name, path, stat, &mut local)?;
         }
         survey.files.extend(local.files);
+        if !at_root {
+            survey.directories.insert(rel.to_owned());
+        }
+        survey.directories.extend(local.directories);
         survey.skipped.extend(local.skipped);
         survey.hidden.extend(local.hidden);
         survey.temps.extend(local.temps);

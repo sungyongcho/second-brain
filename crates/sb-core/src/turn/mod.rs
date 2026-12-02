@@ -480,6 +480,8 @@ impl Core {
             #[serde(default)]
             advisories: Vec<Advisory>,
             #[serde(default)]
+            split_hints: Vec<crate::organize::SplitPlan>,
+            #[serde(default)]
             information: Vec<SizeNotice>,
             #[serde(default)]
             held_saves: Vec<HeldSave>,
@@ -535,6 +537,7 @@ impl Core {
             commit_sha: commit.to_owned(),
             changed_paths: changes.keys().cloned().collect(),
             advisories: stored.advisories,
+            split_hints: stored.split_hints,
             information: stored.information,
             replayed: true,
             rewritten,
@@ -824,17 +827,6 @@ impl Core {
     /// Steps 4–7 over a snapshot, without writing anything: unreadable targets, manual edits,
     /// stale revisions, inbound-link rewrites, the judge and the Plan Gate, and the approvals
     /// local governance gates on. Shared by the write turn and `propose`.
-    #[allow(dead_code)] // Kept as the non-forced counterpart required by the audit API.
-    pub(crate) fn evaluate(
-        &self,
-        request: &WriteRequest,
-        snap: Snapshot,
-        scaffold: &BTreeSet<String>,
-    ) -> Result<Result<Evaluated, Refusal>, CoreError> {
-        self.evaluate_with(request, snap, scaffold, false)
-    }
-
-    /// [`Core::evaluate`], optionally forcing `manual_review` on every named path.
     pub(crate) fn evaluate_with(
         &self,
         request: &WriteRequest,
@@ -1461,16 +1453,15 @@ impl Core {
             return Err(CoreError::InjectedCrash(10));
         }
 
-        let mut advisories: Vec<Advisory> = verdict
-            .size
-            .advisories
-            .iter()
-            .map(|size| Advisory {
+        let mut advisories = Vec::new();
+        let mut split_hints = Vec::new();
+        for size in &verdict.size.advisories {
+            advisories.push(Advisory {
                 code: "doc_soft_limit".into(),
                 path: size.path.clone(),
                 detail: format!("{} {}", size.measurement(), size.detail),
-            })
-            .collect();
+            });
+        }
         advisories.extend(
             verdict
                 .reported
@@ -1508,11 +1499,33 @@ impl Core {
                 time,
                 trailers: trailers.clone(),
             };
+            let mut enriched = advisories.clone();
+            let mut hints = Vec::new();
+            let mut splits = crate::organize::ReservedSplitPaths::default();
+            let opts =
+                crate::organize::OrganizeOptions::from_soft_limit(self.opts.rules.soft_doc_chars);
+            for advisory in enriched.iter_mut().take(verdict.size.advisories.len()) {
+                let bytes = composed
+                    .changes
+                    .iter()
+                    .find(|(path, _)| path == &advisory.path)
+                    .and_then(|(_, data)| data.as_deref());
+                if let Some(bytes) = bytes
+                    && let Ok(Some(plan)) =
+                        splits.analyze_split(&search, &advisory.path, opts, Some(&revision(bytes)))
+                {
+                    if let Some(hint) = plan.extraction_hint() {
+                        advisory.detail.push(' ');
+                        advisory.detail.push_str(hint);
+                    }
+                    hints.push(plan);
+                }
+            }
             let settling = [Settling {
                 commit: core_commit,
                 paths: named.clone(),
                 receipt: Some(
-                    serde_json::json!({"advisories": advisories, "information": verdict.size.information, "held_saves": held}).to_string(),
+                    serde_json::json!({"advisories": enriched, "information": verdict.size.information, "split_hints": hints, "held_saves": held}).to_string(),
                 ),
             }];
             match settle(
@@ -1524,6 +1537,8 @@ impl Core {
                 None,
             ) {
                 Ok(_) => {
+                    advisories = enriched;
+                    split_hints = hints;
                     if let Err(e) = self.repo.update_ref(SETTLED_REF, &commit, None) {
                         pending.push(format!("{SETTLED_REF}: {e}"));
                     }
@@ -1551,6 +1566,7 @@ impl Core {
             commit_sha: commit,
             changed_paths,
             advisories,
+            split_hints,
             information: verdict.size.information,
             replayed: false,
             rewritten: composed.rewritten,

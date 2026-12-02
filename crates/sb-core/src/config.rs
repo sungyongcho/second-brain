@@ -19,6 +19,7 @@
 //! scope = "incremental"                # incremental or full
 //! timeout_secs = 900
 //! max_history = 30
+//! organize = true
 //!
 //! [ui]                                 # optional: the native approval viewer
 //! without_terminal = false             # open the link privately when either stream is not a tty
@@ -114,6 +115,10 @@ fn default_audit_history() -> usize {
     30
 }
 
+fn default_audit_organize() -> bool {
+    true
+}
+
 /// The `[audit]` table: the semantic drift audit's safe defaults. Only this file may name a
 /// custom command or extra arguments; the UI-facing settings never do.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -131,6 +136,8 @@ pub struct AuditConfig {
     pub timeout_secs: u64,
     #[serde(default = "default_audit_history")]
     pub max_history: usize,
+    #[serde(default = "default_audit_organize")]
+    pub organize: bool,
 }
 
 impl Default for AuditConfig {
@@ -144,6 +151,7 @@ impl Default for AuditConfig {
             command: Vec::new(),
             timeout_secs: default_audit_timeout(),
             max_history: default_audit_history(),
+            organize: default_audit_organize(),
         }
     }
 }
@@ -804,6 +812,7 @@ extra_args = ["--safe"]
 command = ["audit-program", "--flag"]
 timeout_secs = 30
 max_history = 200
+organize = false
 "#;
         let c = Config::parse(valid, &env()).unwrap();
         assert_eq!(c.audit.provider, "custom");
@@ -814,6 +823,8 @@ max_history = 200
         assert_eq!(c.audit.command, ["audit-program", "--flag"]);
         assert_eq!(c.audit.timeout_secs, 30);
         assert_eq!(c.audit.max_history, 200);
+        assert!(!c.audit.organize);
+        assert!(AuditConfig::default().organize);
 
         let err = |entry: &str| {
             Config::parse(&format!("vault_path = '/v'\n[audit]\n{entry}"), &env())

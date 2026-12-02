@@ -303,7 +303,7 @@ fn owner_base(
     let followups = view.live_followups(settings.followup_ttl_days, now)?;
     let open_followups = followup_counts(&followups, session, Some(&owner));
     let health =
-        health::report_with_followups(view, settings, Some(&owner), now, Some(&followups))?
+        health::report_with_followups(view, settings, Some(&owner), now, Some(&followups), true)?
             .summary(HEALTH_TOP);
     Ok(HookContext {
         owner,

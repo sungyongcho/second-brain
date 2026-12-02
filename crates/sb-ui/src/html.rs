@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use sb_core::audit::{
     AuditRun, AuditSettings, AuditStatus, AuditWatermark, DetectedProvider, PublicAuditSettings,
 };
+use sb_core::organize::{GroupKind, OrganizeReport, SplitStrategy};
 use sb_core::proposals::{Proposal, Tag};
 
 use crate::status::StatusReport;
@@ -457,11 +458,13 @@ pub struct AuditView<'a> {
     pub overrides: &'a AuditSettings,
     pub effective: &'a PublicAuditSettings,
     pub configured_model: Option<&'a str>,
+    pub configured_organize: bool,
     pub watermark: &'a AuditWatermark,
     pub runs: &'a [AuditRun],
     pub unreadable_runs: &'a [String],
     pub last_error: Option<String>,
     pub proposal_states: &'a BTreeMap<String, String>,
+    pub organize_report: Option<OrganizeReport>,
     pub running: bool,
     pub countdown: Countdown,
 }
@@ -489,6 +492,124 @@ fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
+fn split_strategy_name(strategy: SplitStrategy) -> &'static str {
+    match strategy {
+        SplitStrategy::ExtractTopics => "extract_topics",
+        SplitStrategy::RuleParts => "rule_parts",
+        SplitStrategy::DelegateDetail => "delegate_detail",
+        SplitStrategy::ReviewWhole => "review_whole",
+    }
+}
+
+fn group_kind_name(kind: GroupKind) -> &'static str {
+    match kind {
+        GroupKind::ConsolidateFragments => "consolidate_fragments",
+        GroupKind::SubfolderCluster => "subfolder_cluster",
+    }
+}
+
+fn joined_preview(items: impl Iterator<Item = String>, limit: usize) -> String {
+    let mut items = items.peekable();
+    if items.peek().is_none() {
+        return "—".to_owned();
+    }
+    let mut out = Vec::new();
+    let mut omitted = 0;
+    for item in items {
+        if out.len() < limit {
+            out.push(item);
+        } else {
+            omitted += 1;
+        }
+    }
+    if omitted > 0 {
+        out.push(format!("+{omitted} more"));
+    }
+    out.join("; ")
+}
+
+fn organize_section(report: Option<&OrganizeReport>) -> String {
+    let mut out = String::from(
+        "<section class=\"card candidates\"><h2>Structural organization candidates</h2>",
+    );
+    let Some(report) = report else {
+        out.push_str("<p class=\"meta\">Structural candidates are unavailable until the index is built.</p></section>");
+        return out;
+    };
+    if report.split_plans.is_empty() && report.group_suggestions.is_empty() {
+        out.push_str("<p class=\"meta\">No split or grouping candidates found.</p></section>");
+        return out;
+    }
+    if !report.split_plans.is_empty() {
+        out.push_str("<h3>Split candidates</h3>");
+        out.push_str(&table(
+            &[
+                "Document",
+                "Size",
+                "Strategy",
+                "Suggested groups",
+                "Anchor callers",
+            ],
+            report
+                .split_plans
+                .iter()
+                .map(|plan| {
+                    vec![
+                        plan.path.clone(),
+                        format!("{} chars", plan.chars),
+                        split_strategy_name(plan.strategy).to_owned(),
+                        joined_preview(
+                            plan.proposed_groups.iter().map(|group| {
+                                format!(
+                                    "{} -> {} ({} chars; headings: {})",
+                                    group.label,
+                                    group.suggested_path,
+                                    group.chars,
+                                    group.headings.join(", ")
+                                )
+                            }),
+                            4,
+                        ),
+                        joined_preview(
+                            plan.proposed_groups.iter().flat_map(|group| {
+                                group.inbound_anchor_callers.iter().map(|caller| {
+                                    format!("{}:{} #{}", caller.source, caller.line, caller.anchor)
+                                })
+                            }),
+                            6,
+                        ),
+                    ]
+                })
+                .collect(),
+        ));
+    }
+    if !report.group_suggestions.is_empty() {
+        out.push_str("<h3>Grouping candidates</h3>");
+        out.push_str(&table(
+            &["Folder", "Kind", "Target", "Members", "Rationale"],
+            report
+                .group_suggestions
+                .iter()
+                .map(|group| {
+                    vec![
+                        group.folder.clone(),
+                        group_kind_name(group.kind).to_owned(),
+                        group
+                            .suggested_folder
+                            .clone()
+                            .or_else(|| group.successor.clone())
+                            .unwrap_or_else(|| "—".to_owned()),
+                        group.members.join("; "),
+                        group.rationale.clone(),
+                    ]
+                })
+                .collect(),
+        ));
+    }
+    out.push_str("</section>");
+    out
+}
+
 /// `/audit`: provider discovery, safe audit settings, a manual run trigger and run history.
 pub fn audit_page(view: AuditView<'_>) -> String {
     let mut body = format!("<h1>Audit</h1>{}", render_notice(view.notice));
@@ -502,6 +623,7 @@ pub fn audit_page(view: AuditView<'_>) -> String {
          <dt>Model</dt><dd>{}</dd>\
          <dt>Effort</dt><dd>{}</dd>\
          <dt>Scope</dt><dd>{}</dd>\
+         <dt>Organize</dt><dd>{}</dd>\
          <dt>Timeout</dt><dd>{} seconds</dd>\
          <dt>Custom command</dt><dd>{}</dd>\
          </dl>",
@@ -509,6 +631,11 @@ pub fn audit_page(view: AuditView<'_>) -> String {
         escape(model),
         escape(effort),
         escape(&effective.scope),
+        if effective.organize {
+            "enabled"
+        } else {
+            "disabled"
+        },
         effective.timeout_secs,
         if effective.custom_command_configured {
             "configured in config.toml"
@@ -620,7 +747,31 @@ pub fn audit_page(view: AuditView<'_>) -> String {
         scope_options.push_str(&option_tag(value, value, scope_value));
     }
 
+    let organize_value = match view.overrides.organize {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "",
+    };
+    let default_label = if view.configured_organize {
+        "Use config default (enabled)"
+    } else {
+        "Use config default (disabled)"
+    };
+    let mut organize_options = String::new();
+    for (value, label) in [
+        ("", default_label),
+        ("true", "Enabled (include split and grouping proposals)"),
+        ("false", "Disabled (factual drift only)"),
+    ] {
+        organize_options.push_str(&option_tag(value, label, organize_value));
+    }
+
     let model_value = view.overrides.model.as_deref().unwrap_or("");
+    let displayed = AuditSettings {
+        provider: Some(provider_value.to_owned()),
+        scope: Some(scope_value.to_owned()),
+        ..view.overrides.clone()
+    };
     let model_help = match (view.overrides.model.as_ref(), view.configured_model) {
         (Some(_), Some(default)) => format!(
             "The configuration default is <span class=\"mono\">{}</span>; clearing this field restores it.",
@@ -632,22 +783,26 @@ pub fn audit_page(view: AuditView<'_>) -> String {
         "<section class=\"card\"><h2>Audit settings</h2>\
          <form method=\"post\" action=\"/audit/settings\" class=\"form-grid\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+         <input type=\"hidden\" name=\"displayed\" value=\"{}\">\
          <label>Provider <select name=\"provider\">{}</select></label>\
          <label>Model <input type=\"text\" name=\"model\" value=\"{}\" placeholder=\"Provider default\" maxlength=\"128\"></label>\
          <p class=\"meta field-help\">{}</p>\
          <label>Effort <select name=\"effort\">{}</select></label>\
          <label>Scope <select name=\"scope\">{}</select></label>\
+         <label>Organize (split &amp; grouping) <select name=\"organize\">{}</select></label>\
          <div class=\"button-row\"><button type=\"submit\">Save settings</button></div>\
          </form>\
          <p class=\"meta\">Custom commands (<span class=\"mono\">[audit] command</span>), extra arguments \
          (<span class=\"mono\">extra_args</span>), and timeouts are configured in \
          <span class=\"mono\">config.toml</span> only.</p></section>",
         escape(view.csrf),
+        escape(&serde_json::to_string(&displayed).expect("audit settings serialize")),
         provider_options,
         escape(model_value),
         model_help,
         effort_options,
-        scope_options
+        scope_options,
+        organize_options
     ));
 
     body.push_str("<section class=\"card\"><h2>Detected providers</h2>");
@@ -675,6 +830,8 @@ pub fn audit_page(view: AuditView<'_>) -> String {
             .collect(),
     ));
     body.push_str("</section>");
+
+    body.push_str(&organize_section(view.organize_report.as_ref()));
 
     body.push_str("<section class=\"card\"><h2>Recent audit runs</h2>");
     if !view.unreadable_runs.is_empty() {
@@ -728,10 +885,20 @@ pub fn audit_page(view: AuditView<'_>) -> String {
                 escape(run.status.as_str()),
                 escape(&run.provider),
                 escape(&run.scope),
-                escape(&format!(
-                    "{} vault files, {} repositories",
-                    run.changed_vault_files, run.changed_repos
-                )),
+                escape(&{
+                    let mut changes = format!(
+                        "{} · {}",
+                        count(run.changed_vault_files, "file", "files"),
+                        count(run.changed_repos, "repository", "repositories")
+                    );
+                    if run.split_candidates > 0 {
+                        changes.push_str(&format!(" · {}", count(run.split_candidates, "split", "splits")));
+                    }
+                    if run.group_candidates > 0 {
+                        changes.push_str(&format!(" · {}", count(run.group_candidates, "group", "groups")));
+                    }
+                    changes
+                }),
                 proposals,
                 escape(&detail)
             ));
@@ -877,6 +1044,7 @@ mod tests {
             model: None,
             effort: None,
             scope: "incremental".to_owned(),
+            organize: true,
             timeout_secs: 900,
             max_history: 30,
             custom_command_configured: false,
@@ -892,6 +1060,9 @@ mod tests {
             trigger: "ui".to_owned(),
             scope: "incremental".to_owned(),
             forced: false,
+            organize: true,
+            split_candidates: 0,
+            group_candidates: 0,
             provider: "custom".to_owned(),
             model: None,
             effort: None,
@@ -930,11 +1101,13 @@ mod tests {
             overrides,
             effective,
             configured_model: None,
+            configured_organize: true,
             watermark,
             runs,
             unreadable_runs: extras.unreadable_runs,
             last_error: extras.last_error,
             proposal_states: extras.proposal_states,
+            organize_report: None,
             running: extras.running,
             countdown: Countdown::Disabled,
         })
@@ -1178,12 +1351,97 @@ mod tests {
             populated.contains(r#"<a href="/proposals/proposal-1">proposal-1</a>"#),
             "{populated}"
         );
-        assert!(
-            populated.contains("2 vault files, 1 repositories"),
-            "{populated}"
-        );
+        assert!(populated.contains("2 files · 1 repository"), "{populated}");
         assert!(populated.contains("An audit is currently running in the background."));
         assert_eq!(populated.matches(" disabled>Run").count(), 1);
         assert_eq!(populated.matches(" disabled>Force").count(), 1);
+    }
+
+    #[test]
+    fn audit_page_renders_and_escapes_structural_candidates_and_counts() {
+        let xss = "<script>alert('x')</script>";
+        let report = OrganizeReport {
+            owner: None,
+            split_plans: vec![sb_core::organize::SplitPlan {
+                path: format!("Notes/oversized-{xss}.md"),
+                chars: 1200,
+                strategy: SplitStrategy::ExtractTopics,
+                preamble_chars: 30,
+                sections: Vec::new(),
+                keep_in_parent: vec![],
+                proposed_groups: vec![sb_core::organize::SplitGroup {
+                    label: xss.to_owned(),
+                    suggested_path: format!("Notes/topic-{xss}.md"),
+                    headings: vec![xss.to_owned()],
+                    chars: 700,
+                    outbound_links: vec![],
+                    inbound_anchor_callers: vec![sb_core::organize::AnchorCaller {
+                        source: format!("Notes/caller-{xss}.md"),
+                        line: 4,
+                        ordinal: 0,
+                        anchor: xss.to_owned(),
+                        place: None,
+                    }],
+                    binding_reasons: vec![],
+                }],
+                remaining_parent_chars: 500,
+                summary_hint: "summary".to_owned(),
+            }],
+            group_suggestions: vec![sb_core::organize::GroupSuggestion {
+                kind: GroupKind::ConsolidateFragments,
+                folder: format!("Notes/folder-{xss}"),
+                suggested_label: "fragments".to_owned(),
+                suggested_folder: None,
+                successor: Some(format!("Notes/successor-{xss}.md")),
+                members: vec![format!("Notes/member-{xss}.md")],
+                connecting_edges: vec![],
+                total_chars: 100,
+                rationale: format!("Merge into Notes/successor-{xss}.md"),
+            }],
+        };
+        let mut run = audit_run("run-organized");
+        run.split_candidates = 1;
+        run.group_candidates = 1;
+        let runs = vec![run];
+        let states = BTreeMap::new();
+        let page = audit_page(AuditView {
+            csrf: "csrf-token",
+            notice: None,
+            detected: &[],
+            overrides: &AuditSettings::default(),
+            effective: &effective_audit(),
+            configured_model: None,
+            configured_organize: true,
+            watermark: &AuditWatermark::default(),
+            runs: &runs,
+            unreadable_runs: &[],
+            last_error: None,
+            proposal_states: &states,
+            organize_report: Some(report),
+            running: false,
+            countdown: Countdown::Disabled,
+        });
+        assert!(
+            page.contains("Structural organization candidates"),
+            "{page}"
+        );
+        assert!(page.contains("Split candidates"), "{page}");
+        assert!(page.contains("Grouping candidates"), "{page}");
+        assert!(page.contains(r#"<select name="organize">"#), "{page}");
+        assert!(
+            page.contains("Enabled (include split and grouping proposals)"),
+            "{page}"
+        );
+        assert!(page.contains("<dt>Organize</dt><dd>enabled</dd>"), "{page}");
+        assert!(
+            page.contains("2 files · 1 repository · 1 split · 1 group"),
+            "{page}"
+        );
+        assert!(!page.contains(xss), "{page}");
+        assert!(
+            page.contains("&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;"),
+            "{page}"
+        );
+        assert!(!page.contains("style="), "{page}");
     }
 }

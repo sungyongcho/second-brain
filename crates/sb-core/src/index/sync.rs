@@ -24,7 +24,7 @@ use crate::documents::lint;
 use crate::documents::paragraphs::{ParagraphHash, paragraph_hashes};
 use crate::documents::text::split;
 use crate::documents::yaml::Value;
-use crate::documents::{Area, Code, Document, Effect, Problem, Role, Twin, place};
+use crate::documents::{Code, Document, Effect, Problem, Role, Twin, place};
 use crate::git::{GitError, Repo};
 use crate::plan_gate::{order, plan_standing, states};
 use crate::storage::{StorageError, vault_id, with_immediate_tx};
@@ -42,7 +42,7 @@ pub const SUMMARY_CHARS: usize = 300;
 /// another version, or another generation than its own, holds rows another build projected,
 /// and is rebuilt instead of synced ([`super::refresh`]). Release 1 stamps nothing and raises
 /// `index_generation` on every write: an index it built, or wrote into since, is rebuilt.
-pub const PROJECTION_VERSION: &str = "4";
+pub const PROJECTION_VERSION: &str = "5";
 
 /// Why the index was not updated.
 #[derive(Debug, thiserror::Error)]
@@ -123,6 +123,8 @@ pub struct NoteRow {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Projection {
     pub note: NoteRow,
+    /// (Source line, Unicode scalar offset) for each heading, followed by the end of the source.
+    pub heading_offsets: Vec<(usize, usize)>,
     pub chunks: Vec<Chunk>,
     pub tags: Vec<String>,
     pub edges: Vec<EdgeRow>,
@@ -267,17 +269,17 @@ fn items(value: Option<&Value>) -> Vec<String> {
     }
 }
 
-fn scope_of(doc: &Document) -> String {
-    if let Some(root) = &doc.place.owner_root {
-        return root.clone();
+fn heading_offsets(doc: &Document) -> Vec<(usize, usize)> {
+    let mut offsets = Vec::with_capacity(doc.body.headings.len() + 1);
+    let (mut byte, mut chars) = (0, 0);
+    for heading in &doc.body.headings {
+        chars += doc.text[byte..heading.start].chars().count();
+        offsets.push((heading.line, chars));
+        byte = heading.start;
     }
-    let parts: Vec<&str> = doc.path().split('/').collect();
-    match doc.place.area() {
-        Some(Area::Devices) if parts.len() > 2 => format!("Devices/{}", parts[1]),
-        Some(Area::Accounts) if doc.role() == Role::Account => parts[..4].join("/"),
-        Some(area) => area.as_str().to_owned(),
-        None => "root".to_owned(),
-    }
+    let end_line = doc.body.lines.last().map_or(1, |l| l.number + 1);
+    offsets.push((end_line, chars + doc.text[byte..].chars().count()));
+    offsets
 }
 
 /// The rows of one admitted document; `None` for anything else.
@@ -354,7 +356,7 @@ pub fn project(
                 .place
                 .area()
                 .map_or_else(|| "root".to_owned(), |a| a.as_str().to_owned()),
-            scope: scope_of(doc),
+            scope: doc.place.scope(),
             standing: standing_of(snap, doc),
             summary,
             aliases_text: aliases.join(" "),
@@ -370,6 +372,7 @@ pub fn project(
             ctime_ns: file.stat.ctime_ns,
             size: file.stat.size,
         },
+        heading_offsets: heading_offsets(doc),
         chunks: chunker::chunk_with(&doc.text, at, &doc.body.headings),
         tags,
         edges,
@@ -422,6 +425,7 @@ pub fn survey_json(snap: &Snapshot) -> Json {
         .map(|(p, stat)| (p.as_str(), stat.signature()))
         .collect();
     json!({
+        "directories": snap.survey.directories,
         "hidden": snap.survey.hidden,
         "skipped": skipped,
         "rejected": rejected,
@@ -477,6 +481,11 @@ fn stamp(tx: &Transaction<'_>, generation: i64) -> rusqlite::Result<()> {
 }
 
 fn write_projection(tx: &Transaction<'_>, p: &Projection) -> rusqlite::Result<()> {
+    set_meta(
+        tx,
+        &format!("heading_offsets:{}", p.note.path),
+        &json!(p.heading_offsets).to_string(),
+    )?;
     let n = &p.note;
     tx.execute(
         "INSERT INTO notes(path, folder, stem, title, role, area, scope, standing, summary, \
@@ -617,6 +626,7 @@ pub fn rebuild(
     let epoch = vault_id::new_uuid()?;
     let report = with_immediate_tx(conn, |tx| {
         tx.execute("DELETE FROM notes", [])?;
+        tx.execute("DELETE FROM meta WHERE key GLOB 'heading_offsets:*'", [])?;
         let mut upserted = Vec::new();
         for path in &paths {
             if let Some(p) = project(snap, &gate, path, committed.get(path).copied()) {
@@ -792,6 +802,10 @@ pub fn sync_paths(
                 }
                 None => {
                     if tx.execute("DELETE FROM notes WHERE path = ?1", [path])? > 0 {
+                        tx.execute(
+                            "DELETE FROM meta WHERE key = ?1",
+                            [format!("heading_offsets:{path}")],
+                        )?;
                         removed.push(path.clone());
                     }
                 }
@@ -855,6 +869,6 @@ pub fn logical_dump(conn: &Connection) -> Result<Json, IndexError> {
         "fts": rows(conn, "SELECT n.path FROM notes_fts f JOIN notes n ON n.id = f.rowid \
             ORDER BY n.path")?,
         "meta": rows(conn, "SELECT key, value FROM meta WHERE key IN \
-            ('indexed_commit', 'survey_json', 'vault_id') ORDER BY key")?,
+            ('indexed_commit', 'survey_json', 'vault_id') OR key GLOB 'heading_offsets:*' ORDER BY key")?,
     }))
 }

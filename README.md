@@ -33,7 +33,7 @@ ways every time:
 
 | How memory rots in practice | What Second Brain does about it |
 |---|---|
-| **Junk-drawer drift.** Every session appends another `notes-final-2.md`. Duplicates, stale facts and 40 KB walls of text pile up until nothing can be trusted. | Every write goes through a **document judge**: a fixed Vault schema (areas, roles, frontmatter), wikilink checks, an 8,000-character soft limit with role-specific guidance and a 16,000-character hard limit that refuses growth. `health` reports stale verification, stale slices, orphans and broken anchors. |
+| **Junk-drawer drift.** Every session appends another `notes-final-2.md`. Duplicates, stale facts and 40 KB walls of text pile up until nothing can be trusted. | Every write goes through a **document judge**: a fixed Vault schema (areas, roles, frontmatter), wikilink checks, an 8,000-character soft limit with role-specific guidance and a 16,000-character hard limit that refuses growth. `health` reports stale verification, stale slices, orphans and broken anchors, while deterministic graph-aware analysis suggests splits, subfolder clusters and fragment consolidation. |
 | **Concurrent write collisions.** Two agents and an Obsidian window save the same file; one edit silently wins. | One **writer lock**, revision-checked change sets and atomic file exchange (`renameat2(RENAME_EXCHANGE)` / `renamex_np(RENAME_SWAP)`). If a person saves while Core is publishing, the person's bytes stay and Core's are kept as a held save. Every turn is one Git commit; `recover` finishes an interrupted turn. |
 | **Tool silos.** Claude Code, Codex, Cursor, Devin, Antigravity and OpenCode each keep a private memory that the others never see. | **One Vault, one stdio MCP server** with ten tools, plus a CLI and a session-start hook. Any MCP client reads and writes the same Markdown and Git history. |
 | **Context bloat.** "Just load the whole memory" burns the context window on irrelevant notes. | **Two-stage retrieval**: `search_vault` returns compact previews (path, revision, best section, route), `pull_note` reads one section or line span. Search fuses three axes: BM25 lanes, structural graph Personalized PageRank over wikilinks, and optional pure-Rust cosine over local embeddings. |
@@ -263,9 +263,10 @@ write needs approval. The kinds of change, the viewer and the presence guard are
 
 `second-brain audit` adds a periodic semantic-drift review. Incremental runs fingerprint the
 Vault, registered repositories and health findings and invoke no provider when nothing changed;
-when a configured coding-agent provider finds a fix, it can only create a manual-review proposal.
-The viewer's `/audit` tab starts a serialized run, edits only the safe provider, model, effort and
-scope settings, and links each run to the proposals it created. See
+when a configured coding-agent provider finds a fix, it can only create manual-review proposals.
+`second-brain organize` and the viewer's `/audit` tab expose deterministic graph-aware split and
+grouping candidates. The tab starts a serialized run, edits only the safe provider, model, effort,
+scope and organize settings, and links each run to the proposals it created. See
 [docs/cli.md](docs/cli.md#audit) and [docs/governance.md](docs/governance.md#viewer).
 
 ## How this was built

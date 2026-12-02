@@ -69,6 +69,20 @@ pub struct Place {
 }
 
 impl Place {
+    /// The project, device, account, or area to which the lexical index assigns this path.
+    pub fn scope(&self) -> String {
+        if let Some(root) = &self.owner_root {
+            return root.clone();
+        }
+        let parts: Vec<_> = self.path.split('/').collect();
+        match self.area() {
+            Some(Area::Devices) if parts.len() > 2 => parts[..2].join("/"),
+            Some(Area::Accounts) if self.role == Some(Role::Account) => parts[..4].join("/"),
+            Some(area) => area.as_str().to_owned(),
+            None => "root".to_owned(),
+        }
+    }
+
     /// The area of the path's first segment, when the path has more than one segment.
     pub fn area(&self) -> Option<Area> {
         area_of(&self.path)
@@ -165,7 +179,7 @@ fn is_log_name(name: &str) -> bool {
 }
 
 /// The rule file that reserves this directory for its parts, and the remaining relative path.
-pub(super) fn part_location(path: &str) -> Option<(String, &str)> {
+pub(crate) fn part_location(path: &str) -> Option<(String, &str)> {
     if let Some((PRINCIPAL_PARTS, part)) = path.split_once('/') {
         return Some((PRINCIPAL.into(), part));
     }
@@ -184,9 +198,12 @@ pub(super) fn part_location(path: &str) -> Option<(String, &str)> {
     Some((format!("Projects/{project}/RULES.md"), part))
 }
 
-/// The parts directory of a parent rule file. System already uses its rules folder for
+/// The flat parts directory of a rule file or one of its parts. System uses its rules folder for
 /// shared, plan and area rules, so its owner rules have their own subdirectory.
-pub(super) fn parts_folder(parent: &str) -> String {
+pub(crate) fn parts_folder(parent: &str) -> String {
+    if let Some((parent, _)) = part_location(parent) {
+        return parts_folder(&parent);
+    }
     if parent == "System/RULES.md" {
         return "System/rules/owner".into();
     }
@@ -339,6 +356,7 @@ mod tests {
         ] {
             assert_eq!(part_location(path).unwrap().0, parent);
             assert_eq!(parts_folder(parent), path.rsplit_once('/').unwrap().0);
+            assert_eq!(parts_folder(path), parts_folder(parent));
             let part = place(path).unwrap();
             assert_eq!(part.role(), Role::Rules);
             assert_eq!(part.owner_root, place(parent).unwrap().owner_root);

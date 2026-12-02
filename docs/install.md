@@ -63,7 +63,7 @@ Rust 1.89 or newer builds it:
 cargo install --git https://github.com/sungyongcho/second-brain --locked second-brain
 ```
 
-Add `--tag r6` to build a release instead of the newest commit. The attached binaries are the
+Add `--tag r7` to build a release instead of the newest commit. The attached binaries are the
 default build; the optional vector lane needs a build with `--features embed` (see
 [Requirements](../README.md#requirements)). From a checkout,
 `cargo install --path crates/second-brain --locked` installs the same binary.

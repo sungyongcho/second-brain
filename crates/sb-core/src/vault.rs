@@ -343,7 +343,10 @@ fn clear_errno() {}
 
 /// Calls `visit` with each name `dir` lists (without `.` and `..`) until it returns `true`.
 /// Reads a stream of its own, from the first entry, and leaves `dir` open.
-fn each_entry(dir: &OwnedFd, mut visit: impl FnMut(&[u8]) -> bool) -> io::Result<()> {
+pub(crate) fn each_entry(
+    dir: &impl AsRawFd,
+    mut visit: impl FnMut(&[u8]) -> bool,
+) -> io::Result<()> {
     // A stream of its own: `closedir` closes the descriptor it reads.
     // SAFETY: `dir` is open; the duplicate is owned by the stream below or closed here.
     let fd = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };

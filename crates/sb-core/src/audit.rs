@@ -50,8 +50,8 @@ pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// Audit scopes.
 pub const SCOPES: [&str; 2] = ["incremental", "full"];
 
-const DIR_MODE: u32 = 0o700;
-const FILE_MODE: u32 = 0o600;
+const DIR_MODE: libc::mode_t = 0o700;
+const FILE_MODE: libc::mode_t = 0o600;
 const OUTPUT_CAP: usize = 1024 * 1024;
 const SUMMARY_CHARS: usize = 4000;
 const ERROR_CHARS: usize = 1000;
@@ -199,16 +199,25 @@ fn mkdirat(dirfd: RawFd, name: &str, path: &Path) -> Result<(), AuditError> {
     Err(io_error(path, error))
 }
 
+#[allow(clippy::unnecessary_cast)]
 fn openat(
     dirfd: RawFd,
     name: &str,
     flags: i32,
-    mode: u32,
+    mode: libc::mode_t,
     path: &Path,
 ) -> Result<File, AuditError> {
     let c = c_name(name)?;
-    // SAFETY: dirfd is an open directory descriptor and name is valid for the call.
-    let fd = unsafe { libc::openat(dirfd, c.as_ptr(), flags | libc::O_CLOEXEC, mode) };
+    // SAFETY: dirfd is an open directory descriptor and name is valid for the call; C varargs
+    // promote `mode_t` (u16 on macOS) to `c_uint`.
+    let fd = unsafe {
+        libc::openat(
+            dirfd,
+            c.as_ptr(),
+            flags | libc::O_CLOEXEC,
+            mode as libc::c_uint,
+        )
+    };
     if fd < 0 {
         return Err(io_error(path, io::Error::last_os_error()));
     }
@@ -290,18 +299,14 @@ impl PinnedDirs {
     }
 
     fn names(fd: &File, path: &Path) -> Result<Vec<String>, AuditError> {
-        #[cfg(target_os = "linux")]
-        let directory = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
-        #[cfg(not(target_os = "linux"))]
-        let directory = path.to_owned();
-        let entries = fs::read_dir(&directory).map_err(|e| io_error(path, e))?;
         let mut out = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|e| io_error(path, e))?;
-            if let Ok(name) = entry.file_name().into_string() {
-                out.push(name);
+        crate::vault::each_entry(fd, |listed| {
+            if let Ok(name) = std::str::from_utf8(listed) {
+                out.push(name.to_owned());
             }
-        }
+            false
+        })
+        .map_err(|e| io_error(path, e))?;
         out.sort();
         Ok(out)
     }

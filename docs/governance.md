@@ -148,18 +148,27 @@ audit finishes, the empty queue's countdown starts or resumes from a fresh check
 `/status` shows recent commits, 7- and
 30-day activity, top-read and never-read notes, graph counts and health findings.
 
-`/audit` shows semantic-drift audit provider discovery, the effective provider, model, effort,
-scope, organization toggle and timeout, the last completed audit baseline, the safe settings a
-browser may write, a live read-only preview of structural organization candidates, and up to
-twenty recent runs. `GET /audit` reads existing databases and leaves telemetry untouched.
-Unreadable run files are skipped with a warning instead of breaking the
-page, and a manual run that fails before its run record exists leaves a redacted error banner.
+`/audit` shows semantic-drift provider discovery, the resolved provider, model, effort,
+fast-mode and ultracode state, scope, organization toggle and timeout, the last completed audit
+baseline, safe settings a browser may write, provider-pool and model-catalog controls, a live
+read-only preview of structural organization candidates, and up to twenty recent runs. `GET
+/audit` is read-only: it does not create or rewrite `settings.json`, `models-cache.json`, any
+SQLite database or telemetry. Unreadable run files are skipped with a warning instead of breaking
+the page, and a manual run that fails before its run record exists leaves a redacted error banner.
 With an incremental scope the page shows **Run incremental audit** and **Force run**; with a full
 scope it shows **Run full audit**. `POST /audit/run` serializes admission, takes `audit.lock`
 synchronously before its redirect and spawns no worker when the lock is already held. The worker
 is tracked while it runs, and viewer shutdown waits for it rather than abandoning the lock and
-run record. The settings form merges submitted fields under `settings.lock`. The organize
-selector inherits its configured default until an explicit override is saved. Custom commands,
+run record.
+
+The settings form offers automatic or concrete provider selection, discovered or custom model
+identifiers, and only the effort, fast-mode and ultracode controls the selected provider can
+express. In automatic mode those options save as global overrides; with a concrete provider they
+save under that provider. Concurrent writers are respected by merging only fields changed from
+the rendered snapshot under `settings.lock`. The provider card can refresh the model cache,
+add, remove, reprioritize or reset the automatic provider pool. Refresh is the only one of those
+actions that writes `models-cache.json`; all writes use owner-only files. The organize selector
+inherits its configured default until an explicit override is saved. Custom commands,
 `extra_args` and timeouts remain in `config.toml` only. An audit that finds both factual drift and
 structural organization work submits them as separate manual-review proposals, so the owner can
 review each atomic diff on its own. When a run creates proposals, its row

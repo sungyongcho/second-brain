@@ -129,22 +129,32 @@ and therefore has the same filesystem powers as its launcher. A custom command r
 provider-specific sandbox beyond what its operator configured.
 
 The web UI `/audit` accepts only an allowlisted provider id, a model identifier that passes the
-safe-character check (never a leading `-` and therefore never a command-line option), one value of
-the effort enumeration and one scope. It has no input for `[audit] command` or `extra_args`; those,
-the timeout and the history bound live in `config.toml` only. Neither the effective command nor
-its extra arguments are rendered on the page or printed in CLI, dry-run or timer output. Timer
-output is deliberately minimal (`status`, `run_id`, `proposals_count` and `would_skip`). Run
-history stores bounded status, counts, ids, summaries and redacted errors, never argv arrays,
-`extra_args` or raw provider transcripts.
+safe-character check (never a leading `-` and therefore never a command-line option), enumerated
+effort, fast-mode, ultracode, scope and organize values, and allowlisted provider-pool actions.
+Provider-specific options are validated against that provider's capabilities. It has no input for
+`[audit] command` or `extra_args`; those, the timeout and the history bound live in `config.toml`
+only. Neither the effective command nor its extra arguments are rendered on the page or printed in
+CLI, dry-run or timer output. Timer output is deliberately minimal (`status`, `run_id`,
+`proposals_count` and `would_skip`). Run history stores bounded status, counts, ids, summaries and
+redacted errors, never argv arrays, `extra_args` or raw provider transcripts.
 
-Audit `settings.json`, `state.json`, run records, per-run files in `tmp/`, `audit.lock` and
-`settings.lock` live under `<state_path>/audit/` with owner-only permissions (`0o600` files in a
-`0o700` directory). State operations open the audit directory and its `runs` and `tmp` children
-through pinned directory descriptors and use `O_NOFOLLOW` for name lookups, so a symlink swapped
-into those paths cannot redirect state I/O. Concurrent runs are serialized by an exclusive
-`flock` on `audit.lock`; the viewer takes that lock synchronously before it starts its tracked
-background worker. Provider output is treated as untrusted text, bounded in size and HTML-escaped
-wherever the viewer renders it.
+`GET /audit` is read-only for audit state, SQLite databases and telemetry. Its provider catalog is
+assembled in memory from configuration, safe local provider files and the existing model cache.
+Only the explicit **Refresh models** action (or `audit providers --refresh`) probes provider CLIs
+and writes `<state_path>/audit/models-cache.json`. Those probes are argv-only, use null standard
+input, bounded output and a five-second timeout, and their errors are redacted before display.
+
+Audit `settings.json`, `state.json`, `models-cache.json`, run records, per-run files in `tmp/`,
+`audit.lock`, `settings.lock` and `models.lock` live under `<state_path>/audit/` with owner-only
+permissions (`0o600` files in a `0o700` directory). State operations open the audit directory and
+its `runs` and `tmp` children through pinned directory descriptors and use `O_NOFOLLOW` for name
+lookups, so a symlink swapped into those paths cannot redirect state I/O. Concurrent runs are
+serialized by an exclusive `flock` on `audit.lock`; settings and cache writes use their own locked
+atomic replacements. The viewer takes the run lock synchronously before it starts its tracked
+background worker. Provider output, model labels and provider notes are treated as untrusted text,
+bounded in size and HTML-escaped wherever the viewer renders them. The audit page's dynamic
+behavior is confined to the viewer's own static JavaScript; the Content Security Policy allows no
+inline scripts, styles or event handlers.
 
 The prompt is passed to the provider through standard input or a private prompt file, never as a
 shell command. The audit subprocess is argv-only, has a bounded lifetime, and its process group is

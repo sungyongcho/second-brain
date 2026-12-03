@@ -4,8 +4,10 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 use sb_core::audit::{
-    AuditError, AuditRunRequest, detect_providers, effective_settings, is_running,
-    load_run_history, load_settings, load_watermark, run as run_audit,
+    AuditError, AuditRunRequest, active_providers, apply_remove_enabled_provider, detect_providers,
+    discover_provider_catalogs_with_cache, is_running, load_models_cache, load_run_history,
+    load_settings, load_watermark, refresh_models_cache_report, resolve_display_settings,
+    run as run_audit,
 };
 use sb_core::config::Config;
 use serde_json::{Value as Json, json};
@@ -49,6 +51,18 @@ pub struct RunArgs {
     /// Override the configured effort for this run.
     #[arg(long, value_name = "LEVEL")]
     pub effort: Option<String>,
+    /// Enable the provider's fast mode for this run when supported.
+    #[arg(long, conflicts_with = "no_fast")]
+    pub fast: bool,
+    /// Disable the provider's fast mode for this run when supported.
+    #[arg(long, conflicts_with = "fast")]
+    pub no_fast: bool,
+    /// Enable ultracode for this run when supported.
+    #[arg(long, conflicts_with = "no_ultracode")]
+    pub ultracode: bool,
+    /// Disable ultracode for this run when supported.
+    #[arg(long, conflicts_with = "ultracode")]
+    pub no_ultracode: bool,
     /// Include structural split and grouping candidates in this run.
     #[arg(long, conflicts_with = "no_organize")]
     pub organize: bool,
@@ -70,8 +84,12 @@ pub enum AuditAction {
         #[command(flatten)]
         args: RunArgs,
     },
-    /// Show detected providers and the effective audit configuration.
-    Providers,
+    /// Show detected providers, model catalogs and the effective audit configuration.
+    Providers {
+        /// Refresh the provider model cache before displaying catalogs.
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Show the lock, watermark and recent audit runs.
     Status {
         /// Number of recent runs to print.
@@ -100,6 +118,30 @@ pub enum AuditAction {
         /// Remove the saved effort override.
         #[arg(long)]
         clear_effort: bool,
+        /// Write model, effort, fast mode and ultracode to one provider's settings.
+        #[arg(long, value_name = "ID")]
+        for_provider: Option<String>,
+        /// Save a fast mode override.
+        #[arg(long, value_name = "true|false", conflicts_with = "clear_fast")]
+        fast: Option<bool>,
+        /// Remove the saved fast mode override.
+        #[arg(long)]
+        clear_fast: bool,
+        /// Save an ultracode override.
+        #[arg(long, value_name = "true|false", conflicts_with = "clear_ultracode")]
+        ultracode: Option<bool>,
+        /// Remove the saved ultracode override.
+        #[arg(long)]
+        clear_ultracode: bool,
+        /// Enable a provider in the automatic selection priority pool.
+        #[arg(long, value_name = "ID")]
+        enable_provider: Vec<String>,
+        /// Disable a provider in the automatic selection priority pool.
+        #[arg(long, value_name = "ID")]
+        disable_provider: Vec<String>,
+        /// Return automatic selection to the detected provider pool.
+        #[arg(long, conflicts_with_all = ["enable_provider", "disable_provider"])]
+        reset_providers: bool,
         /// Audit scope override.
         #[arg(long, value_name = "SCOPE")]
         scope: Option<String>,
@@ -124,32 +166,100 @@ fn effective_json(effective: &sb_core::audit::PublicAuditSettings) -> Json {
     serde_json::to_value(effective).expect("public audit settings serialize")
 }
 
-fn providers(config: &Config, json_output: bool) -> Result<Printed, Failure> {
+fn provider_options_text(capabilities: &sb_core::audit::ProviderCapabilities) -> String {
+    let mut parts = Vec::new();
+    if capabilities.effort_levels.is_empty() {
+        parts.push("effort:no".to_owned());
+    } else {
+        parts.push(format!("effort:{}", capabilities.effort_levels.join("|")));
+    }
+    parts.push(if capabilities.supports_fast {
+        "fast:yes".to_owned()
+    } else {
+        "fast:no".to_owned()
+    });
+    parts.push(if capabilities.supports_ultracode {
+        "ultracode:yes".to_owned()
+    } else {
+        "ultracode:no".to_owned()
+    });
+    parts.join(",")
+}
+
+fn providers(config: &Config, refresh: bool, json_output: bool) -> Result<Printed, Failure> {
     let settings = load_settings(&config.state_path).map_err(failure)?;
-    let effective = effective_settings(config, &settings).public();
     let providers = detect_providers(config);
+    let (effective, _) = resolve_display_settings(config, &settings, &providers);
+    let active = active_providers(config, &settings, &providers);
+    let cache = if refresh {
+        refresh_models_cache_report(&config.state_path, config)
+            .map_err(failure)?
+            .cache
+    } else {
+        load_models_cache(&config.state_path).map_err(failure)?
+    };
+    let catalogs = discover_provider_catalogs_with_cache(config, &settings, &providers, &cache);
     if json_output {
         return Ok(Output::Done(json!({
             "status": "ok",
             "effective": effective_json(&effective),
             "providers": providers,
+            "active_providers": active,
+            "catalogs": catalogs,
+            "models_refreshed_at": cache.refreshed_at,
         }))
         .into());
     }
     let mut out = format!(
-        "{:<13} {:<9} {:<7} {:<10} {:<10} {}\n",
-        "provider", "available", "binary", "config", "selectable", "note"
+        "Active provider priority: {}\nModel cache refreshed: {}\n\n{:<13} {:<8} {:<9} {:<7} {:<10} {:<10} {:<6} {} {}\n",
+        if active.is_empty() {
+            "none".to_owned()
+        } else {
+            active.join(" > ")
+        },
+        cache.refreshed_at.as_deref().unwrap_or("never"),
+        "provider",
+        "priority",
+        "available",
+        "binary",
+        "config",
+        "selectable",
+        "models",
+        "supported options",
+        "note"
     );
     for p in &providers {
+        let priority = active
+            .iter()
+            .position(|id| id == &p.id)
+            .map(|index| (index + 1).to_string())
+            .unwrap_or_else(|| "-".to_owned());
+        let (model_count, options) = catalogs
+            .get(&p.id)
+            .map(|catalog| {
+                (
+                    catalog.models.len().to_string(),
+                    provider_options_text(&catalog.capabilities),
+                )
+            })
+            .unwrap_or_else(|| ("0".to_owned(), "-".to_owned()));
         out.push_str(&format!(
-            "{:<13} {:<9} {:<7} {:<10} {:<10} {}\n",
+            "{:<13} {:<8} {:<9} {:<7} {:<10} {:<10} {:<6} {} {}\n",
             p.id,
+            priority,
             yn(p.available),
             yn(p.binary_found),
             yn(p.config_found),
             yn(p.selectable),
+            model_count,
+            options,
             p.note
         ));
+        if let Some(catalog) = catalogs.get(&p.id)
+            && let Some(note) = &catalog.note
+        {
+            out.push_str(&format!("  note: {note}\n"));
+        }
     }
     out.push_str(&format!(
         "\nEffective: provider={} scope={} organize={} timeout={}s max_history={}",
@@ -165,13 +275,23 @@ fn providers(config: &Config, json_output: bool) -> Result<Printed, Failure> {
     if let Some(effort) = &effective.effort {
         out.push_str(&format!(" effort={effort}"));
     }
+    if let Some(fast) = effective.fast {
+        out.push_str(&format!(" fast={fast}"));
+    }
+    if let Some(ultracode) = effective.ultracode {
+        out.push_str(&format!(" ultracode={ultracode}"));
+    }
+    if let Some(enabled) = &effective.enabled_providers {
+        out.push_str(&format!(" enabled_providers={}", enabled.join(",")));
+    }
     out.push('\n');
     Ok(Printed::Text(out))
 }
 
 fn status(config: &Config, limit: usize, json_output: bool) -> Result<Printed, Failure> {
     let settings = load_settings(&config.state_path).map_err(failure)?;
-    let effective = effective_settings(config, &settings).public();
+    let detected = detect_providers(config);
+    let (effective, _) = resolve_display_settings(config, &settings, &detected);
     let watermark = load_watermark(&config.state_path).map_err(failure)?;
     let history = load_run_history(&config.state_path, limit).map_err(failure)?;
     let runs = history.runs;
@@ -239,26 +359,131 @@ struct ConfigureInput<'a> {
     clear_model: bool,
     effort: &'a Option<String>,
     clear_effort: bool,
+    for_provider: &'a Option<String>,
+    fast: Option<bool>,
+    clear_fast: bool,
+    ultracode: Option<bool>,
+    clear_ultracode: bool,
+    enable_provider: &'a [String],
+    disable_provider: &'a [String],
+    reset_providers: bool,
     scope: &'a Option<String>,
     organize: Option<bool>,
     json_output: bool,
 }
 
+fn concrete_or_failure(provider: &str) -> Result<(), Failure> {
+    sb_core::audit::validate_concrete_audit_provider(provider)
+        .map_err(AuditError::Invalid)
+        .map_err(failure)
+}
+
 fn configure(config: &Config, input: ConfigureInput<'_>) -> Result<Printed, Failure> {
+    if let Some(target) = input.for_provider {
+        concrete_or_failure(target)?;
+        if target == "custom" && config.audit.command.is_empty() {
+            return Err(failure(AuditError::Invalid(
+                "provider custom needs [audit] command in config.toml".to_owned(),
+            )));
+        }
+    }
+    for provider in input
+        .enable_provider
+        .iter()
+        .chain(input.disable_provider.iter())
+    {
+        concrete_or_failure(provider)?;
+    }
+    if input
+        .enable_provider
+        .iter()
+        .any(|provider| provider == "custom")
+        && config.audit.command.is_empty()
+    {
+        return Err(failure(AuditError::Invalid(
+            "provider custom needs [audit] command in config.toml".to_owned(),
+        )));
+    }
+
     let settings = sb_core::audit::update_settings(&config.state_path, config, |settings| {
         if let Some(provider) = input.provider {
             settings.provider = Some(provider.clone());
         }
-        if input.clear_model {
-            settings.model = None;
-        } else if let Some(model) = input.model {
-            settings.model = Some(model.clone());
+
+        if let Some(target) = input.for_provider {
+            let mut options = settings
+                .provider_settings
+                .remove(target)
+                .unwrap_or_default();
+            if input.clear_model {
+                options.model = None;
+            } else if let Some(model) = input.model {
+                options.model = Some(model.clone());
+            }
+            if input.clear_effort {
+                options.effort = None;
+            } else if let Some(effort) = input.effort {
+                options.effort = Some(effort.clone());
+            }
+            if input.clear_fast {
+                options.fast = None;
+            } else if let Some(fast) = input.fast {
+                options.fast = Some(fast);
+            }
+            if input.clear_ultracode {
+                options.ultracode = None;
+            } else if let Some(ultracode) = input.ultracode {
+                options.ultracode = Some(ultracode);
+            }
+            if !options.is_empty() {
+                settings.provider_settings.insert(target.clone(), options);
+            }
+        } else {
+            if input.clear_model {
+                settings.model = None;
+            } else if let Some(model) = input.model {
+                settings.model = Some(model.clone());
+            }
+            if input.clear_effort {
+                settings.effort = None;
+            } else if let Some(effort) = input.effort {
+                settings.effort = Some(effort.clone());
+            }
+            if input.clear_fast {
+                settings.fast = None;
+            } else if let Some(fast) = input.fast {
+                settings.fast = Some(fast);
+            }
+            if input.clear_ultracode {
+                settings.ultracode = None;
+            } else if let Some(ultracode) = input.ultracode {
+                settings.ultracode = Some(ultracode);
+            }
         }
-        if input.clear_effort {
-            settings.effort = None;
-        } else if let Some(effort) = input.effort {
-            settings.effort = Some(effort.clone());
+
+        if input.reset_providers {
+            settings.enabled_providers = None;
+        } else if !input.enable_provider.is_empty() || !input.disable_provider.is_empty() {
+            if settings.enabled_providers.is_none() {
+                let detected = detect_providers(config);
+                let initialized = active_providers(config, settings, &detected);
+                settings.enabled_providers = Some(initialized);
+            }
+            if let Some(enabled) = &mut settings.enabled_providers {
+                for provider in input.enable_provider {
+                    if !enabled.iter().any(|known| known == provider) {
+                        enabled.push(provider.clone());
+                    }
+                }
+                for provider in input.disable_provider {
+                    enabled.retain(|known| known != provider);
+                }
+            }
+            for provider in input.disable_provider {
+                apply_remove_enabled_provider(config, settings, provider);
+            }
         }
+
         if let Some(scope) = input.scope {
             settings.scope = Some(scope.clone());
         }
@@ -267,7 +492,8 @@ fn configure(config: &Config, input: ConfigureInput<'_>) -> Result<Printed, Fail
         }
     })
     .map_err(failure)?;
-    let effective = effective_settings(config, &settings).public();
+    let detected = detect_providers(config);
+    let (effective, _) = resolve_display_settings(config, &settings, &detected);
     let value = json!({
         "status": "configured",
         "settings": settings,
@@ -299,6 +525,20 @@ fn run_request(args: &RunArgs, cli: &Cli) -> Result<AuditRunRequest, Failure> {
     request.provider = args.provider.clone();
     request.model = args.model.clone();
     request.effort = args.effort.clone();
+    request.fast = if args.fast {
+        Some(true)
+    } else if args.no_fast {
+        Some(false)
+    } else {
+        None
+    };
+    request.ultracode = if args.ultracode {
+        Some(true)
+    } else if args.no_ultracode {
+        Some(false)
+    } else {
+        None
+    };
     request.dry_run = args.dry_run;
     request.config_path = config_file(cli)?;
     Ok(request)
@@ -365,7 +605,7 @@ pub fn execute(
     match action {
         None => run(config, parent_args, cli),
         Some(AuditAction::Run { args }) => run(config, args, cli),
-        Some(AuditAction::Providers) => providers(config, cli.json),
+        Some(AuditAction::Providers { refresh }) => providers(config, *refresh, cli.json),
         Some(AuditAction::Status { limit }) => status(config, *limit, cli.json),
         Some(AuditAction::Configure {
             provider,
@@ -373,6 +613,14 @@ pub fn execute(
             clear_model,
             effort,
             clear_effort,
+            for_provider,
+            fast,
+            clear_fast,
+            ultracode,
+            clear_ultracode,
+            enable_provider,
+            disable_provider,
+            reset_providers,
             scope,
             organize,
         }) => configure(
@@ -383,6 +631,14 @@ pub fn execute(
                 clear_model: *clear_model,
                 effort,
                 clear_effort: *clear_effort,
+                for_provider,
+                fast: *fast,
+                clear_fast: *clear_fast,
+                ultracode: *ultracode,
+                clear_ultracode: *clear_ultracode,
+                enable_provider,
+                disable_provider,
+                reset_providers: *reset_providers,
                 scope,
                 organize: *organize,
                 json_output: cli.json,

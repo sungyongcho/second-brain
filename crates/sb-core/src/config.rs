@@ -35,11 +35,11 @@
 //! No default names a person or a host: `vault_path` has none, and `state_path` derives from the
 //! environment.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::documents::roles::{JudgeRules, PatternError, SignInProvider};
 
@@ -119,6 +119,22 @@ fn default_audit_organize() -> bool {
     true
 }
 
+/// Provider-specific audit options written in `config.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuditProviderConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ultracode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+}
+
 /// The `[audit]` table: the semantic drift audit's safe defaults. Only this file may name a
 /// custom command or extra arguments; the UI-facing settings never do.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -128,6 +144,11 @@ pub struct AuditConfig {
     pub provider: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub fast: Option<bool>,
+    pub ultracode: Option<bool>,
+    pub enabled_providers: Option<Vec<String>>,
+    #[serde(default)]
+    pub providers: BTreeMap<String, AuditProviderConfig>,
     #[serde(default = "default_audit_scope")]
     pub scope: String,
     pub extra_args: Vec<String>,
@@ -146,6 +167,10 @@ impl Default for AuditConfig {
             provider: default_audit_provider(),
             model: None,
             effort: None,
+            fast: None,
+            ultracode: None,
+            enabled_providers: None,
+            providers: BTreeMap::new(),
             scope: default_audit_scope(),
             extra_args: Vec::new(),
             command: Vec::new(),
@@ -175,12 +200,9 @@ pub fn validate_audit_model(model: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks an audit provider id.
+/// Checks an audit provider id, including the automatic selection sentinel.
 pub fn validate_audit_provider(provider: &str) -> Result<(), String> {
-    if provider == "auto"
-        || provider == "custom"
-        || ["codex", "claude-code", "devin", "antigravity", "opencode"].contains(&provider)
-    {
+    if provider == "auto" || validate_concrete_audit_provider(provider).is_ok() {
         Ok(())
     } else {
         Err(format!(
@@ -189,15 +211,154 @@ pub fn validate_audit_provider(provider: &str) -> Result<(), String> {
     }
 }
 
+/// Checks a concrete audit provider id. Automatic selection is not a concrete provider.
+pub fn validate_concrete_audit_provider(provider: &str) -> Result<(), String> {
+    if provider == "custom"
+        || ["codex", "claude-code", "devin", "antigravity", "opencode"].contains(&provider)
+    {
+        Ok(())
+    } else {
+        Err(format!("{provider:?} is not a built-in provider or custom"))
+    }
+}
+
 /// Checks an audit effort level.
 pub fn validate_audit_effort(effort: &str) -> Result<(), String> {
-    if ["low", "medium", "high", "xhigh", "max"].contains(&effort) {
+    if ["low", "medium", "high", "xhigh", "max", "ultra"].contains(&effort) {
         Ok(())
     } else {
         Err(format!(
-            "{effort:?} is not low, medium, high, xhigh, or max"
+            "{effort:?} is not low, medium, high, xhigh, max, or ultra"
         ))
     }
+}
+
+/// The provider capability rules shared by configuration validation and invocation construction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProviderCapabilitySpec {
+    pub(crate) effort_levels: &'static [&'static str],
+    pub(crate) effort_requires_model: bool,
+    pub(crate) supports_fast: bool,
+    pub(crate) supports_ultracode: bool,
+}
+
+pub(crate) fn provider_capability_spec(provider: &str) -> Option<ProviderCapabilitySpec> {
+    const STANDARD_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+    const EXTENDED_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max", "ultra"];
+    match provider {
+        "codex" => Some(ProviderCapabilitySpec {
+            effort_levels: EXTENDED_EFFORTS,
+            effort_requires_model: false,
+            supports_fast: true,
+            supports_ultracode: false,
+        }),
+        "claude-code" => Some(ProviderCapabilitySpec {
+            effort_levels: STANDARD_EFFORTS,
+            effort_requires_model: false,
+            supports_fast: true,
+            supports_ultracode: true,
+        }),
+        "devin" => Some(ProviderCapabilitySpec {
+            effort_levels: &[],
+            effort_requires_model: false,
+            supports_fast: false,
+            supports_ultracode: false,
+        }),
+        "antigravity" => Some(ProviderCapabilitySpec {
+            effort_levels: STANDARD_EFFORTS,
+            effort_requires_model: false,
+            supports_fast: false,
+            supports_ultracode: false,
+        }),
+        "opencode" => Some(ProviderCapabilitySpec {
+            effort_levels: STANDARD_EFFORTS,
+            effort_requires_model: true,
+            supports_fast: false,
+            supports_ultracode: false,
+        }),
+        "custom" => Some(ProviderCapabilitySpec {
+            effort_levels: EXTENDED_EFFORTS,
+            effort_requires_model: false,
+            supports_fast: true,
+            supports_ultracode: true,
+        }),
+        _ => None,
+    }
+}
+
+/// Validates provider-independent model and effort syntax plus the capabilities one concrete
+/// provider can ever express. Cross-field rules that depend on precedence resolution are checked
+/// by [`validate_provider_options`] after global, provider-specific and one-shot values merge.
+pub(crate) fn validate_provider_option_capabilities(
+    provider: &str,
+    effort: Option<&str>,
+    fast: Option<bool>,
+    ultracode: Option<bool>,
+) -> Result<(), String> {
+    validate_concrete_audit_provider(provider)?;
+    let capabilities = provider_capability_spec(provider)
+        .ok_or_else(|| format!("{provider:?} is not a built-in provider or custom"))?;
+    if let Some(effort) = effort {
+        if capabilities.effort_levels.is_empty() {
+            return Err(format!(
+                "provider {provider} does not support effort overrides"
+            ));
+        }
+        if !capabilities.effort_levels.contains(&effort) {
+            return Err(format!(
+                "provider {provider} does not support effort {effort:?} (supported: {})",
+                capabilities.effort_levels.join(", ")
+            ));
+        }
+    }
+    if fast.is_some() && !capabilities.supports_fast {
+        return Err(format!(
+            "provider {provider} does not support fast mode overrides"
+        ));
+    }
+    if ultracode.is_some() && !capabilities.supports_ultracode {
+        return Err(format!(
+            "provider {provider} does not support ultracode overrides"
+        ));
+    }
+    Ok(())
+}
+
+/// Validates model, effort, fast mode and ultracode after every applicable configuration layer
+/// has resolved for one concrete provider. The automatic provider accepts generic syntax here;
+/// concrete compatibility is checked after automatic selection resolves to one provider.
+pub fn validate_provider_options(
+    provider: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    fast: Option<bool>,
+    ultracode: Option<bool>,
+) -> Result<(), String> {
+    if let Some(model) = model {
+        validate_audit_model(model)?;
+    }
+    if let Some(effort) = effort {
+        validate_audit_effort(effort)?;
+    }
+    if provider == "auto" {
+        return Ok(());
+    }
+    validate_provider_option_capabilities(provider, effort, fast, ultracode)?;
+    let capabilities = provider_capability_spec(provider)
+        .ok_or_else(|| format!("{provider:?} is not a built-in provider or custom"))?;
+    if effort.is_some() && capabilities.effort_requires_model {
+        let Some(model) = model else {
+            return Err(format!(
+                "provider {provider} effort overrides require a model"
+            ));
+        };
+        if model.contains('#') {
+            return Err(format!(
+                "provider {provider} model already contains an effort variant"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Checks an audit scope.
@@ -542,6 +703,86 @@ impl Config {
             validate_audit_effort(effort).map_err(|e| invalid("audit.effort", e))?;
         }
         validate_audit_scope(&audit.scope).map_err(|e| invalid("audit.scope", e))?;
+        if audit.provider != "auto" {
+            validate_provider_option_capabilities(
+                &audit.provider,
+                audit.effort.as_deref(),
+                audit.fast,
+                audit.ultracode,
+            )
+            .map_err(|e| invalid("audit.provider", e))?;
+        }
+        if let Some(enabled) = &audit.enabled_providers {
+            let mut seen = BTreeSet::new();
+            for provider in enabled {
+                validate_concrete_audit_provider(provider)
+                    .map_err(|e| invalid("audit.enabled_providers", e))?;
+                if !seen.insert(provider) {
+                    return Err(invalid(
+                        "audit.enabled_providers",
+                        format!("duplicate provider {provider:?}"),
+                    ));
+                }
+                if provider == "custom" && audit.command.is_empty() {
+                    return Err(invalid(
+                        "audit.command",
+                        "enabled provider custom needs a non-empty command in config.toml",
+                    ));
+                }
+            }
+        }
+        for (provider, options) in &audit.providers {
+            validate_concrete_audit_provider(provider)
+                .map_err(|e| invalid("audit.providers", e))?;
+            if provider == "custom" && audit.command.is_empty() {
+                return Err(invalid(
+                    "audit.command",
+                    "provider custom needs a non-empty command in config.toml",
+                ));
+            }
+            if let Some(model) = &options.model {
+                validate_audit_model(model).map_err(|e| invalid("audit.providers.model", e))?;
+            }
+            for model in &options.models {
+                validate_audit_model(model).map_err(|e| invalid("audit.providers.models", e))?;
+            }
+            if let Some(effort) = &options.effort {
+                validate_audit_effort(effort).map_err(|e| invalid("audit.providers.effort", e))?;
+            }
+            validate_provider_option_capabilities(
+                provider,
+                options.effort.as_deref(),
+                options.fast,
+                options.ultracode,
+            )
+            .map_err(|e| invalid("audit.providers", e))?;
+        }
+        if audit.provider != "auto" {
+            let specific = audit.providers.get(&audit.provider);
+            let choose = |global: &Option<String>, specific: Option<&String>| {
+                specific.cloned().or_else(|| global.clone())
+            };
+            let choose_bool = |global: Option<bool>, specific: Option<bool>| specific.or(global);
+            validate_provider_options(
+                &audit.provider,
+                choose(
+                    &audit.model,
+                    specific.and_then(|options| options.model.as_ref()),
+                )
+                .as_deref(),
+                choose(
+                    &audit.effort,
+                    specific.and_then(|options| options.effort.as_ref()),
+                )
+                .as_deref(),
+                choose_bool(audit.fast, specific.and_then(|options| options.fast)),
+                choose_bool(
+                    audit.ultracode,
+                    specific.and_then(|options| options.ultracode),
+                ),
+            )
+            .map_err(|e| invalid("audit.provider", e))?;
+        }
         if audit.extra_args.iter().any(|a| a.contains('\0')) {
             return Err(invalid("audit.extra_args", "an argument contains NUL"));
         }
@@ -902,5 +1143,165 @@ organize = false
             Config::parse("vault_path = \"/v\"", &Environment::default()),
             Err(ConfigError::NoStatePath)
         ));
+    }
+
+    #[test]
+    fn audit_provider_option_capabilities_are_enforced() {
+        assert!(validate_concrete_audit_provider("codex").is_ok());
+        assert!(validate_concrete_audit_provider("custom").is_ok());
+        assert!(validate_concrete_audit_provider("auto").is_err());
+        assert!(validate_audit_effort("ultra").is_ok());
+        assert_eq!(
+            validate_audit_effort("extreme").unwrap_err(),
+            "\"extreme\" is not low, medium, high, xhigh, max, or ultra"
+        );
+
+        assert!(validate_provider_options("codex", None, Some("ultra"), Some(true), None).is_ok());
+        assert!(
+            validate_provider_options("codex", None, None, None, Some(true)).unwrap_err()
+                == "provider codex does not support ultracode overrides"
+        );
+        assert!(
+            validate_provider_options("claude-code", None, None, Some(false), Some(true)).is_ok()
+        );
+        assert!(
+            validate_provider_options("claude-code", None, Some("ultra"), None, None)
+                .unwrap_err()
+                .contains("provider claude-code does not support effort \"ultra\"")
+        );
+        for (model, effort, fast, ultracode) in [
+            (None, Some("low"), None, None),
+            (None, None, Some(true), None),
+            (None, None, None, Some(true)),
+        ] {
+            assert!(
+                validate_provider_options("devin", model, effort, fast, ultracode).is_err(),
+                "{model:?} {effort:?} {fast:?} {ultracode:?}"
+            );
+        }
+        assert!(
+            validate_provider_options("opencode", Some("model-one"), Some("high"), None, None)
+                .is_ok()
+        );
+        assert_eq!(
+            validate_provider_options("opencode", None, Some("high"), None, None).unwrap_err(),
+            "provider opencode effort overrides require a model"
+        );
+        assert_eq!(
+            validate_provider_options("opencode", Some("model-one#high"), Some("high"), None, None)
+                .unwrap_err(),
+            "provider opencode model already contains an effort variant"
+        );
+        assert!(
+            validate_provider_options("custom", None, Some("ultra"), Some(true), Some(false))
+                .is_ok()
+        );
+        assert!(
+            validate_provider_options("auto", None, Some("ultra"), Some(true), Some(true)).is_ok()
+        );
+    }
+
+    #[test]
+    fn audit_provider_tables_and_enabled_pools_are_validated() {
+        let text = r#"
+vault_path = "/srv/vault"
+
+[audit]
+enabled_providers = ["codex", "custom"]
+command = ["audit-program"]
+
+[audit.providers.codex]
+model = "codex-model"
+effort = "ultra"
+fast = true
+models = ["codex-model", "codex-mini"]
+
+[audit.providers.custom]
+ultracode = true
+models = ["custom-model"]
+"#;
+        let c = Config::parse(text, &env()).unwrap();
+        assert_eq!(
+            c.audit.enabled_providers,
+            Some(vec!["codex".to_owned(), "custom".to_owned()])
+        );
+        assert_eq!(
+            c.audit.providers["codex"].model.as_deref(),
+            Some("codex-model")
+        );
+        assert_eq!(c.audit.providers["codex"].effort.as_deref(), Some("ultra"));
+        assert_eq!(c.audit.providers["codex"].fast, Some(true));
+        assert_eq!(c.audit.providers["custom"].ultracode, Some(true));
+        assert_eq!(c.audit.providers["custom"].models, ["custom-model"]);
+
+        let err = |entry: &str| {
+            Config::parse(&format!("vault_path = '/v'\n[audit]\n{entry}"), &env())
+                .unwrap_err()
+                .to_string()
+        };
+        assert!(err("enabled_providers = ['auto']").contains("audit.enabled_providers"));
+        assert!(err("enabled_providers = ['codex', 'codex']").contains("duplicate provider"));
+        assert!(err("enabled_providers = ['custom']").contains("audit.command"));
+        assert!(
+            err("provider = 'claude-code'\neffort = 'ultra'").contains("does not support effort")
+        );
+        assert!(err("provider = 'devin'\nfast = true").contains("fast mode"));
+        assert!(err("provider = 'opencode'\neffort = 'high'").contains("require a model"));
+        assert!(
+            Config::parse(
+                "vault_path = '/v'\n[audit]\nprovider = 'auto'\nfast = true\nultracode = true\neffort = 'ultra'",
+                &env(),
+            )
+            .is_ok(),
+            "automatic provider options are validated after selection"
+        );
+    }
+
+    #[test]
+    fn audit_provider_table_compatibility_is_validated() {
+        let err = |table: &str| {
+            Config::parse(
+                &format!("vault_path = '/v'\n[audit]\ncommand = ['audit-program']\n{table}"),
+                &env(),
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        assert!(
+            err("[audit.providers.devin]\neffort = 'low'")
+                .contains("provider devin does not support effort overrides")
+        );
+        assert!(
+            err("[audit.providers.antigravity]\nfast = true")
+                .contains("provider antigravity does not support fast mode overrides")
+        );
+        assert!(
+            Config::parse(
+                "vault_path = '/v'\n[audit]\ncommand = ['audit-program']\n[audit.providers.opencode]\nmodel = 'model#high'\neffort = 'high'\n",
+                &env(),
+            )
+            .is_ok(),
+            "dormant provider tables are capability-checked before automatic resolution"
+        );
+        let selected_err = Config::parse(
+            "vault_path = '/v'\n[audit]\nprovider = 'opencode'\nmodel = 'model#high'\neffort = 'high'\n",
+            &env(),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(selected_err.contains("already contains an effort variant"));
+        assert!(err("[audit.providers.custom]\nmodel = '-bad'").contains("audit.providers.model"));
+        assert!(
+            err("[audit.providers.codex]\nmodels = ['bad model']")
+                .contains("audit.providers.models")
+        );
+        assert!(err("[audit.providers.unknown]\nmodel = 'model'").contains("audit.providers"));
+        assert!(
+            Config::parse(
+                "vault_path = '/v'\n[audit]\ncommand = ['audit-program']\n[audit.providers.custom]\nmodel = 'model'\nultracode = true\n",
+                &env(),
+            )
+            .is_ok()
+        );
     }
 }

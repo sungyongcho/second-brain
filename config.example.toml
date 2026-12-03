@@ -50,18 +50,38 @@ gate_all_writes = false
 # on_proposal = ["systemctl", "--user", "start", "second-brain-approvals.service"]
 
 # Semantic drift audits. provider is auto, codex, claude-code, devin, antigravity, opencode,
-# or custom. command and extra_args are config-only: the UI can never write them.
+# or custom. command and extra_args are config-only: the UI can never write them. The optional
+# enabled_providers list customizes the automatic provider priority pool. Option support depends
+# on the provider: devin has no effort, fast mode, or ultracode; only codex and custom accept
+# the ultra effort level; only claude-code and custom accept ultracode.
 # [audit]
 # provider = "auto"
-# model = "model-name"    # optional; must not begin with -
-# effort = "high"         # low, medium, high, xhigh, or max
+# model = "model-name"    # optional global model default; must not begin with -
+# effort = "high"         # low, medium, high, xhigh, max, or ultra
+# fast = false            # optional global fast-mode default
+# enabled_providers = ["codex", "claude-code"]
 # scope = "incremental"   # incremental or full
 # organize = true         # include deterministic split and grouping candidates in audits
 # extra_args = []
 # command = []            # [program, arg...] for provider = "custom"; the command receives
-#                         # SECOND_BRAIN_AUDIT_MODEL / SECOND_BRAIN_AUDIT_EFFORT when set
+#                         # SECOND_BRAIN_AUDIT_* values for the effective provider options
 # timeout_secs = 900      # 30..=7200
 # max_history = 30        # 1..=200
+#
+# Provider-specific defaults and pinned model choices. In automatic mode a global option wins
+# over these provider defaults; with a concrete provider selected the provider default wins.
+# [audit.providers.codex]
+# model = "model-name"
+# effort = "ultra"
+# fast = true
+# models = ["model-name", "other-model"]
+#
+# [audit.providers.claude-code]
+# model = "model-name"
+# effort = "max"
+# fast = false
+# ultracode = true
+# models = ["model-name"]
 
 # Native approval viewer. Permit opening the link directly when stdin or stdout lacks a terminal.
 # [ui]

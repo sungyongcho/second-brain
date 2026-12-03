@@ -111,6 +111,7 @@ pub struct Ui {
     config: Config,
     config_path: Option<PathBuf>,
     git_env: Vec<(OsString, OsString)>,
+    audit_env: audit::AuditEnv,
     audit_admission: tokio::sync::Mutex<()>,
     audit_in_flight: Arc<AtomicBool>,
     audit_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -140,6 +141,7 @@ impl Ui {
                 config,
                 config_path: None,
                 git_env: Vec::new(),
+                audit_env: audit::AuditEnv::from_process(),
                 audit_admission: tokio::sync::Mutex::new(()),
                 audit_in_flight: Arc::new(AtomicBool::new(false)),
                 audit_worker: Mutex::new(None),
@@ -166,6 +168,20 @@ impl Ui {
         let (ui, token) = Ui::new(config, port)?;
         let mut ui = Arc::try_unwrap(ui).unwrap_or_else(|_| unreachable!("fresh Arc"));
         ui.git_env = git_env;
+        Ok((Arc::new(ui), token))
+    }
+
+    /// The same, with an isolated provider-discovery environment (tests).
+    #[doc(hidden)]
+    pub fn with_audit_env(
+        config: Config,
+        port: u16,
+        git_env: Vec<(OsString, OsString)>,
+        audit_env: audit::AuditEnv,
+    ) -> std::io::Result<(Arc<Ui>, String)> {
+        let (ui, token) = Ui::with_git_env(config, port, git_env)?;
+        let mut ui = Arc::try_unwrap(ui).unwrap_or_else(|_| unreachable!("fresh Arc"));
+        ui.audit_env = audit_env;
         Ok((Arc::new(ui), token))
     }
 
@@ -570,8 +586,18 @@ async fn audit_page(
     let loaded = blocking(move || -> Result<_, String> {
         let settings =
             audit::load_settings(&worker.config.state_path).map_err(|e| e.to_string())?;
-        let effective = audit::effective_settings(&worker.config, &settings).public();
-        let detected = audit::detect_providers(&worker.config);
+        let detected = audit::detect_providers_with_env(&worker.config, &worker.audit_env);
+        let active_providers = audit::active_providers(&worker.config, &settings, &detected);
+        let models_cache = audit::load_models_cache(&worker.config.state_path).unwrap_or_default();
+        let catalogs = audit::discover_provider_catalogs_with_cache_and_env(
+            &worker.config,
+            &settings,
+            &detected,
+            &models_cache,
+            &worker.audit_env,
+        );
+        let (effective, auto_target) =
+            audit::resolve_display_settings(&worker.config, &settings, &detected);
         let watermark =
             audit::load_watermark(&worker.config.state_path).map_err(|e| e.to_string())?;
         let history =
@@ -604,6 +630,10 @@ async fn audit_page(
             detected,
             settings,
             effective,
+            active_providers,
+            catalogs,
+            models_cache.refreshed_at,
+            auto_target,
             watermark,
             history,
             proposal_states,
@@ -618,6 +648,10 @@ async fn audit_page(
             detected,
             settings,
             effective,
+            active_providers,
+            catalogs,
+            models_refreshed_at,
+            auto_target,
             watermark,
             history,
             proposal_states,
@@ -635,7 +669,16 @@ async fn audit_page(
                 detected: &detected,
                 overrides: &settings,
                 effective: &effective,
+                active_providers: &active_providers,
+                catalogs: &catalogs,
+                models_refreshed_at: models_refreshed_at.as_deref(),
+                auto_target: auto_target.as_deref(),
                 configured_model: ui.config.audit.model.as_deref(),
+                configured_effort: ui.config.audit.effort.as_deref(),
+                configured_fast: ui.config.audit.fast,
+                configured_ultracode: ui.config.audit.ultracode,
+                configured_providers: &ui.config.audit.providers,
+                configured_enabled_providers: ui.config.audit.enabled_providers.is_some(),
                 configured_organize: ui.config.audit.organize,
                 watermark: &watermark,
                 runs: &history.runs,
@@ -695,7 +738,13 @@ struct AuditSettingsForm {
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
+    custom_model: Option<String>,
+    #[serde(default)]
     effort: Option<String>,
+    #[serde(default)]
+    fast: Option<String>,
+    #[serde(default)]
+    ultracode: Option<String>,
     #[serde(default)]
     scope: Option<String>,
     #[serde(default)]
@@ -711,23 +760,40 @@ fn merge_field<T: PartialEq>(
     current: &mut Option<T>,
     submitted: Option<Option<T>>,
     displayed: Option<&Option<T>>,
-) {
-    if let Some(value) = submitted
-        && displayed != Some(&value)
-    {
+) -> bool {
+    let Some(value) = submitted else {
+        return false;
+    };
+    let changed = displayed != Some(&value);
+    if changed {
         *current = value;
     }
+    changed
 }
 
-fn parse_organize_form(value: Option<String>) -> Result<Option<Option<bool>>, String> {
+fn parse_tristate_form(name: &str, value: Option<String>) -> Result<Option<Option<bool>>, String> {
     match value.as_deref() {
         None => Ok(None),
         Some("") => Ok(Some(None)),
         Some("true") | Some("on") => Ok(Some(Some(true))),
         Some("false") | Some("off") => Ok(Some(Some(false))),
         Some(other) => Err(format!(
-            "organize must be true, on, false, off, or empty, not {other:?}"
+            "{name} must be true, on, false, off, or empty, not {other:?}"
         )),
+    }
+}
+
+fn clear_top_level_after_concrete_save<T: PartialEq>(
+    current: &mut Option<T>,
+    displayed: Option<&Option<T>>,
+    changed: bool,
+    provider_transition: bool,
+) {
+    if changed
+        || (provider_transition
+            && displayed.is_some_and(|displayed| current.as_ref() == displayed.as_ref()))
+    {
+        *current = None;
     }
 }
 
@@ -740,48 +806,77 @@ async fn audit_settings(
         return forbidden();
     }
     let began = Instant::now();
-    let organize_override = match parse_organize_form(form.organize) {
-        Ok(value) => value,
-        Err(message) => {
-            ui.record("audit_settings", false, began);
-            return redirect_with_notice(
-                &ui,
-                "/audit",
-                html::Notice {
-                    ok: false,
-                    message: format!("Could not save audit settings. {message}"),
-                },
-            );
-        }
-    };
+    let AuditSettingsForm {
+        displayed,
+        provider,
+        model,
+        custom_model,
+        effort,
+        fast,
+        ultracode,
+        scope,
+        organize,
+        ..
+    } = form;
+    let parsed = (|| {
+        let model_override = if model.as_deref().map(str::trim) == Some("__custom__") {
+            let Some(custom) = custom_model.as_deref().and_then(nonempty_trimmed) else {
+                return Err("Custom model ID cannot be empty.".to_owned());
+            };
+            Some(Some(custom))
+        } else {
+            model.as_deref().map(nonempty_trimmed)
+        };
+        Ok((
+            model_override,
+            effort.as_deref().map(nonempty_trimmed),
+            parse_tristate_form("fast", fast)?,
+            parse_tristate_form("ultracode", ultracode)?,
+            parse_tristate_form("organize", organize)?,
+        ))
+    })();
+    let (model_override, effort_override, fast_override, ultracode_override, organize_override) =
+        match parsed {
+            Ok(values) => values,
+            Err(message) => {
+                ui.record("audit_settings", false, began);
+                return redirect_with_notice(
+                    &ui,
+                    "/audit",
+                    html::Notice {
+                        ok: false,
+                        message: format!("Could not save audit settings. {message}"),
+                    },
+                );
+            }
+        };
+    let submitted_provider = provider.as_deref().map(str::trim).map(str::to_owned);
     let worker = ui.clone();
     let saved = blocking(move || {
-        let displayed = form
-            .displayed
+        let displayed = displayed
             .as_deref()
             .map(serde_json::from_str::<audit::AuditSettings>)
             .transpose()
             .map_err(|e| format!("Invalid displayed settings. {e}"))?;
         let displayed = displayed.as_ref();
         audit::update_settings(&worker.config.state_path, &worker.config, |settings| {
+            let displayed_provider = displayed.and_then(|settings| settings.provider.as_deref());
+            let form_provider = submitted_provider
+                .as_deref()
+                .or(displayed_provider)
+                .unwrap_or(&worker.config.audit.provider)
+                .to_owned();
+            let provider_transition = submitted_provider
+                .as_deref()
+                .is_some_and(|submitted| Some(submitted) != displayed_provider);
             merge_field(
                 &mut settings.provider,
-                form.provider.map(|p| Some(p.trim().to_owned())),
+                submitted_provider.clone().map(Some),
                 displayed.map(|s| &s.provider),
             );
             merge_field(
-                &mut settings.model,
-                form.model.as_deref().map(nonempty_trimmed),
-                displayed.map(|s| &s.model),
-            );
-            merge_field(
-                &mut settings.effort,
-                form.effort.as_deref().map(nonempty_trimmed),
-                displayed.map(|s| &s.effort),
-            );
-            merge_field(
                 &mut settings.scope,
-                form.scope.map(|s| Some(s.trim().to_owned())),
+                scope.map(|s| Some(s.trim().to_owned())),
                 displayed.map(|s| &s.scope),
             );
             merge_field(
@@ -789,6 +884,87 @@ async fn audit_settings(
                 organize_override,
                 displayed.map(|s| &s.organize),
             );
+            if form_provider == "auto" {
+                merge_field(
+                    &mut settings.model,
+                    model_override,
+                    displayed.map(|s| &s.model),
+                );
+                merge_field(
+                    &mut settings.effort,
+                    effort_override,
+                    displayed.map(|s| &s.effort),
+                );
+                merge_field(
+                    &mut settings.fast,
+                    fast_override,
+                    displayed.map(|s| &s.fast),
+                );
+                merge_field(
+                    &mut settings.ultracode,
+                    ultracode_override,
+                    displayed.map(|s| &s.ultracode),
+                );
+            } else {
+                let empty_provider_settings = audit::ProviderSettings::default();
+                let displayed_for_provider = displayed.map(|settings| {
+                    settings
+                        .provider_settings
+                        .get(&form_provider)
+                        .unwrap_or(&empty_provider_settings)
+                });
+                let (model_changed, effort_changed, fast_changed, ultracode_changed);
+                {
+                    let entry = settings
+                        .provider_settings
+                        .entry(form_provider.clone())
+                        .or_default();
+                    model_changed = merge_field(
+                        &mut entry.model,
+                        model_override,
+                        displayed_for_provider.map(|s| &s.model),
+                    );
+                    effort_changed = merge_field(
+                        &mut entry.effort,
+                        effort_override,
+                        displayed_for_provider.map(|s| &s.effort),
+                    );
+                    fast_changed = merge_field(
+                        &mut entry.fast,
+                        fast_override,
+                        displayed_for_provider.map(|s| &s.fast),
+                    );
+                    ultracode_changed = merge_field(
+                        &mut entry.ultracode,
+                        ultracode_override,
+                        displayed_for_provider.map(|s| &s.ultracode),
+                    );
+                }
+                clear_top_level_after_concrete_save(
+                    &mut settings.model,
+                    displayed.map(|settings| &settings.model),
+                    model_changed,
+                    provider_transition,
+                );
+                clear_top_level_after_concrete_save(
+                    &mut settings.effort,
+                    displayed.map(|settings| &settings.effort),
+                    effort_changed,
+                    provider_transition,
+                );
+                clear_top_level_after_concrete_save(
+                    &mut settings.fast,
+                    displayed.map(|settings| &settings.fast),
+                    fast_changed,
+                    provider_transition,
+                );
+                clear_top_level_after_concrete_save(
+                    &mut settings.ultracode,
+                    displayed.map(|settings| &settings.ultracode),
+                    ultracode_changed,
+                    provider_transition,
+                );
+            }
         })
         .map_err(|e| e.to_string())
     })
@@ -801,11 +977,223 @@ async fn audit_settings(
         },
         Err(error) => html::Notice {
             ok: false,
-            message: format!("Could not save audit settings. {error}"),
+            message: format!(
+                "Could not save audit settings. {}",
+                audit::redact_home_paths(&error)
+            ),
         },
     };
     ui.record("audit_settings", notice.ok, began);
     redirect_with_notice(&ui, "/audit", notice)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuditProviderForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    provider: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuditProviderMoveForm {
+    #[serde(default)]
+    csrf: String,
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    direction: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuditProviderActionForm {
+    #[serde(default)]
+    csrf: String,
+}
+
+async fn audit_provider_action(
+    ui: Arc<Ui>,
+    tool: &'static str,
+    began: Instant,
+    success: &'static str,
+    failure: &'static str,
+    action: impl FnOnce() -> Result<Option<String>, String> + Send + 'static,
+) -> Response {
+    let outcome = blocking(action)
+        .await
+        .unwrap_or_else(|| Err("the worker failed".to_owned()));
+    let notice = match outcome {
+        Ok(warning) => html::Notice {
+            ok: true,
+            message: warning.unwrap_or_else(|| success.to_owned()),
+        },
+        Err(error) => html::Notice {
+            ok: false,
+            message: format!("{failure} {}", audit::redact_home_paths(&error)),
+        },
+    };
+    ui.record(tool, notice.ok, began);
+    redirect_with_notice(&ui, "/audit", notice)
+}
+
+async fn audit_provider_add(
+    State(ui): State<Arc<Ui>>,
+    headers: HeaderMap,
+    Form(form): Form<AuditProviderForm>,
+) -> Response {
+    if !post_allowed(&ui, &headers, &form.csrf) {
+        return forbidden();
+    }
+    let began = Instant::now();
+    let provider = form.provider.trim().to_owned();
+    let worker = ui.clone();
+    audit_provider_action(
+        ui,
+        "audit_provider_add",
+        began,
+        "Audit provider added.",
+        "Could not add audit provider.",
+        move || {
+            audit::add_enabled_provider(&worker.config.state_path, &worker.config, &provider)
+                .map(|_| None)
+                .map_err(|e| e.to_string())
+        },
+    )
+    .await
+}
+
+async fn audit_provider_remove(
+    State(ui): State<Arc<Ui>>,
+    headers: HeaderMap,
+    Form(form): Form<AuditProviderForm>,
+) -> Response {
+    if !post_allowed(&ui, &headers, &form.csrf) {
+        return forbidden();
+    }
+    let began = Instant::now();
+    let provider = form.provider.trim().to_owned();
+    let worker = ui.clone();
+    audit_provider_action(
+        ui,
+        "audit_provider_remove",
+        began,
+        "Audit provider removed.",
+        "Could not remove audit provider.",
+        move || {
+            audit::remove_enabled_provider(&worker.config.state_path, &worker.config, &provider)
+                .map(|_| None)
+                .map_err(|e| e.to_string())
+        },
+    )
+    .await
+}
+
+async fn audit_provider_move(
+    State(ui): State<Arc<Ui>>,
+    headers: HeaderMap,
+    Form(form): Form<AuditProviderMoveForm>,
+) -> Response {
+    if !post_allowed(&ui, &headers, &form.csrf) {
+        return forbidden();
+    }
+    let began = Instant::now();
+    let provider = form.provider.trim().to_owned();
+    let direction = form.direction.trim().to_owned();
+    let up = match direction.as_str() {
+        "up" => true,
+        "down" => false,
+        other => {
+            ui.record("audit_provider_move", false, began);
+            return redirect_with_notice(
+                &ui,
+                "/audit",
+                html::Notice {
+                    ok: false,
+                    message: format!(
+                        "Could not move audit provider. direction must be up or down, not {other:?}"
+                    ),
+                },
+            );
+        }
+    };
+    let worker = ui.clone();
+    audit_provider_action(
+        ui,
+        "audit_provider_move",
+        began,
+        "Audit provider moved.",
+        "Could not move audit provider.",
+        move || {
+            audit::move_enabled_provider(&worker.config.state_path, &worker.config, &provider, up)
+                .map(|_| None)
+                .map_err(|e| e.to_string())
+        },
+    )
+    .await
+}
+
+async fn audit_provider_reset(
+    State(ui): State<Arc<Ui>>,
+    headers: HeaderMap,
+    Form(form): Form<AuditProviderActionForm>,
+) -> Response {
+    if !post_allowed(&ui, &headers, &form.csrf) {
+        return forbidden();
+    }
+    let began = Instant::now();
+    let worker = ui.clone();
+    audit_provider_action(
+        ui,
+        "audit_provider_reset",
+        began,
+        "Audit providers reset to automatic detection.",
+        "Could not reset audit providers.",
+        move || {
+            audit::reset_enabled_providers(&worker.config.state_path, &worker.config)
+                .map(|_| None)
+                .map_err(|e| e.to_string())
+        },
+    )
+    .await
+}
+
+async fn audit_provider_refresh(
+    State(ui): State<Arc<Ui>>,
+    headers: HeaderMap,
+    Form(form): Form<AuditProviderActionForm>,
+) -> Response {
+    if !post_allowed(&ui, &headers, &form.csrf) {
+        return forbidden();
+    }
+    let began = Instant::now();
+    let worker = ui.clone();
+    audit_provider_action(
+        ui,
+        "audit_provider_refresh",
+        began,
+        "Provider model cache refreshed.",
+        "Could not refresh provider models.",
+        move || {
+            audit::refresh_models_cache_report_with_env(
+                &worker.config.state_path,
+                &worker.config,
+                &worker.audit_env,
+            )
+            .map_err(|e| e.to_string())
+            .map(|outcome| {
+                (!outcome.failed_providers.is_empty()).then(|| {
+                    format!(
+                        "Model catalog refreshed with warnings: retained previous cache for {}.",
+                        outcome.failed_providers.join(", ")
+                    )
+                })
+            })
+        },
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -1120,6 +1508,11 @@ pub fn router(ui: Arc<Ui>) -> Router {
         .route("/status", get(status_page))
         .route("/audit", get(audit_page))
         .route("/audit/settings", post(audit_settings))
+        .route("/audit/providers/add", post(audit_provider_add))
+        .route("/audit/providers/remove", post(audit_provider_remove))
+        .route("/audit/providers/move", post(audit_provider_move))
+        .route("/audit/providers/reset", post(audit_provider_reset))
+        .route("/audit/providers/refresh", post(audit_provider_refresh))
         .route("/audit/run", post(audit_run))
         .route("/proposals/{id}/approve", post(approve))
         .route("/proposals/{id}/reject", post(reject))

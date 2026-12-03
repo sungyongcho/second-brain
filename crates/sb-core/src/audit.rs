@@ -40,19 +40,71 @@ use crate::view::{self, Settings};
 
 pub use crate::config::{
     validate_audit_effort, validate_audit_model, validate_audit_provider, validate_audit_scope,
+    validate_concrete_audit_provider, validate_provider_options,
 };
 
 /// Built-in provider ids in `auto` priority order.
 pub const BUILTIN_PROVIDERS: [&str; 5] =
     ["codex", "claude-code", "devin", "antigravity", "opencode"];
 /// Effort levels accepted by the audit configuration.
-pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+pub const EFFORT_LEVELS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 /// Audit scopes.
 pub const SCOPES: [&str; 2] = ["incremental", "full"];
+
+/// What one concrete provider can express in an audit invocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderCapabilities {
+    pub effort_levels: Vec<String>,
+    pub effort_requires_model: bool,
+    pub supports_fast: bool,
+    pub fast_label: Option<String>,
+    pub supports_ultracode: bool,
+    pub options_note: Option<String>,
+}
+
+/// Returns the capability contract of one concrete provider, or `None` for an unknown id.
+pub fn provider_capabilities(provider: &str) -> Option<ProviderCapabilities> {
+    let spec = crate::config::provider_capability_spec(provider)?;
+    let (fast_label, options_note) = match provider {
+        "codex" => (
+            Some("priority service tier".to_owned()),
+            Some("fast mode maps to the provider service tier".to_owned()),
+        ),
+        "claude-code" => (
+            Some("fast mode".to_owned()),
+            Some("fast mode and ultracode are passed through private provider settings".to_owned()),
+        ),
+        "opencode" => (
+            None,
+            Some(
+                "effort is encoded as a model variant and requires a model without one".to_owned(),
+            ),
+        ),
+        "custom" => (
+            Some("fast mode".to_owned()),
+            Some("fast mode and ultracode are exposed as audit environment variables".to_owned()),
+        ),
+        _ => (None, None),
+    };
+    Some(ProviderCapabilities {
+        effort_levels: spec
+            .effort_levels
+            .iter()
+            .map(|level| (*level).to_owned())
+            .collect(),
+        effort_requires_model: spec.effort_requires_model,
+        supports_fast: spec.supports_fast,
+        fast_label,
+        supports_ultracode: spec.supports_ultracode,
+        options_note,
+    })
+}
 
 const DIR_MODE: libc::mode_t = 0o700;
 const FILE_MODE: libc::mode_t = 0o600;
 const OUTPUT_CAP: usize = 1024 * 1024;
+const MODEL_FILE_CAP: usize = 8 * 1024 * 1024;
+const MODEL_CATALOG_CAP: usize = 250;
 const SUMMARY_CHARS: usize = 4000;
 const ERROR_CHARS: usize = 1000;
 const TERMINAL_MARKER: &str = "SECOND_BRAIN_AUDIT_RESULT:";
@@ -157,7 +209,7 @@ fn verify_dir(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-fn verify_file(file: &File) -> io::Result<()> {
+fn verify_file(file: &File) -> io::Result<libc::stat> {
     let stat = fstat(file.as_raw_fd())?;
     if stat.st_mode & libc::S_IFMT != libc::S_IFREG {
         return Err(invalid_io("audit state entry is not a regular file"));
@@ -165,7 +217,7 @@ fn verify_file(file: &File) -> io::Result<()> {
     if stat.st_uid != unsafe { libc::geteuid() } {
         return Err(invalid_io("audit state file is owned by another user"));
     }
-    Ok(())
+    Ok(stat)
 }
 
 fn open_path_dir(path: &Path) -> Result<File, AuditError> {
@@ -249,15 +301,19 @@ fn renameat(dirfd: RawFd, old: &str, new: &str, path: &Path) -> Result<(), Audit
     }
 }
 
-fn unlinkat(dirfd: RawFd, name: &str, path: &Path) -> Result<(), AuditError> {
+fn unlinkat_flags(dirfd: RawFd, name: &str, path: &Path, flags: i32) -> Result<(), AuditError> {
     let c = c_name(name)?;
     // SAFETY: dirfd pins the directory whose entry is removed.
-    let rc = unsafe { libc::unlinkat(dirfd, c.as_ptr(), 0) };
+    let rc = unsafe { libc::unlinkat(dirfd, c.as_ptr(), flags) };
     if rc == 0 {
         Ok(())
     } else {
         Err(io_error(path, io::Error::last_os_error()))
     }
+}
+
+fn unlinkat(dirfd: RawFd, name: &str, path: &Path) -> Result<(), AuditError> {
+    unlinkat_flags(dirfd, name, path, 0)
 }
 
 /// Directory descriptors pinned below one state directory. Every later name lookup is relative
@@ -329,12 +385,24 @@ fn dirs_not_found(error: &AuditError) -> bool {
 }
 
 fn openat_read(dirfd: RawFd, name: &str, path: &Path) -> Result<Option<Vec<u8>>, AuditError> {
-    let file = match openat(dirfd, name, libc::O_RDONLY | libc::O_NOFOLLOW, 0, path) {
+    let file = match openat(
+        dirfd,
+        name,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        0,
+        path,
+    ) {
         Ok(file) => file,
         Err(error) if dirs_not_found(&error) => return Ok(None),
         Err(error) => return Err(error),
     };
-    verify_file(&file).map_err(|e| io_error(path, e))?;
+    let stat = verify_file(&file).map_err(|e| io_error(path, e))?;
+    if stat.st_size > OUTPUT_CAP as i64 {
+        return Err(AuditError::Invalid(format!(
+            "{} exceeds the audit state size limit",
+            path.display()
+        )));
+    }
     let mut bytes = Vec::new();
     (&file)
         .take(OUTPUT_CAP as u64 + 1)
@@ -478,6 +546,30 @@ fn named_lock(dirs: &PinnedDirs, name: &str, blocking: bool) -> Result<Option<Fi
     }
 }
 
+/// Provider-specific UI-writable audit options.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ultracode: Option<bool>,
+}
+
+impl ProviderSettings {
+    /// Whether no provider-specific option is set.
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none()
+            && self.effort.is_none()
+            && self.fast.is_none()
+            && self.ultracode.is_none()
+    }
+}
+
 /// UI-writable audit settings. Every field is an override of `[audit]` in `config.toml`; the
 /// command and extra arguments are deliberately absent here and can never be written by the UI.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -489,13 +581,60 @@ pub struct AuditSettings {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultracode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_providers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_settings: BTreeMap<String, ProviderSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub organize: Option<bool>,
 }
 
-fn validate_settings(config: &Config, settings: &AuditSettings) -> Result<(), AuditError> {
+fn validate_enabled_provider_list(enabled: &[String]) -> Result<(), AuditError> {
+    let mut seen = BTreeSet::new();
+    for provider in enabled {
+        validate_concrete_audit_provider(provider).map_err(AuditError::Invalid)?;
+        if !seen.insert(provider) {
+            return Err(AuditError::Invalid(format!(
+                "duplicate enabled audit provider {provider:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_provider_settings_map(
+    provider_settings: &BTreeMap<String, ProviderSettings>,
+) -> Result<(), AuditError> {
+    for (provider, options) in provider_settings {
+        validate_concrete_audit_provider(provider).map_err(AuditError::Invalid)?;
+        if let Some(model) = &options.model {
+            validate_audit_model(model).map_err(AuditError::Invalid)?;
+        }
+        if let Some(effort) = &options.effort {
+            validate_audit_effort(effort).map_err(AuditError::Invalid)?;
+        }
+        crate::config::validate_provider_option_capabilities(
+            provider,
+            options.effort.as_deref(),
+            options.fast,
+            options.ultracode,
+        )
+        .map_err(AuditError::Invalid)?;
+    }
+    Ok(())
+}
+
+fn validate_settings_in(
+    config: &Config,
+    settings: &AuditSettings,
+    validate_resolved: bool,
+) -> Result<(), AuditError> {
     if let Some(provider) = &settings.provider {
         validate_audit_provider(provider).map_err(AuditError::Invalid)?;
         if provider == "custom" && config.audit.command.is_empty() {
@@ -513,7 +652,32 @@ fn validate_settings(config: &Config, settings: &AuditSettings) -> Result<(), Au
     if let Some(scope) = &settings.scope {
         validate_audit_scope(scope).map_err(AuditError::Invalid)?;
     }
+    if let Some(enabled) = &settings.enabled_providers {
+        validate_enabled_provider_list(enabled)?;
+    }
+    validate_provider_settings_map(&settings.provider_settings)?;
+
+    let effective = effective_settings(config, settings);
+    if validate_resolved && effective.provider != "auto" {
+        let resolved = resolve_options_for_provider(&effective, &effective.provider);
+        validate_provider_options(
+            &effective.provider,
+            resolved.model.as_deref(),
+            resolved.effort.as_deref(),
+            resolved.fast,
+            resolved.ultracode,
+        )
+        .map_err(AuditError::Invalid)?;
+    }
     Ok(())
+}
+
+fn validate_settings(config: &Config, settings: &AuditSettings) -> Result<(), AuditError> {
+    validate_settings_in(config, settings, true)
+}
+
+fn validate_settings_for_run(config: &Config, settings: &AuditSettings) -> Result<(), AuditError> {
+    validate_settings_in(config, settings, false)
 }
 
 /// Loads `<state_path>/audit/settings.json`; a missing file means no overrides.
@@ -537,6 +701,7 @@ pub fn update_settings(
             None => AuditSettings::default(),
         };
     update(&mut settings);
+    settings.provider_settings.retain(|_, v| !v.is_empty());
     validate_settings(config, &settings)?;
     write_json_at(dirs.audit.as_raw_fd(), "settings.json", &settings, &path)?;
     Ok(settings)
@@ -551,14 +716,19 @@ pub fn save_settings(
     update_settings(state_path, config, |current| *current = settings.clone()).map(|_| ())
 }
 
-/// The effective audit invocation. Provider, model, effort and scope may be overridden by
-/// `settings.json`; command, extra arguments, timeout and history always come from `config.toml`.
-/// This structure is internal input to process construction and is never serialized for display.
+/// The effective audit invocation. Provider, model, effort, scope and provider options may be
+/// overridden by `settings.json`; command, extra arguments, timeout and history always come from
+/// `config.toml`. This structure is internal input to process construction and is never serialized
+/// for display.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveAuditSettings {
     pub provider: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub fast: Option<bool>,
+    pub ultracode: Option<bool>,
+    pub enabled_providers: Option<Vec<String>>,
+    pub provider_settings: BTreeMap<String, ProviderSettings>,
     pub scope: String,
     pub organize: bool,
     pub command: Vec<String>,
@@ -574,6 +744,10 @@ impl EffectiveAuditSettings {
             provider: self.provider.clone(),
             model: self.model.clone(),
             effort: self.effort.clone(),
+            fast: self.fast,
+            ultracode: self.ultracode,
+            enabled_providers: self.enabled_providers.clone(),
+            provider_settings: self.provider_settings.clone(),
             scope: self.scope.clone(),
             organize: self.organize,
             timeout_secs: self.timeout_secs,
@@ -589,11 +763,47 @@ pub struct PublicAuditSettings {
     pub provider: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub fast: Option<bool>,
+    pub ultracode: Option<bool>,
+    pub enabled_providers: Option<Vec<String>>,
+    pub provider_settings: BTreeMap<String, ProviderSettings>,
     pub scope: String,
     pub organize: bool,
     pub timeout_secs: u64,
     pub max_history: usize,
     pub custom_command_configured: bool,
+}
+
+fn merged_provider_settings(
+    config: &Config,
+    overrides: &AuditSettings,
+) -> BTreeMap<String, ProviderSettings> {
+    let mut merged = BTreeMap::new();
+    for (provider, options) in &config.audit.providers {
+        merged.insert(
+            provider.clone(),
+            ProviderSettings {
+                model: options.model.clone(),
+                effort: options.effort.clone(),
+                fast: options.fast,
+                ultracode: options.ultracode,
+            },
+        );
+    }
+    for (provider, options) in &overrides.provider_settings {
+        let base = merged.remove(provider).unwrap_or_default();
+        merged.insert(
+            provider.clone(),
+            ProviderSettings {
+                model: options.model.clone().or(base.model),
+                effort: options.effort.clone().or(base.effort),
+                fast: options.fast.or(base.fast),
+                ultracode: options.ultracode.or(base.ultracode),
+            },
+        );
+    }
+    merged.retain(|_, options| !options.is_empty());
+    merged
 }
 
 /// Merges UI settings over the validated `[audit]` defaults.
@@ -611,6 +821,13 @@ pub fn effective_settings(config: &Config, overrides: &AuditSettings) -> Effecti
             .effort
             .clone()
             .or_else(|| config.audit.effort.clone()),
+        fast: overrides.fast.or(config.audit.fast),
+        ultracode: overrides.ultracode.or(config.audit.ultracode),
+        enabled_providers: overrides
+            .enabled_providers
+            .clone()
+            .or_else(|| config.audit.enabled_providers.clone()),
+        provider_settings: merged_provider_settings(config, overrides),
         scope: overrides
             .scope
             .clone()
@@ -621,6 +838,84 @@ pub fn effective_settings(config: &Config, overrides: &AuditSettings) -> Effecti
         timeout_secs: config.audit.timeout_secs,
         max_history: config.audit.max_history,
     }
+}
+
+/// Resolves model, effort, fast mode and ultracode for one concrete provider.
+///
+/// In automatic mode a global option is an explicit user choice across every provider and wins over
+/// a provider-specific default. In concrete-provider mode the provider-specific setting is more
+/// precise and wins over the global default. One-shot run overrides are applied separately by the
+/// run path and always win over both.
+pub fn resolve_options_for_provider(
+    effective: &EffectiveAuditSettings,
+    provider_id: &str,
+) -> ProviderSettings {
+    let specific = effective.provider_settings.get(provider_id);
+    let automatic = effective.provider == "auto";
+    let choose = |global: &Option<String>, specific: Option<&String>| {
+        if automatic {
+            global.clone().or_else(|| specific.cloned())
+        } else {
+            specific.cloned().or_else(|| global.clone())
+        }
+    };
+    let choose_bool = |global: Option<bool>, specific: Option<bool>| {
+        if automatic {
+            global.or(specific)
+        } else {
+            specific.or(global)
+        }
+    };
+    ProviderSettings {
+        model: choose(&effective.model, specific.and_then(|s| s.model.as_ref())),
+        effort: choose(&effective.effort, specific.and_then(|s| s.effort.as_ref())),
+        fast: choose_bool(effective.fast, specific.and_then(|s| s.fast)),
+        ultracode: choose_bool(effective.ultracode, specific.and_then(|s| s.ultracode)),
+    }
+}
+
+/// Returns a copy of `effective` with model, effort, fast mode and ultracode resolved for one
+/// concrete provider. The configured provider selection itself is preserved.
+pub fn effective_for_provider(
+    effective: &EffectiveAuditSettings,
+    provider_id: &str,
+) -> EffectiveAuditSettings {
+    let resolved = resolve_options_for_provider(effective, provider_id);
+    let mut out = effective.clone();
+    out.model = resolved.model;
+    out.effort = resolved.effort;
+    out.fast = resolved.fast;
+    out.ultracode = resolved.ultracode;
+    out
+}
+
+/// Projects display-safe settings the way one concrete or automatically resolved provider would
+/// use them, using an already detected provider snapshot. The second return value is the provider
+/// automatic selection would currently choose, when one exists.
+pub fn resolve_display_settings(
+    config: &Config,
+    overrides: &AuditSettings,
+    detected: &[DetectedProvider],
+) -> (PublicAuditSettings, Option<String>) {
+    let effective = effective_settings(config, overrides);
+    let mut automatic = effective.clone();
+    automatic.provider = "auto".to_owned();
+    let auto_target = choose_provider(&automatic, detected)
+        .ok()
+        .map(|provider| provider.id);
+    if effective.provider == "auto" {
+        if let Some(target) = &auto_target {
+            return (
+                effective_for_provider(&effective, target).public(),
+                auto_target,
+            );
+        }
+        return (effective.public(), auto_target);
+    }
+    (
+        effective_for_provider(&effective, &effective.provider).public(),
+        auto_target,
+    )
 }
 
 fn validate_effective(effective: &EffectiveAuditSettings) -> Result<(), AuditError> {
@@ -637,23 +932,18 @@ fn validate_effective(effective: &EffectiveAuditSettings) -> Result<(), AuditErr
             "provider custom needs [audit] command in config.toml".to_owned(),
         ));
     }
-    if effective.provider == "devin" && effective.effort.is_some() {
-        return Err(AuditError::Invalid(
-            "provider devin does not support effort overrides".to_owned(),
-        ));
-    }
-    if effective.provider == "opencode" && effective.effort.is_some() {
-        let Some(model) = &effective.model else {
-            return Err(AuditError::Invalid(
-                "provider opencode effort overrides require a model".to_owned(),
-            ));
-        };
-        if model.contains('#') {
-            return Err(AuditError::Invalid(
-                "provider opencode model already contains an effort variant".to_owned(),
-            ));
+    if let Some(enabled) = &effective.enabled_providers {
+        let mut seen = BTreeSet::new();
+        for provider in enabled {
+            validate_concrete_audit_provider(provider).map_err(AuditError::Invalid)?;
+            if !seen.insert(provider) {
+                return Err(AuditError::Invalid(format!(
+                    "duplicate enabled audit provider {provider:?}"
+                )));
+            }
         }
     }
+    validate_provider_settings_map(&effective.provider_settings)?;
     Ok(())
 }
 
@@ -725,6 +1015,10 @@ pub struct AuditRun {
     pub provider: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ultracode: Option<bool>,
     pub status: AuditStatus,
     pub vault_head: Option<String>,
     pub fingerprint: Option<String>,
@@ -886,10 +1180,66 @@ fn sweep_tmp(dirs: &PinnedDirs) -> Result<(), AuditError> {
         match unlinkat(dirs.tmp.as_raw_fd(), &name, &path) {
             Ok(()) => {}
             Err(error) if dirs_not_found(&error) => {}
+            Err(AuditError::Io { ref source, .. })
+                if source.raw_os_error() == Some(libc::EISDIR) =>
+            {
+                match unlinkat_flags(dirs.tmp.as_raw_fd(), &name, &path, libc::AT_REMOVEDIR) {
+                    Ok(()) => {}
+                    Err(error) if dirs_not_found(&error) => {}
+                    Err(error) => return Err(error),
+                }
+            }
             Err(error) => return Err(error),
         }
     }
     Ok(())
+}
+
+struct AuditProbeDir {
+    path: PathBuf,
+    _dir: File,
+}
+
+impl Drop for AuditProbeDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn create_model_probe_dir(dirs: &PinnedDirs) -> Result<AuditProbeDir, AuditError> {
+    for _ in 0..100 {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let name = format!("model-probe-{}-{}", std::process::id(), sequence);
+        let path = dirs.root.join("tmp").join(&name);
+        let c = c_name(&name)?;
+        // SAFETY: the pinned temporary directory descriptor and valid name are passed to mkdirat.
+        let rc = unsafe { libc::mkdirat(dirs.tmp.as_raw_fd(), c.as_ptr(), DIR_MODE) };
+        if rc != 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EEXIST) {
+                continue;
+            }
+            return Err(io_error(&path, error));
+        }
+        let result = (|| {
+            let dir = openat_dir(dirs.tmp.as_raw_fd(), &name, &dirs.root.join("tmp"))?;
+            // SAFETY: the descriptor is open; mode tightening never affects another file.
+            if unsafe { libc::fchmod(dir.as_raw_fd(), DIR_MODE) } != 0 {
+                return Err(io_error(&path, io::Error::last_os_error()));
+            }
+            Ok(dir)
+        })();
+        match result {
+            Ok(dir) => return Ok(AuditProbeDir { path, _dir: dir }),
+            Err(error) => {
+                let _ = unlinkat_flags(dirs.tmp.as_raw_fd(), &name, &path, libc::AT_REMOVEDIR);
+                return Err(error);
+            }
+        }
+    }
+    Err(AuditError::Invalid(
+        "a private model probe directory could not be created".to_owned(),
+    ))
 }
 
 /// A held audit lock. Dropping it releases the flock and its pinned directory descriptors.
@@ -959,13 +1309,44 @@ fn absolute_executable(path: &Path) -> Option<PathBuf> {
     executable(&resolved).then_some(resolved)
 }
 
-fn search_dirs() -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> =
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
-    if let Some(home) = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-    {
+/// The environment provider detection and model discovery may read. Tests pass an isolated home
+/// and executable search path; production uses the process environment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AuditEnv {
+    pub home: Option<PathBuf>,
+    pub path_dirs: Vec<PathBuf>,
+    pub codex_home: Option<PathBuf>,
+}
+
+impl AuditEnv {
+    /// The relevant parts of the process environment.
+    pub fn from_process() -> AuditEnv {
+        let absolute = |value: Option<std::ffi::OsString>| {
+            value.map(PathBuf::from).filter(|path| path.is_absolute())
+        };
+        AuditEnv {
+            home: absolute(std::env::var_os("HOME")),
+            path_dirs: std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .collect(),
+            codex_home: absolute(std::env::var_os("CODEX_HOME")),
+        }
+    }
+
+    /// An isolated environment rooted at `home` with exactly `path_dirs` searched for provider
+    /// executables.
+    #[doc(hidden)]
+    pub fn isolated(home: PathBuf, path_dirs: Vec<PathBuf>) -> AuditEnv {
+        AuditEnv {
+            home: Some(home),
+            path_dirs,
+            codex_home: None,
+        }
+    }
+}
+
+fn search_dirs_in(env: &AuditEnv) -> Vec<PathBuf> {
+    let mut out = env.path_dirs.clone();
+    if let Some(home) = &env.home {
         for suffix in [".local/bin", ".opencode/bin", ".cargo/bin"] {
             out.push(home.join(suffix));
         }
@@ -974,37 +1355,38 @@ fn search_dirs() -> Vec<PathBuf> {
     out.into_iter().filter(|p| seen.insert(p.clone())).collect()
 }
 
-fn resolve_executable(program: &str) -> Option<PathBuf> {
+fn resolve_executable_in(program: &str, env: &AuditEnv) -> Option<PathBuf> {
     let path = Path::new(program);
     if path.is_absolute() || program.contains('/') {
         return absolute_executable(path);
     }
-    search_dirs()
+    search_dirs_in(env)
         .into_iter()
         .map(|dir| dir.join(program))
         .find_map(|p| absolute_executable(&p))
 }
 
-fn home_file_exists(parts: &[&str]) -> bool {
-    let Some(home) = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-    else {
+fn resolve_executable(program: &str) -> Option<PathBuf> {
+    resolve_executable_in(program, &AuditEnv::from_process())
+}
+
+fn home_file_exists_in(env: &AuditEnv, parts: &[&str]) -> bool {
+    let Some(home) = &env.home else {
         return false;
     };
     parts.iter().any(|part| home.join(part).is_file())
 }
 
-fn display_program(program: &str) -> String {
-    Path::new(program)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "custom-command".to_owned())
+fn codex_dir_in(env: &AuditEnv) -> Option<PathBuf> {
+    if let Some(path) = &env.codex_home {
+        return Some(path.clone());
+    }
+    env.home.as_ref().map(|home| home.join(".codex"))
 }
 
-/// Detects built-in providers and the configured custom command without exposing home paths.
-pub fn detect_providers(config: &Config) -> Vec<DetectedProvider> {
+/// Detects built-in providers and the configured custom command in one environment without
+/// exposing home paths.
+pub fn detect_providers_with_env(config: &Config, env: &AuditEnv) -> Vec<DetectedProvider> {
     let specs = [
         ("codex", "Codex", "codex", vec![".codex/config.toml"]),
         ("claude-code", "Claude Code", "claude", vec![".claude.json"]),
@@ -1035,8 +1417,12 @@ pub fn detect_providers(config: &Config) -> Vec<DetectedProvider> {
     ];
     let mut out = Vec::new();
     for (id, label, binary, configs) in specs {
-        let binary_found = resolve_executable(binary).is_some();
-        let config_found = configs.iter().any(|c| home_file_exists(&[c]));
+        let binary_found = resolve_executable_in(binary, env).is_some();
+        let config_found = if id == "codex" {
+            codex_dir_in(env).is_some_and(|dir| dir.join("config.toml").is_file())
+        } else {
+            home_file_exists_in(env, &configs)
+        };
         let available = binary_found && config_found;
         let note = match (binary_found, config_found) {
             (true, true) => "binary and provider configuration found",
@@ -1058,11 +1444,11 @@ pub fn detect_providers(config: &Config) -> Vec<DetectedProvider> {
     }
     if !config.audit.command.is_empty() {
         let program = &config.audit.command[0];
-        let available = resolve_executable(program).is_some();
+        let available = resolve_executable_in(program, env).is_some();
         out.push(DetectedProvider {
             id: "custom".to_owned(),
             label: "Custom (config.toml)".to_owned(),
-            binary: display_program(program),
+            binary: "custom".to_owned(),
             available,
             binary_found: available,
             config_found: true,
@@ -1077,11 +1463,1103 @@ pub fn detect_providers(config: &Config) -> Vec<DetectedProvider> {
     out
 }
 
+/// Detects built-in providers and the configured custom command without exposing home paths.
+pub fn detect_providers(config: &Config) -> Vec<DetectedProvider> {
+    detect_providers_with_env(config, &AuditEnv::from_process())
+}
+
+/// One model discovered for a provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredModel {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effort_levels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_fast: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_ultracode: Option<bool>,
+}
+
+/// The cached model discovery result for one provider.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderModelCache {
+    pub models: Vec<DiscoveredModel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// The on-disk provider model cache.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelsCache {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refreshed_at: Option<String>,
+    #[serde(default)]
+    pub providers: BTreeMap<String, ProviderModelCache>,
+}
+
+/// The read-only catalog presented for one provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProviderCatalog {
+    pub provider_id: String,
+    pub capabilities: ProviderCapabilities,
+    pub models: Vec<DiscoveredModel>,
+    pub source: String,
+    pub note: Option<String>,
+}
+
+/// Loads `<state_path>/audit/models-cache.json`. A missing or corrupt cache is an empty cache so
+/// discovery remains available even when a previous refresh was interrupted or damaged.
+pub fn load_models_cache(state_path: &Path) -> Result<ModelsCache, AuditError> {
+    match read_root_json(state_path, "models-cache.json") {
+        Ok(cache) => Ok(cache),
+        Err(AuditError::Parse { .. } | AuditError::Invalid(_)) => Ok(ModelsCache::default()),
+        Err(error) => Err(error),
+    }
+}
+
+fn read_bounded_file(path: &Path, cap: usize) -> Option<Vec<u8>> {
+    let c = c_path(path).ok()?;
+    // SAFETY: the C string is valid for the call; the returned descriptor is owned below.
+    let fd = unsafe {
+        libc::open(
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: fd is owned by this function after the successful open.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let stat = fstat(file.as_raw_fd()).ok()?;
+    if stat.st_mode & libc::S_IFMT != libc::S_IFREG || stat.st_size > cap as i64 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(cap as u64 + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() <= cap).then_some(bytes)
+}
+
+fn read_bounded_json(path: &Path) -> Option<Json> {
+    serde_json::from_slice(&read_bounded_file(path, MODEL_FILE_CAP)?).ok()
+}
+
+/// JSON with comments (`//` and `/* */`) and trailing commas made plain JSON. Text inside
+/// strings is kept as it is.
+fn jsonc_to_json(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut stripped = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut in_string = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_string {
+            stripped.push(c);
+            if c == '\\' && i + 1 < chars.len() {
+                stripped.push(chars[i + 1]);
+                i += 1;
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if c == '"' {
+            in_string = true;
+            stripped.push(c);
+        } else if c == '/' && chars.get(i + 1) == Some(&'/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        } else if c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i < chars.len() && !(chars[i] == '*' && chars.get(i + 1) == Some(&'/')) {
+                i += 1;
+            }
+            i += 2;
+            stripped.push(' ');
+            continue;
+        } else {
+            stripped.push(c);
+        }
+        i += 1;
+    }
+    let chars: Vec<char> = stripped.chars().collect();
+    let mut out = String::with_capacity(stripped.len());
+    let mut in_string = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_string {
+            out.push(c);
+            if c == '\\' && i + 1 < chars.len() {
+                out.push(chars[i + 1]);
+                i += 1;
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if c == '"' {
+            in_string = true;
+            out.push(c);
+        } else if c == ',' {
+            let next = chars[i + 1..].iter().find(|c| !c.is_whitespace());
+            if !matches!(next, Some('}' | ']')) {
+                out.push(c);
+            }
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn read_bounded_jsonc(path: &Path) -> Option<Json> {
+    let bytes = read_bounded_file(path, MODEL_FILE_CAP)?;
+    let text = String::from_utf8(bytes).ok()?;
+    serde_json::from_str(&jsonc_to_json(&text)).ok()
+}
+
+fn valid_model_id(id: &str) -> bool {
+    validate_audit_model(id).is_ok()
+}
+
+fn discovered_model(
+    id: &str,
+    label: Option<&str>,
+    effort_levels: Vec<String>,
+    supports_fast: Option<bool>,
+    supports_ultracode: Option<bool>,
+) -> Option<DiscoveredModel> {
+    if !valid_model_id(id) {
+        return None;
+    }
+    let label = clean_text(&redact_home_paths(label.unwrap_or(id)), 120);
+    let mut efforts = Vec::new();
+    for effort in effort_levels {
+        if validate_audit_effort(&effort).is_ok() && !efforts.contains(&effort) {
+            efforts.push(effort);
+        }
+    }
+    Some(DiscoveredModel {
+        id: id.to_owned(),
+        label: if label.is_empty() {
+            id.to_owned()
+        } else {
+            label
+        },
+        effort_levels: efforts,
+        supports_fast,
+        supports_ultracode,
+    })
+}
+
+fn push_discovered_model(models: &mut Vec<DiscoveredModel>, model: Option<DiscoveredModel>) {
+    let Some(model) = model else {
+        return;
+    };
+    if let Some(known) = models.iter_mut().find(|known| known.id == model.id) {
+        if known.label == known.id && model.label != model.id {
+            known.label = model.label;
+        }
+        if known.effort_levels.is_empty() {
+            known.effort_levels = model.effort_levels;
+        }
+        if known.supports_fast.is_none() {
+            known.supports_fast = model.supports_fast;
+        }
+        if known.supports_ultracode.is_none() {
+            known.supports_ultracode = model.supports_ultracode;
+        }
+        return;
+    }
+    if models.len() >= MODEL_CATALOG_CAP {
+        return;
+    }
+    models.push(model);
+}
+
+fn push_simple_model(models: &mut Vec<DiscoveredModel>, id: Option<&str>, label: Option<&str>) {
+    if let Some(id) = id {
+        push_discovered_model(
+            models,
+            discovered_model(id, label.or(Some(id)), Vec::new(), None, None),
+        );
+    }
+}
+
+fn json_string(value: &Json) -> Option<&str> {
+    value.as_str().filter(|text| !text.trim().is_empty())
+}
+
+fn parse_codex_models_cache(bytes: &[u8]) -> Vec<DiscoveredModel> {
+    let Ok(json) = serde_json::from_slice::<Json>(bytes) else {
+        return Vec::new();
+    };
+    let Some(entries) = json.get("models").and_then(Json::as_array) else {
+        return Vec::new();
+    };
+    let listed: Vec<&Json> = entries
+        .iter()
+        .filter(|entry| entry.get("visibility").and_then(Json::as_str) == Some("list"))
+        .collect();
+    let any_visibility = entries
+        .iter()
+        .any(|entry| entry.get("visibility").is_some());
+    let entries: Vec<&Json> = if !listed.is_empty() {
+        listed
+    } else if any_visibility {
+        Vec::new()
+    } else {
+        entries.iter().collect()
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let Some(slug) = entry.get("slug").and_then(json_string) else {
+            continue;
+        };
+        let label = entry.get("display_name").and_then(json_string);
+        let effort_levels = entry
+            .get("supported_reasoning_levels")
+            .and_then(Json::as_array)
+            .map(|levels| {
+                levels
+                    .iter()
+                    .filter_map(|level| {
+                        level
+                            .as_str()
+                            .or_else(|| level.get("effort").and_then(Json::as_str))
+                            .map(str::to_owned)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let supports_fast = entry
+            .get("service_tiers")
+            .and_then(Json::as_array)
+            .map(|tiers| !tiers.is_empty());
+        push_discovered_model(
+            &mut out,
+            discovered_model(slug, label, effort_levels, supports_fast, None),
+        );
+    }
+    out
+}
+
+fn codex_config_model(dir: &Path) -> Option<String> {
+    let bytes = read_bounded_file(&dir.join("config.toml"), MODEL_FILE_CAP)?;
+    let text = String::from_utf8(bytes).ok()?;
+    let value = toml::from_str::<toml::Value>(&text).ok()?;
+    value
+        .get("model")
+        .and_then(toml::Value::as_str)
+        .filter(|model| valid_model_id(model))
+        .map(str::to_owned)
+}
+
+fn read_codex_local_models_in(env: &AuditEnv) -> Vec<DiscoveredModel> {
+    let Some(dir) = codex_dir_in(env) else {
+        return Vec::new();
+    };
+    let mut out = read_bounded_file(&dir.join("models_cache.json"), MODEL_FILE_CAP)
+        .map(|bytes| parse_codex_models_cache(&bytes))
+        .unwrap_or_default();
+    push_simple_model(
+        &mut out,
+        codex_config_model(&dir).as_deref(),
+        Some("configured model"),
+    );
+    out
+}
+
+fn claude_fallback_aliases() -> Vec<DiscoveredModel> {
+    [
+        ("opus", "Opus (alias)"),
+        ("sonnet", "Sonnet (alias)"),
+        ("haiku", "Haiku (alias)"),
+    ]
+    .into_iter()
+    .filter_map(|(id, label)| discovered_model(id, Some(label), Vec::new(), None, None))
+    .collect()
+}
+
+fn claude_sectioned_entries(models: &Json) -> Vec<&Json> {
+    if let Some(entries) = models.as_array() {
+        let mut ranked: Vec<(usize, usize, &Json)> = entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let rank = match entry.get("section").and_then(Json::as_str) {
+                    Some("main") => 0,
+                    Some("overflow") => 1,
+                    _ => 2,
+                };
+                (rank, index, entry)
+            })
+            .collect();
+        ranked.sort_by_key(|(rank, index, _)| (*rank, *index));
+        return ranked.into_iter().map(|(_, _, entry)| entry).collect();
+    }
+    let mut out = Vec::new();
+    if let Some(sections) = models.as_object() {
+        for key in ["main", "overflow"] {
+            if let Some(entries) = sections.get(key).and_then(Json::as_array) {
+                out.extend(entries.iter());
+            }
+        }
+    }
+    out
+}
+
+fn parse_claude_model_catalog(bytes: &[u8]) -> (Vec<DiscoveredModel>, bool) {
+    let Ok(json) = serde_json::from_slice::<Json>(bytes) else {
+        return (claude_fallback_aliases(), true);
+    };
+    let config = json.get("catalog").and_then(|v| v.get("config"));
+    let mut out = Vec::new();
+    if let Some(models) = config.and_then(|v| v.get("models")) {
+        for entry in claude_sectioned_entries(models) {
+            let Some(id) = entry.get("id").and_then(json_string) else {
+                continue;
+            };
+            let label = entry.get("name").and_then(json_string);
+            let effort_levels = entry
+                .get("runtime")
+                .and_then(|v| v.get("effort_levels"))
+                .and_then(Json::as_array)
+                .map(|levels| {
+                    levels
+                        .iter()
+                        .filter_map(|level| level.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let supports_fast = Some(entry.get("fast_mode").is_some_and(|value| !value.is_null()));
+            push_discovered_model(
+                &mut out,
+                discovered_model(id, label, effort_levels, supports_fast, Some(true)),
+            );
+        }
+    }
+    if let Some(aliases) = config
+        .and_then(|v| v.get("provider_alias_targets"))
+        .and_then(Json::as_object)
+    {
+        for (alias, target) in aliases {
+            let target = target
+                .as_str()
+                .or_else(|| target.get("default").and_then(Json::as_str))
+                .unwrap_or_default();
+            let label = if target.is_empty() {
+                alias.clone()
+            } else {
+                format!("{alias} -> {target}")
+            };
+            push_discovered_model(
+                &mut out,
+                discovered_model(alias, Some(&label), Vec::new(), None, None),
+            );
+        }
+    }
+    if out.is_empty() {
+        return (claude_fallback_aliases(), true);
+    }
+    (out, false)
+}
+
+fn newest_claude_catalog(home: &Path) -> Option<PathBuf> {
+    let dir = home.join(".claude/cache/model-catalog");
+    let mut newest: Option<(SystemTime, PathBuf)> = None;
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !name.ends_with("-cc.json") || !path.is_file() {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+        if newest.as_ref().is_none_or(|(time, current)| {
+            modified > *time || modified == *time && path.as_os_str() > current.as_os_str()
+        }) {
+            newest = Some((modified, path));
+        }
+    }
+    newest.map(|(_, path)| path)
+}
+
+fn read_claude_local_models_in(env: &AuditEnv) -> (Vec<DiscoveredModel>, bool) {
+    let Some(home) = &env.home else {
+        return (claude_fallback_aliases(), true);
+    };
+    let (mut out, aliases) = newest_claude_catalog(home)
+        .and_then(|path| read_bounded_file(&path, MODEL_FILE_CAP))
+        .map(|bytes| parse_claude_model_catalog(&bytes))
+        .unwrap_or_else(|| (claude_fallback_aliases(), true));
+    let settings_model = read_bounded_json(&home.join(".claude/settings.json"))
+        .and_then(|json| json.get("model").and_then(Json::as_str).map(str::to_owned));
+    push_simple_model(
+        &mut out,
+        settings_model.as_deref(),
+        Some("configured model"),
+    );
+    (out, aliases)
+}
+
+fn collect_json_strings(value: &Json, out: &mut Vec<String>) {
+    match value {
+        Json::String(text) => out.push(text.clone()),
+        Json::Array(items) => {
+            for item in items {
+                collect_json_strings(item, out);
+            }
+        }
+        Json::Object(map) => {
+            for item in map.values() {
+                collect_json_strings(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_devin_config_models(bytes: &[u8]) -> Vec<DiscoveredModel> {
+    let Ok(json) = serde_json::from_slice::<Json>(bytes) else {
+        return Vec::new();
+    };
+    let Some(agent) = json.get("agent") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    push_simple_model(
+        &mut out,
+        agent.get("model").and_then(Json::as_str),
+        Some("configured model"),
+    );
+    let mut preferred = Vec::new();
+    if let Some(value) = agent.get("preferred_family_models") {
+        collect_json_strings(value, &mut preferred);
+    }
+    for model in preferred {
+        push_simple_model(&mut out, Some(&model), Some("preferred model"));
+    }
+    out
+}
+
+fn read_devin_local_models_in(env: &AuditEnv) -> Vec<DiscoveredModel> {
+    let Some(home) = &env.home else {
+        return Vec::new();
+    };
+    read_bounded_file(&home.join(".config/devin/config.json"), MODEL_FILE_CAP)
+        .map(|bytes| parse_devin_config_models(&bytes))
+        .unwrap_or_default()
+}
+
+fn parse_devin_models_output(bytes: &[u8]) -> Vec<DiscoveredModel> {
+    let Ok(json) = serde_json::from_slice::<Json>(bytes) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for family in json
+        .get("families")
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+    {
+        for variant in family
+            .get("variants")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(id) = variant.get("model_uid").and_then(json_string) else {
+                continue;
+            };
+            let mut label = variant
+                .get("label")
+                .and_then(json_string)
+                .unwrap_or(id)
+                .to_owned();
+            if variant.get("cost_tier").and_then(Json::as_str) == Some("Free")
+                && !label.ends_with("(Free)")
+            {
+                label.push_str(" (Free)");
+            }
+            push_discovered_model(
+                &mut out,
+                discovered_model(id, Some(&label), Vec::new(), None, None),
+            );
+        }
+    }
+    out
+}
+
+fn parse_opencode_model_lines(bytes: &[u8]) -> Vec<DiscoveredModel> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.chars().any(char::is_control) {
+            continue;
+        }
+        push_discovered_model(
+            &mut out,
+            discovered_model(line, Some(line), Vec::new(), None, None),
+        );
+    }
+    out
+}
+
+fn parse_antigravity_model_tokens(bytes: &[u8]) -> Vec<DiscoveredModel> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty()
+            || line
+                .chars()
+                .any(|character| character.is_control() && character != '\t')
+        {
+            continue;
+        }
+        if let Some((id, label)) = line.split_once('\t') {
+            let label = label.trim();
+            push_discovered_model(
+                &mut out,
+                discovered_model(
+                    id.trim(),
+                    Some(if label.is_empty() { id.trim() } else { label }),
+                    Vec::new(),
+                    None,
+                    None,
+                ),
+            );
+        } else {
+            for token in line.split_whitespace() {
+                push_discovered_model(
+                    &mut out,
+                    discovered_model(token, Some(token), Vec::new(), None, None),
+                );
+            }
+        }
+    }
+    out
+}
+
+fn opencode_config_model_in(env: &AuditEnv) -> Option<String> {
+    let home = env.home.as_ref()?;
+    for name in ["opencode.jsonc", "opencode.json"] {
+        if let Some(model) = read_bounded_jsonc(&home.join(".config/opencode").join(name))
+            .and_then(|json| json.get("model").and_then(Json::as_str).map(str::to_owned))
+            .filter(|model| valid_model_id(model))
+        {
+            return Some(model);
+        }
+    }
+    None
+}
+
+fn note_source(source: &mut String, candidate: &str) {
+    if source == "none" {
+        *source = candidate.to_owned();
+    }
+}
+
+fn append_models(
+    target: &mut Vec<DiscoveredModel>,
+    source: &mut String,
+    source_name: &str,
+    models: Vec<DiscoveredModel>,
+) {
+    let had_models = !models.is_empty();
+    for model in models {
+        push_discovered_model(target, Some(model));
+    }
+    if had_models {
+        note_source(source, source_name);
+    }
+}
+
+/// Discovers read-only provider model catalogs from one already loaded cache snapshot. The merge
+/// order is pinned configuration models, fast local provider files, the refreshed cache, then saved
+/// model overrides; duplicate model ids keep their first position while inheriting metadata found
+/// later, and each catalog is capped at 250 entries.
+pub fn discover_provider_catalogs_with_cache_and_env(
+    config: &Config,
+    overrides: &AuditSettings,
+    detected: &[DetectedProvider],
+    cache: &ModelsCache,
+    env: &AuditEnv,
+) -> BTreeMap<String, ProviderCatalog> {
+    let mut catalogs = BTreeMap::new();
+    for provider in detected {
+        let Some(capabilities) = provider_capabilities(&provider.id) else {
+            continue;
+        };
+        let mut models = Vec::new();
+        let mut source = "none".to_owned();
+        if let Some(pinned) = config.audit.providers.get(&provider.id) {
+            let pinned_models = pinned
+                .models
+                .iter()
+                .filter_map(|id| discovered_model(id, Some(id), Vec::new(), None, None))
+                .collect();
+            append_models(&mut models, &mut source, "config", pinned_models);
+        }
+
+        let mut claude_aliases = false;
+        let local = match provider.id.as_str() {
+            "codex" => read_codex_local_models_in(env),
+            "claude-code" => {
+                let (local, aliases) = read_claude_local_models_in(env);
+                claude_aliases = aliases;
+                local
+            }
+            "devin" => read_devin_local_models_in(env),
+            "opencode" => {
+                let mut configured = Vec::new();
+                push_simple_model(
+                    &mut configured,
+                    opencode_config_model_in(env).as_deref(),
+                    Some("configured model"),
+                );
+                configured
+            }
+            _ => Vec::new(),
+        };
+        let local_source = if claude_aliases && models.is_empty() {
+            "builtin_aliases"
+        } else {
+            "local_cache"
+        };
+        append_models(&mut models, &mut source, local_source, local);
+
+        let mut note = None;
+        if let Some(cached) = cache.providers.get(&provider.id) {
+            note = cached
+                .note
+                .as_deref()
+                .map(|text| clean_text(&redact_home_paths(text), 120))
+                .filter(|text| !text.is_empty());
+            let cached_models = cached
+                .models
+                .iter()
+                .filter_map(|model| {
+                    discovered_model(
+                        &model.id,
+                        Some(&model.label),
+                        model.effort_levels.clone(),
+                        model.supports_fast,
+                        model.supports_ultracode,
+                    )
+                })
+                .collect();
+            append_models(&mut models, &mut source, "refreshed_cache", cached_models);
+        }
+
+        let provider_override = overrides
+            .provider_settings
+            .get(&provider.id)
+            .and_then(|settings| settings.model.as_deref());
+        let provider_config = config
+            .audit
+            .providers
+            .get(&provider.id)
+            .and_then(|settings| settings.model.as_deref());
+        for saved in [
+            provider_override,
+            provider_config,
+            overrides.model.as_deref(),
+            config.audit.model.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let before = models.len();
+            push_simple_model(&mut models, Some(saved), Some(saved));
+            if models.len() != before {
+                note_source(&mut source, "config");
+            }
+        }
+        models.truncate(MODEL_CATALOG_CAP);
+        catalogs.insert(
+            provider.id.clone(),
+            ProviderCatalog {
+                provider_id: provider.id.clone(),
+                capabilities,
+                models,
+                source,
+                note,
+            },
+        );
+    }
+    catalogs
+}
+
+/// [`discover_provider_catalogs_with_cache_and_env`] in the process environment.
+pub fn discover_provider_catalogs_with_cache(
+    config: &Config,
+    overrides: &AuditSettings,
+    detected: &[DetectedProvider],
+    cache: &ModelsCache,
+) -> BTreeMap<String, ProviderCatalog> {
+    discover_provider_catalogs_with_cache_and_env(
+        config,
+        overrides,
+        detected,
+        cache,
+        &AuditEnv::from_process(),
+    )
+}
+
+/// Discovers read-only provider model catalogs, loading the refreshed-cache snapshot first.
+pub fn discover_provider_catalogs(
+    config: &Config,
+    overrides: &AuditSettings,
+    detected: &[DetectedProvider],
+) -> BTreeMap<String, ProviderCatalog> {
+    let cache = load_models_cache(&config.state_path).unwrap_or_default();
+    discover_provider_catalogs_with_cache(config, overrides, detected, &cache)
+}
+
+fn probe_output_sign_in_required(output: &ChildOutput) -> bool {
+    let mut detail = String::from_utf8_lossy(&output.stderr).into_owned();
+    detail.push('\n');
+    detail.push_str(&String::from_utf8_lossy(&output.stdout));
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("sign in") || lower.contains("login") || lower.contains("not authenticated")
+}
+
+fn probe_failure_note(output: &ChildOutput) -> &'static str {
+    if output.timed_out {
+        "model refresh timed out"
+    } else if probe_output_sign_in_required(output) {
+        "provider sign-in required to list models"
+    } else {
+        "model list command exited with an error"
+    }
+}
+
+fn probe_provider_cli(
+    binary: &str,
+    args: &[&str],
+    env: &AuditEnv,
+    current_dir: &Path,
+    extra_env: &BTreeMap<String, String>,
+) -> Result<ChildOutput, ()> {
+    let Some(program) = resolve_executable_in(binary, env) else {
+        return Err(());
+    };
+    let mut argv = vec![path_string(program).map_err(|_| ())?];
+    argv.extend(args.iter().map(|arg| (*arg).to_owned()));
+    let invocation = ProviderInvocation {
+        argv,
+        env: extra_env.clone(),
+        stdin: StdinPayload::None,
+        temp_files: Vec::new(),
+    };
+    run_child_in_dir(&invocation, "", Duration::from_secs(5), current_dir).map_err(|_| ())
+}
+
+fn cached_models_or_empty(cache: &ModelsCache, provider: &str) -> Vec<DiscoveredModel> {
+    cache
+        .providers
+        .get(provider)
+        .map(|entry| entry.models.clone())
+        .unwrap_or_default()
+}
+
+fn load_models_cache_in(dirs: &PinnedDirs) -> ModelsCache {
+    let path = dirs.root.join("models-cache.json");
+    match openat_read(dirs.audit.as_raw_fd(), "models-cache.json", &path) {
+        Ok(Some(bytes)) => parse_bytes(&path, &bytes).unwrap_or_default(),
+        _ => ModelsCache::default(),
+    }
+}
+
+/// The result of one provider model-cache refresh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefreshOutcome {
+    pub cache: ModelsCache,
+    pub failed_providers: Vec<String>,
+}
+
+/// Refreshes the provider model cache in one environment. Provider CLI probes use exact argument
+/// vectors, no shell, null stdin, bounded output, a five-second process-group timeout and an empty
+/// private working directory under `audit/tmp`; Codex and Claude Code use their local files instead.
+/// Probe failures keep the provider's previous cached models and record only fixed safe notes.
+pub fn refresh_models_cache_report_with_env(
+    state_path: &Path,
+    _config: &Config,
+    env: &AuditEnv,
+) -> Result<RefreshOutcome, AuditError> {
+    let dirs = open_dirs(state_path, true)?;
+    let _lock = named_lock(&dirs, "models.lock", true)?
+        .ok_or_else(|| AuditError::Invalid("models.lock could not be locked".to_owned()))?;
+    let previous = load_models_cache_in(&dirs);
+    let mut cache = ModelsCache {
+        refreshed_at: Some(now_parts().0),
+        providers: BTreeMap::new(),
+    };
+    let mut failed_providers = Vec::new();
+
+    cache.providers.insert(
+        "codex".to_owned(),
+        ProviderModelCache {
+            models: read_codex_local_models_in(env),
+            note: None,
+        },
+    );
+    cache.providers.insert(
+        "claude-code".to_owned(),
+        ProviderModelCache {
+            models: read_claude_local_models_in(env).0,
+            note: None,
+        },
+    );
+
+    for (provider, binary, args) in [
+        (
+            "devin",
+            "devin",
+            vec![
+                "models",
+                "list",
+                "--format",
+                "json",
+                "--process-model",
+                "in-process",
+            ],
+        ),
+        ("opencode", "opencode", vec!["models", "--standalone"]),
+        ("antigravity", "agy", vec!["models"]),
+    ] {
+        let probe_dir = create_model_probe_dir(&dirs)?;
+        let mut extra_env = BTreeMap::new();
+        if provider == "opencode" {
+            extra_env.insert("OPENCODE_CONFIG_CONTENT".to_owned(), "{}".to_owned());
+        }
+        let probed = probe_provider_cli(binary, &args, env, &probe_dir.path, &extra_env);
+        drop(probe_dir);
+        let entry = match probed {
+            Ok(output) if !output.timed_out && output.status.is_some_and(|s| s.success()) => {
+                let models = match provider {
+                    "devin" => parse_devin_models_output(&output.stdout),
+                    "opencode" => parse_opencode_model_lines(&output.stdout),
+                    "antigravity" => parse_antigravity_model_tokens(&output.stdout),
+                    _ => Vec::new(),
+                };
+                if models.is_empty() {
+                    failed_providers.push(provider.to_owned());
+                    ProviderModelCache {
+                        models: cached_models_or_empty(&previous, provider),
+                        note: Some("model list output could not be parsed".to_owned()),
+                    }
+                } else {
+                    ProviderModelCache { models, note: None }
+                }
+            }
+            Ok(output) => {
+                failed_providers.push(provider.to_owned());
+                ProviderModelCache {
+                    models: cached_models_or_empty(&previous, provider),
+                    note: Some(probe_failure_note(&output).to_owned()),
+                }
+            }
+            Err(()) => {
+                failed_providers.push(provider.to_owned());
+                ProviderModelCache {
+                    models: cached_models_or_empty(&previous, provider),
+                    note: Some("provider CLI could not be executed".to_owned()),
+                }
+            }
+        };
+        cache.providers.insert(provider.to_owned(), entry);
+    }
+
+    write_json_at(
+        dirs.audit.as_raw_fd(),
+        "models-cache.json",
+        &cache,
+        &dirs.root.join("models-cache.json"),
+    )?;
+    Ok(RefreshOutcome {
+        cache,
+        failed_providers,
+    })
+}
+
+/// [`refresh_models_cache_report_with_env`] in the process environment.
+pub fn refresh_models_cache_report(
+    state_path: &Path,
+    config: &Config,
+) -> Result<RefreshOutcome, AuditError> {
+    refresh_models_cache_report_with_env(state_path, config, &AuditEnv::from_process())
+}
+
+/// Refreshes the provider model cache and returns only the cache.
+pub fn refresh_models_cache(state_path: &Path, config: &Config) -> Result<ModelsCache, AuditError> {
+    refresh_models_cache_report(state_path, config).map(|outcome| outcome.cache)
+}
+
+/// Returns the active provider pool in priority order.
+///
+/// An explicit enabled-provider list is preserved exactly. Without one, fully configured
+/// providers come first in detection order; if none exist, binary-only selectable providers are
+/// the fallback pool.
+pub fn active_providers(
+    config: &Config,
+    overrides: &AuditSettings,
+    detected: &[DetectedProvider],
+) -> Vec<String> {
+    if let Some(enabled) = overrides
+        .enabled_providers
+        .clone()
+        .or_else(|| config.audit.enabled_providers.clone())
+    {
+        return enabled
+            .into_iter()
+            .filter(|provider| provider != "custom" || !config.audit.command.is_empty())
+            .collect();
+    }
+    let available: Vec<String> = detected
+        .iter()
+        .filter(|p| {
+            if p.id == "custom" {
+                p.available
+            } else {
+                p.binary_found && p.config_found
+            }
+        })
+        .map(|p| p.id.clone())
+        .collect();
+    if !available.is_empty() {
+        return available;
+    }
+    detected
+        .iter()
+        .filter(|p| p.selectable)
+        .map(|p| p.id.clone())
+        .collect()
+}
+
+fn initialize_enabled_providers(config: &Config, settings: &mut AuditSettings) {
+    if settings.enabled_providers.is_none() {
+        let detected = detect_providers(config);
+        settings.enabled_providers = Some(active_providers(config, settings, &detected));
+    }
+}
+
+/// Adds a provider to the enabled-provider priority pool, initializing the pool from automatic
+/// detection in the same locked settings update when needed.
+pub fn add_enabled_provider(
+    state_path: &Path,
+    config: &Config,
+    provider_id: &str,
+) -> Result<AuditSettings, AuditError> {
+    validate_concrete_audit_provider(provider_id).map_err(AuditError::Invalid)?;
+    if provider_id == "custom" && config.audit.command.is_empty() {
+        return Err(AuditError::Invalid(
+            "provider custom needs [audit] command in config.toml".to_owned(),
+        ));
+    }
+    update_settings(state_path, config, |settings| {
+        initialize_enabled_providers(config, settings);
+        let enabled = settings.enabled_providers.get_or_insert_with(Vec::new);
+        if !enabled.iter().any(|provider| provider == provider_id) {
+            enabled.push(provider_id.to_owned());
+        }
+    })
+}
+
+/// Removes a provider from the enabled-provider priority pool. Removing the explicitly selected
+/// provider clears that selection so automatic or configured selection can take over; when the
+/// removed provider is the configured default, the selection becomes explicit automatic selection.
+/// Applies removal of one provider from a settings pool and selection, including the configured
+/// default's fallback to explicit automatic selection.
+pub fn apply_remove_enabled_provider(
+    config: &Config,
+    settings: &mut AuditSettings,
+    provider_id: &str,
+) {
+    if let Some(enabled) = &mut settings.enabled_providers {
+        enabled.retain(|provider| provider != provider_id);
+    }
+    if settings.provider.as_deref() == Some(provider_id) {
+        settings.provider = None;
+    }
+    if settings.provider.is_none() && config.audit.provider == provider_id {
+        settings.provider = Some("auto".to_owned());
+    }
+}
+
+pub fn remove_enabled_provider(
+    state_path: &Path,
+    config: &Config,
+    provider_id: &str,
+) -> Result<AuditSettings, AuditError> {
+    validate_concrete_audit_provider(provider_id).map_err(AuditError::Invalid)?;
+    update_settings(state_path, config, |settings| {
+        initialize_enabled_providers(config, settings);
+        apply_remove_enabled_provider(config, settings, provider_id);
+    })
+}
+
+/// Moves a provider one step earlier or later in the enabled-provider priority pool.
+pub fn move_enabled_provider(
+    state_path: &Path,
+    config: &Config,
+    provider_id: &str,
+    up: bool,
+) -> Result<AuditSettings, AuditError> {
+    validate_concrete_audit_provider(provider_id).map_err(AuditError::Invalid)?;
+    update_settings(state_path, config, |settings| {
+        initialize_enabled_providers(config, settings);
+        let Some(enabled) = &mut settings.enabled_providers else {
+            return;
+        };
+        let Some(index) = enabled.iter().position(|provider| provider == provider_id) else {
+            return;
+        };
+        if up && index > 0 {
+            enabled.swap(index, index - 1);
+        } else if !up && index + 1 < enabled.len() {
+            enabled.swap(index, index + 1);
+        }
+    })
+}
+
+/// Clears the customized enabled-provider pool, returning selection to automatic detection.
+pub fn reset_enabled_providers(
+    state_path: &Path,
+    config: &Config,
+) -> Result<AuditSettings, AuditError> {
+    update_settings(state_path, config, |settings| {
+        settings.enabled_providers = None;
+    })
+}
+
 fn choose_provider(
     effective: &EffectiveAuditSettings,
     detected: &[DetectedProvider],
 ) -> Result<DetectedProvider, AuditError> {
     if effective.provider == "auto" {
+        if let Some(pool) = &effective.enabled_providers {
+            for id in pool {
+                if let Some(p) = detected.iter().find(|p| &p.id == id && p.available) {
+                    return Ok(p.clone());
+                }
+            }
+            for id in pool {
+                if let Some(p) = detected.iter().find(|p| &p.id == id && p.selectable) {
+                    return Ok(p.clone());
+                }
+            }
+            return Err(AuditError::NoProvider);
+        }
         // Positively configured providers first: a configured custom command outranks a
         // binary-only built-in fallback.
         for id in BUILTIN_PROVIDERS {
@@ -1312,6 +2790,14 @@ fn build_invocation_with_resolver(
     resolver: impl Fn(&str) -> Option<PathBuf>,
 ) -> Result<ProviderInvocation, AuditError> {
     validate_effective(effective)?;
+    validate_provider_options(
+        provider,
+        effective.model.as_deref(),
+        effective.effort.as_deref(),
+        effective.fast,
+        effective.ultracode,
+    )
+    .map_err(AuditError::Invalid)?;
     let spec = audit_mcp_spec(config, request, run_id)?;
     let prompt_file = path_text(&paths.prompt)?;
     let mut env = spec.env.clone();
@@ -1325,6 +2811,18 @@ fn build_invocation_with_resolver(
         }
         if let Some(effort) = &effective.effort {
             env.insert("SECOND_BRAIN_AUDIT_EFFORT".to_owned(), effort.clone());
+        }
+        if let Some(fast) = effective.fast {
+            env.insert(
+                "SECOND_BRAIN_AUDIT_FAST".to_owned(),
+                if fast { "1" } else { "0" }.to_owned(),
+            );
+        }
+        if let Some(ultracode) = effective.ultracode {
+            env.insert(
+                "SECOND_BRAIN_AUDIT_ULTRACODE".to_owned(),
+                if ultracode { "1" } else { "0" }.to_owned(),
+            );
         }
     }
     let mut temp_files = vec![(
@@ -1376,6 +2874,16 @@ fn build_invocation_with_resolver(
                             format!("model_reasoning_effort={}", toml_string(effort)),
                         ]);
                     }
+                    if let Some(fast) = effective.fast {
+                        out.extend([
+                            "-c".to_owned(),
+                            if fast {
+                                "service_tier=\"priority\"".to_owned()
+                            } else {
+                                "service_tier=\"default\"".to_owned()
+                            },
+                        ]);
+                    }
                     out.extend(effective.extra_args.iter().cloned());
                     out.push("-".to_owned());
                 }
@@ -1410,6 +2918,20 @@ fn build_invocation_with_resolver(
                     }
                     if let Some(effort) = &effective.effort {
                         out.extend(["--effort".to_owned(), effort.clone()]);
+                    }
+                    if effective.fast.is_some() || effective.ultracode.is_some() {
+                        let mut settings = serde_json::Map::new();
+                        if let Some(fast) = effective.fast {
+                            settings.insert("fastMode".to_owned(), json!(fast));
+                        }
+                        if let Some(ultracode) = effective.ultracode {
+                            settings.insert("ultracode".to_owned(), json!(ultracode));
+                        }
+                        out.extend([
+                            "--settings".to_owned(),
+                            serde_json::to_string(&Json::Object(settings))
+                                .expect("Claude settings JSON serializes"),
+                        ]);
                     }
                     out.extend(effective.extra_args.iter().cloned());
                 }
@@ -2339,16 +3861,16 @@ fn terminate_group(pgid: u32) {
     kill_group(pgid, libc::SIGKILL);
 }
 
-fn run_child(
+fn run_child_in_dir(
     invocation: &ProviderInvocation,
     prompt: &str,
-    config: &Config,
     timeout: Duration,
+    current_dir: &Path,
 ) -> Result<ChildOutput, AuditError> {
     let mut cmd = Command::new(&invocation.argv[0]);
     cmd.process_group(0);
     cmd.args(&invocation.argv[1..])
-        .current_dir(&config.vault_path)
+        .current_dir(current_dir)
         .envs(&invocation.env)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -2455,6 +3977,15 @@ fn run_child(
         timed_out,
         stdin_error,
     })
+}
+
+fn run_child(
+    invocation: &ProviderInvocation,
+    prompt: &str,
+    config: &Config,
+    timeout: Duration,
+) -> Result<ChildOutput, AuditError> {
+    run_child_in_dir(invocation, prompt, timeout, &config.vault_path)
 }
 
 struct AuditTempFile {
@@ -2613,6 +4144,8 @@ pub struct AuditRunRequest {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub fast: Option<bool>,
+    pub ultracode: Option<bool>,
     pub dry_run: bool,
     pub config_path: Option<PathBuf>,
     /// Test-only timeout override; production configuration owns the timeout.
@@ -2640,6 +4173,8 @@ impl AuditRunRequest {
             provider: None,
             model: None,
             effort: None,
+            fast: None,
+            ultracode: None,
             dry_run: false,
             config_path: None,
             timeout_secs: None,
@@ -2712,6 +4247,8 @@ fn outcome_run(
         provider: provider.id.clone(),
         model: effective.model.clone(),
         effort: effective.effort.clone(),
+        fast: effective.fast,
+        ultracode: effective.ultracode,
         status: AuditStatus::Running,
         vault_head: Some(scan.vault_head.clone()),
         fingerprint: Some(scan.fingerprint.clone()),
@@ -2848,6 +4385,12 @@ fn effective_for_request(
     if let Some(effort) = &request.effort {
         effective.effort = Some(effort.clone());
     }
+    if let Some(fast) = request.fast {
+        effective.fast = Some(fast);
+    }
+    if let Some(ultracode) = request.ultracode {
+        effective.ultracode = Some(ultracode);
+    }
     if let Some(scope) = &request.scope {
         effective.scope = scope.clone();
     }
@@ -2855,7 +4398,51 @@ fn effective_for_request(
         effective.organize = organize;
     }
     validate_effective(&effective)?;
+    if effective.provider != "auto" {
+        let mut resolved = resolve_options_for_provider(&effective, &effective.provider);
+        if let Some(model) = &request.model {
+            resolved.model = Some(model.clone());
+        }
+        if let Some(effort) = &request.effort {
+            resolved.effort = Some(effort.clone());
+        }
+        if let Some(fast) = request.fast {
+            resolved.fast = Some(fast);
+        }
+        if let Some(ultracode) = request.ultracode {
+            resolved.ultracode = Some(ultracode);
+        }
+        validate_provider_options(
+            &effective.provider,
+            resolved.model.as_deref(),
+            resolved.effort.as_deref(),
+            resolved.fast,
+            resolved.ultracode,
+        )
+        .map_err(AuditError::Invalid)?;
+    }
     Ok(effective)
+}
+
+fn effective_for_provider_request(
+    effective: &EffectiveAuditSettings,
+    provider_id: &str,
+    request: &AuditRunRequest,
+) -> EffectiveAuditSettings {
+    let mut resolved = effective_for_provider(effective, provider_id);
+    if let Some(model) = &request.model {
+        resolved.model = Some(model.clone());
+    }
+    if let Some(effort) = &request.effort {
+        resolved.effort = Some(effort.clone());
+    }
+    if let Some(fast) = request.fast {
+        resolved.fast = Some(fast);
+    }
+    if let Some(ultracode) = request.ultracode {
+        resolved.ultracode = Some(ultracode);
+    }
+    resolved
 }
 
 fn run_impl(
@@ -2866,9 +4453,8 @@ fn run_impl(
     let _held_lock = lock;
     validate_request(request)?;
     let settings = load_settings(&config.state_path)?;
-    validate_settings(config, &settings)?;
+    validate_settings_for_run(config, &settings)?;
     let effective = effective_for_request(config, &settings, request)?;
-    let public = effective.public();
     let opts = CoreOptions::from_config(config)?;
     let core = Core::open(opts.clone())?;
     let scan = collect_scan(config, &core, &opts, request.dry_run, effective.organize)?;
@@ -2903,7 +4489,7 @@ fn run_impl(
         prune_runs_in(&dirs, effective.max_history, Some(&run.id))?;
         return Ok(AuditOutcome {
             run,
-            effective: public,
+            effective: effective.public(),
             provider,
             command: Vec::new(),
             prompt: String::new(),
@@ -2913,6 +4499,8 @@ fn run_impl(
     }
 
     let provider = resolve_provider(config, &effective)?;
+    let effective = effective_for_provider_request(&effective, &provider.id, &request);
+    let public = effective.public();
     let delta = collect_delta(config, &core, &scan, &watermark, &effective.scope)?;
     let prompt = build_prompt(&scan, &delta, &watermark, &effective.scope, config);
     let paths = InvocationPaths::new(&config.state_path, &run_id);
@@ -3099,6 +4687,8 @@ mod tests {
             provider: "custom".to_owned(),
             model: None,
             effort: None,
+            fast: None,
+            ultracode: None,
             status: AuditStatus::Clean,
             vault_head: None,
             fingerprint: None,
@@ -3212,5 +4802,883 @@ mod tests {
         let terminal = parse_terminal_result(&text).unwrap();
         assert_eq!(terminal.outcome, "clean");
         assert_eq!(terminal.summary, "No drift.");
+    }
+
+    fn unit_config(temp: &tempfile::TempDir) -> Config {
+        let vault = temp.path().join("vault");
+        let state = temp.path().join("state");
+        fs::create_dir_all(&vault).unwrap();
+        Config::from_paths(
+            &vault,
+            Some(&state),
+            &crate::config::Environment::from_process(),
+        )
+        .unwrap()
+    }
+
+    fn detected_provider(id: &str, binary_found: bool, config_found: bool) -> DetectedProvider {
+        let available = if id == "custom" {
+            binary_found
+        } else {
+            binary_found && config_found
+        };
+        DetectedProvider {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            binary: id.to_owned(),
+            available,
+            binary_found,
+            config_found,
+            selectable: binary_found,
+            note: "test detection".to_owned(),
+        }
+    }
+
+    fn unit_invocation(
+        provider: &str,
+        config: &Config,
+        effective: &EffectiveAuditSettings,
+    ) -> ProviderInvocation {
+        let state = config.state_path.clone();
+        let paths = InvocationPaths::new(&state, "run-1");
+        build_invocation_with_resolver(
+            provider,
+            effective,
+            config,
+            &AuditRunRequest::default(),
+            "run-1",
+            &paths,
+            |_| Some(PathBuf::from("/bin/sh")),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn codex_invocation_supports_ultra_effort_and_fast_service_tiers() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = unit_config(&temp);
+        for (fast, tier) in [
+            (Some(true), "priority"),
+            (Some(false), "default"),
+            (None, ""),
+        ] {
+            let mut effective = effective_settings(&config, &AuditSettings::default());
+            effective.effort = Some("ultra".to_owned());
+            effective.fast = fast;
+            let invocation = unit_invocation("codex", &config, &effective);
+            let args: Vec<&str> = invocation.argv.iter().map(String::as_str).collect();
+            assert!(
+                args.windows(2)
+                    .any(|w| w == ["-c", "model_reasoning_effort=\"ultra\""]),
+                "{args:?}"
+            );
+            if tier.is_empty() {
+                assert!(!args.iter().any(|arg| arg.starts_with("service_tier=")));
+            } else {
+                let expected = format!("service_tier=\"{tier}\"");
+                assert!(
+                    args.windows(2).any(|w| w[0] == "-c" && w[1] == expected),
+                    "{args:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn claude_invocation_writes_private_fast_and_ultracode_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = unit_config(&temp);
+        for (fast, ultracode) in [(Some(true), Some(true)), (Some(false), Some(false))] {
+            let mut effective = effective_settings(&config, &AuditSettings::default());
+            effective.fast = fast;
+            effective.ultracode = ultracode;
+            let invocation = unit_invocation("claude-code", &config, &effective);
+            let args: Vec<&str> = invocation.argv.iter().map(String::as_str).collect();
+            let settings_text = args
+                .windows(2)
+                .find_map(|w| (w[0] == "--settings").then_some(w[1]))
+                .unwrap_or_else(|| panic!("--settings missing in {args:?}"));
+            assert!(!settings_text.ends_with("run-1-claude-settings.json"));
+            assert!(
+                !invocation
+                    .temp_files
+                    .iter()
+                    .any(|(name, _)| name == "run-1-claude-settings.json")
+            );
+            let settings: Json = serde_json::from_str(settings_text).unwrap();
+            assert_eq!(settings["fastMode"], json!(fast.unwrap()));
+            assert_eq!(settings["ultracode"], json!(ultracode.unwrap()));
+        }
+    }
+
+    #[test]
+    fn custom_invocation_exports_fast_and_ultracode() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = unit_config(&temp);
+        config.audit.provider = "custom".to_owned();
+        config.audit.command = vec!["/bin/sh".to_owned()];
+        let mut effective = effective_settings(&config, &AuditSettings::default());
+        effective.fast = Some(false);
+        effective.ultracode = Some(true);
+        let invocation = unit_invocation("custom", &config, &effective);
+        assert_eq!(
+            invocation
+                .env
+                .get("SECOND_BRAIN_AUDIT_FAST")
+                .map(String::as_str),
+            Some("0")
+        );
+        assert_eq!(
+            invocation
+                .env
+                .get("SECOND_BRAIN_AUDIT_ULTRACODE")
+                .map(String::as_str),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn unsupported_provider_options_are_rejected_before_invocation() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = unit_config(&temp);
+        let state = config.state_path.clone();
+        let paths = InvocationPaths::new(&state, "run-1");
+        for (provider, mutate) in [
+            ("devin", (Some("low"), None, None)),
+            ("claude-code", (Some("ultra"), None, None)),
+            ("antigravity", (None, Some(true), None)),
+            ("codex", (None, None, Some(true))),
+        ] {
+            let mut effective = effective_settings(&config, &AuditSettings::default());
+            effective.effort = mutate.0.map(str::to_owned);
+            effective.fast = mutate.1;
+            effective.ultracode = mutate.2;
+            let error = build_invocation_with_resolver(
+                provider,
+                &effective,
+                &config,
+                &AuditRunRequest::default(),
+                "run-1",
+                &paths,
+                |_| Some(PathBuf::from("/bin/sh")),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, AuditError::Invalid(_)),
+                "{provider}: {error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_model_cache_parsing_filters_visibility_efforts_and_bad_ids() {
+        let bytes = br#"{
+          "models": [
+            {"slug":"hidden-model","display_name":"Hidden","visibility":"hidden"},
+            {"slug":"listed-model","display_name":"Listed","visibility":"list","service_tiers":["priority"],"supported_reasoning_levels":[{"effort":"low"},{"effort":"ultra"},{"effort":"bad"},"high"]},
+            {"slug":"--inject","display_name":"Bad","visibility":"list"},
+            {"slug":"bad model","display_name":"Bad","visibility":"list"}
+          ]
+        }"#;
+        let models = parse_codex_models_cache(bytes);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "listed-model");
+        assert_eq!(models[0].label, "Listed");
+        assert_eq!(models[0].effort_levels, ["low", "ultra", "high"]);
+        assert_eq!(models[0].supports_fast, Some(true));
+    }
+
+    #[test]
+    fn claude_catalog_parsing_orders_sections_aliases_and_falls_back() {
+        let bytes = br#"{
+          "catalog": {"config": {
+            "models": [
+              {"id":"overflow-model","name":"Overflow","section":"overflow","runtime":{"effort_levels":["high","bad"]}},
+              {"id":"main-model","name":"Main","section":"main","fast_mode":{"enabled":true},"runtime":{"effort_levels":["max"]}}
+            ],
+            "provider_alias_targets": {"opus":"main-model","sonnet":{"default":"overflow-model"},"bad alias":"main-model"}
+          }}
+        }"#;
+        let (models, fallback) = parse_claude_model_catalog(bytes);
+        assert!(!fallback);
+        let ids: Vec<_> = models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["main-model", "overflow-model", "opus", "sonnet"]);
+        assert_eq!(models[0].effort_levels, ["max"]);
+        assert_eq!(models[0].supports_fast, Some(true));
+        assert_eq!(models[0].supports_ultracode, Some(true));
+        assert_eq!(models[1].supports_fast, Some(false));
+        assert_eq!(models[2].label, "opus -> main-model");
+        assert_eq!(models[3].label, "sonnet -> overflow-model");
+
+        let (fallback_models, used_fallback) = parse_claude_model_catalog(b"not json");
+        assert!(used_fallback);
+        let ids: Vec<_> = fallback_models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect();
+        assert_eq!(ids, ["opus", "sonnet", "haiku"]);
+    }
+
+    #[test]
+    fn provider_model_output_parsers_accept_only_safe_model_ids() {
+        let devin = br#"{"families":[{"variants":[{"model_uid":"model-alpha","label":"Model Alpha","cost_tier":"Free"},{"model_uid":"--inject","label":"Bad"}]}]}"#;
+        let models = parse_devin_models_output(devin);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "model-alpha");
+        assert_eq!(models[0].label, "Model Alpha (Free)");
+
+        let opencode = parse_opencode_model_lines(
+            b"model-one\n--inject\nmodel two\n\x1b[31mmodel-three\nmodel-four\n",
+        );
+        let ids: Vec<_> = opencode.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(ids, ["model-one", "model-four"]);
+
+        let antigravity = parse_antigravity_model_tokens(
+            b"model-one\tModel One Label\nmodel-two model-three\n--inject\nmodel four\n",
+        );
+        let ids: Vec<_> = antigravity.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["model-one", "model-two", "model-three", "model", "four"]
+        );
+        assert_eq!(antigravity[0].label, "Model One Label");
+    }
+
+    #[test]
+    fn corrupt_models_cache_loads_as_empty() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let dirs = open_dirs(&state, true).unwrap();
+        fs::write(dirs.root.join("models-cache.json"), b"not json").unwrap();
+        assert_eq!(load_models_cache(&state).unwrap(), ModelsCache::default());
+        fs::write(
+            dirs.root.join("models-cache.json"),
+            vec![b'x'; OUTPUT_CAP + 1],
+        )
+        .unwrap();
+        assert_eq!(load_models_cache(&state).unwrap(), ModelsCache::default());
+    }
+
+    #[test]
+    fn active_pool_and_auto_selection_respect_enabled_provider_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = unit_config(&temp);
+        config.audit.command = vec!["/bin/sh".to_owned()];
+        let detected = vec![
+            detected_provider("codex", true, true),
+            detected_provider("claude-code", true, true),
+            detected_provider("devin", true, false),
+            detected_provider("custom", true, true),
+        ];
+        let settings = AuditSettings {
+            enabled_providers: Some(vec!["claude-code".to_owned(), "codex".to_owned()]),
+            ..Default::default()
+        };
+        assert_eq!(
+            active_providers(&config, &settings, &detected),
+            ["claude-code", "codex"]
+        );
+        let effective = effective_settings(&config, &settings);
+        assert_eq!(
+            choose_provider(&effective, &detected).unwrap().id,
+            "claude-code"
+        );
+
+        let settings = AuditSettings {
+            enabled_providers: Some(vec!["devin".to_owned(), "codex".to_owned()]),
+            ..Default::default()
+        };
+        let effective = effective_settings(&config, &settings);
+        assert_eq!(choose_provider(&effective, &detected).unwrap().id, "codex");
+
+        let only_binary = vec![detected_provider("devin", true, false)];
+        assert_eq!(
+            choose_provider(&effective, &only_binary).unwrap().id,
+            "devin"
+        );
+        let settings = AuditSettings {
+            enabled_providers: Some(vec!["opencode".to_owned()]),
+            ..Default::default()
+        };
+        let effective = effective_settings(&config, &settings);
+        assert!(matches!(
+            choose_provider(&effective, &detected),
+            Err(AuditError::NoProvider)
+        ));
+    }
+
+    #[test]
+    fn enabled_provider_helpers_update_reset_and_initialize_atomically() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = unit_config(&temp);
+        config.audit.command = vec!["/bin/sh".to_owned()];
+        let state = config.state_path.clone();
+        let seeded = AuditSettings {
+            provider: Some("codex".to_owned()),
+            enabled_providers: Some(vec!["codex".to_owned(), "claude-code".to_owned()]),
+            ..Default::default()
+        };
+        save_settings(&state, &config, &seeded).unwrap();
+        let settings = add_enabled_provider(&state, &config, "devin").unwrap();
+        assert_eq!(
+            settings.enabled_providers,
+            Some(vec![
+                "codex".to_owned(),
+                "claude-code".to_owned(),
+                "devin".to_owned()
+            ])
+        );
+        let settings = move_enabled_provider(&state, &config, "devin", true).unwrap();
+        assert_eq!(
+            settings.enabled_providers,
+            Some(vec![
+                "codex".to_owned(),
+                "devin".to_owned(),
+                "claude-code".to_owned()
+            ])
+        );
+        let settings = remove_enabled_provider(&state, &config, "codex").unwrap();
+        assert_eq!(settings.provider, None);
+        assert_eq!(
+            settings.enabled_providers,
+            Some(vec!["devin".to_owned(), "claude-code".to_owned()])
+        );
+        let settings = reset_enabled_providers(&state, &config).unwrap();
+        assert_eq!(settings.enabled_providers, None);
+
+        let initialized = add_enabled_provider(&state, &config, "custom").unwrap();
+        assert!(
+            initialized
+                .enabled_providers
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .any(|id| id == "custom"),
+            "{initialized:?}"
+        );
+    }
+
+    #[test]
+    fn removing_the_configured_provider_switches_the_saved_selection_to_auto() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = unit_config(&temp);
+        config.audit.provider = "codex".to_owned();
+        let state = config.state_path.clone();
+        save_settings(
+            &state,
+            &config,
+            &AuditSettings {
+                enabled_providers: Some(vec!["codex".to_owned(), "claude-code".to_owned()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let settings = remove_enabled_provider(&state, &config, "codex").unwrap();
+        assert_eq!(settings.provider.as_deref(), Some("auto"));
+        assert_eq!(
+            settings.enabled_providers,
+            Some(vec!["claude-code".to_owned()])
+        );
+        let effective = effective_settings(&config, &settings);
+        assert_eq!(effective.provider, "auto");
+
+        save_settings(
+            &state,
+            &config,
+            &AuditSettings {
+                provider: Some("codex".to_owned()),
+                enabled_providers: Some(vec!["codex".to_owned(), "claude-code".to_owned()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let settings = remove_enabled_provider(&state, &config, "codex").unwrap();
+        assert_eq!(settings.provider.as_deref(), Some("auto"));
+    }
+
+    #[test]
+    fn provider_settings_merge_and_resolve_in_auto_and_concrete_modes() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = unit_config(&temp);
+        config.audit.model = Some("config-global".to_owned());
+        config.audit.effort = Some("high".to_owned());
+        config.audit.fast = Some(false);
+        config.audit.providers.insert(
+            "codex".to_owned(),
+            crate::config::AuditProviderConfig {
+                model: Some("config-codex".to_owned()),
+                effort: Some("xhigh".to_owned()),
+                fast: Some(true),
+                ultracode: None,
+                models: Vec::new(),
+            },
+        );
+        let overrides = AuditSettings {
+            provider_settings: BTreeMap::from([(
+                "codex".to_owned(),
+                ProviderSettings {
+                    model: Some("saved-codex".to_owned()),
+                    effort: None,
+                    fast: None,
+                    ultracode: None,
+                },
+            )]),
+            ..Default::default()
+        };
+        let mut effective = effective_settings(&config, &overrides);
+        assert_eq!(
+            effective.provider_settings["codex"],
+            ProviderSettings {
+                model: Some("saved-codex".to_owned()),
+                effort: Some("xhigh".to_owned()),
+                fast: Some(true),
+                ultracode: None,
+            }
+        );
+
+        effective.provider = "auto".to_owned();
+        let resolved = resolve_options_for_provider(&effective, "codex");
+        assert_eq!(resolved.model.as_deref(), Some("config-global"));
+        assert_eq!(resolved.effort.as_deref(), Some("high"));
+        assert_eq!(resolved.fast, Some(false));
+
+        effective.provider = "codex".to_owned();
+        let resolved = resolve_options_for_provider(&effective, "codex");
+        assert_eq!(resolved.model.as_deref(), Some("saved-codex"));
+        assert_eq!(resolved.effort.as_deref(), Some("xhigh"));
+        assert_eq!(resolved.fast, Some(true));
+
+        let request = AuditRunRequest {
+            model: Some("one-shot".to_owned()),
+            fast: Some(false),
+            ..Default::default()
+        };
+        let resolved = effective_for_provider_request(&effective, "codex", &request);
+        assert_eq!(resolved.model.as_deref(), Some("one-shot"));
+        assert_eq!(resolved.fast, Some(false));
+        assert_eq!(resolved.effort.as_deref(), Some("xhigh"));
+    }
+
+    #[test]
+    fn empty_provider_settings_are_pruned_before_saving() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = unit_config(&temp);
+        let settings = update_settings(&config.state_path, &config, |settings| {
+            settings
+                .provider_settings
+                .insert("codex".to_owned(), ProviderSettings::default());
+        })
+        .unwrap();
+        assert!(settings.provider_settings.is_empty());
+        let saved = load_settings(&config.state_path).unwrap();
+        assert!(saved.provider_settings.is_empty());
+    }
+
+    #[test]
+    fn catalogs_merge_pinned_local_cache_refreshed_cache_and_saved_models() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = unit_config(&temp);
+        config.audit.command = vec!["/bin/sh".to_owned()];
+        config.audit.model = Some("global-model".to_owned());
+        config.audit.providers.insert(
+            "custom".to_owned(),
+            crate::config::AuditProviderConfig {
+                model: Some("provider-config-model".to_owned()),
+                effort: None,
+                fast: None,
+                ultracode: None,
+                models: vec!["pinned-model".to_owned(), "shared-model".to_owned()],
+            },
+        );
+        let dirs = open_dirs(&config.state_path, true).unwrap();
+        let cache = ModelsCache {
+            refreshed_at: Some("2026-01-01T00:00:00Z".to_owned()),
+            providers: BTreeMap::from([(
+                "custom".to_owned(),
+                ProviderModelCache {
+                    models: vec![
+                        DiscoveredModel {
+                            id: "shared-model".to_owned(),
+                            label: "Shared".to_owned(),
+                            effort_levels: Vec::new(),
+                            supports_fast: None,
+                            supports_ultracode: None,
+                        },
+                        DiscoveredModel {
+                            id: "cached-model".to_owned(),
+                            label: "Cached".to_owned(),
+                            effort_levels: Vec::new(),
+                            supports_fast: None,
+                            supports_ultracode: None,
+                        },
+                        DiscoveredModel {
+                            id: "--inject".to_owned(),
+                            label: "Bad".to_owned(),
+                            effort_levels: Vec::new(),
+                            supports_fast: None,
+                            supports_ultracode: None,
+                        },
+                        DiscoveredModel {
+                            id: "bad\nmodel".to_owned(),
+                            label: "Bad".to_owned(),
+                            effort_levels: Vec::new(),
+                            supports_fast: None,
+                            supports_ultracode: None,
+                        },
+                    ],
+                    note: Some("cache note".to_owned()),
+                },
+            )]),
+        };
+        write_json_at(
+            dirs.audit.as_raw_fd(),
+            "models-cache.json",
+            &cache,
+            &dirs.root.join("models-cache.json"),
+        )
+        .unwrap();
+        let overrides = AuditSettings {
+            provider_settings: BTreeMap::from([(
+                "custom".to_owned(),
+                ProviderSettings {
+                    model: Some("saved-model".to_owned()),
+                    effort: None,
+                    fast: None,
+                    ultracode: None,
+                },
+            )]),
+            ..Default::default()
+        };
+        let detected = vec![detected_provider("custom", true, true)];
+        let catalogs = discover_provider_catalogs(&config, &overrides, &detected);
+        let catalog = &catalogs["custom"];
+        let ids: Vec<_> = catalog
+            .models
+            .iter()
+            .map(|model| model.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "pinned-model",
+                "shared-model",
+                "cached-model",
+                "saved-model",
+                "provider-config-model",
+                "global-model"
+            ]
+        );
+        assert_eq!(catalog.source, "config");
+        assert_eq!(catalog.note.as_deref(), Some("cache note"));
+    }
+
+    #[test]
+    fn settings_validation_rejects_incompatible_options_and_duplicate_pool_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = unit_config(&temp);
+        config.audit.provider = "devin".to_owned();
+        let effort = AuditSettings {
+            effort: Some("low".to_owned()),
+            ..Default::default()
+        };
+        assert!(save_settings(&config.state_path, &config, &effort).is_err());
+
+        config.audit.provider = "auto".to_owned();
+        let incompatible = AuditSettings {
+            provider_settings: BTreeMap::from([(
+                "devin".to_owned(),
+                ProviderSettings {
+                    model: None,
+                    effort: Some("low".to_owned()),
+                    fast: None,
+                    ultracode: None,
+                },
+            )]),
+            ..Default::default()
+        };
+        assert!(save_settings(&config.state_path, &config, &incompatible).is_err());
+        let duplicate = AuditSettings {
+            enabled_providers: Some(vec!["codex".to_owned(), "codex".to_owned()]),
+            ..Default::default()
+        };
+        assert!(save_settings(&config.state_path, &config, &duplicate).is_err());
+        let compatible = AuditSettings {
+            provider_settings: BTreeMap::from([(
+                "codex".to_owned(),
+                ProviderSettings {
+                    model: None,
+                    effort: Some("ultra".to_owned()),
+                    fast: Some(true),
+                    ultracode: None,
+                },
+            )]),
+            ..Default::default()
+        };
+        assert!(save_settings(&config.state_path, &config, &compatible).is_ok());
+    }
+
+    fn write_test_executable(path: &Path, body: &str) {
+        fs::write(path, body).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    fn isolated_audit_env(temp: &tempfile::TempDir) -> AuditEnv {
+        let home = temp.path().join("home");
+        let bin = temp.path().join("bin");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        AuditEnv {
+            home: Some(home),
+            path_dirs: vec![bin],
+            codex_home: None,
+        }
+    }
+
+    #[test]
+    fn opencode_cross_field_validation_runs_after_resolution_and_request_overrides() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = unit_config(&temp);
+        config.audit.provider = "opencode".to_owned();
+        config.audit.model = Some("vendor/model".to_owned());
+        config.audit.providers.insert(
+            "opencode".to_owned(),
+            crate::config::AuditProviderConfig {
+                effort: Some("high".to_owned()),
+                ..Default::default()
+            },
+        );
+        let settings = AuditSettings::default();
+        validate_settings(&config, &settings).unwrap();
+        let effective =
+            effective_for_request(&config, &settings, &AuditRunRequest::default()).unwrap();
+        let resolved = effective_for_provider(&effective, "opencode");
+        assert_eq!(resolved.effort.as_deref(), Some("high"));
+
+        let mut config = unit_config(&temp);
+        config.audit.provider = "opencode".to_owned();
+        let settings = AuditSettings {
+            provider_settings: BTreeMap::from([(
+                "opencode".to_owned(),
+                ProviderSettings {
+                    model: Some("vendor/model#low".to_owned()),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        let request = AuditRunRequest {
+            model: Some("vendor/model".to_owned()),
+            effort: Some("high".to_owned()),
+            ..Default::default()
+        };
+        let effective = effective_for_request(&config, &settings, &request).unwrap();
+        let resolved = effective_for_provider_request(&effective, "opencode", &request);
+        assert_eq!(resolved.model.as_deref(), Some("vendor/model"));
+        assert_eq!(resolved.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn dormant_custom_settings_do_not_break_unrelated_providers() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = unit_config(&temp);
+        let dormant = AuditSettings {
+            provider_settings: BTreeMap::from([(
+                "custom".to_owned(),
+                ProviderSettings {
+                    model: Some("custom-model".to_owned()),
+                    ..Default::default()
+                },
+            )]),
+            enabled_providers: Some(vec!["codex".to_owned(), "custom".to_owned()]),
+            ..Default::default()
+        };
+        save_settings(&config.state_path, &config, &dormant).unwrap();
+        let selected_custom = AuditSettings {
+            provider: Some("custom".to_owned()),
+            ..dormant.clone()
+        };
+        assert!(save_settings(&config.state_path, &config, &selected_custom).is_err());
+        assert!(add_enabled_provider(&config.state_path, &config, "custom").is_err());
+    }
+
+    #[test]
+    fn pinned_catalog_model_inherits_discovered_metadata_in_first_position() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = unit_config(&temp);
+        config.audit.providers.insert(
+            "claude-code".to_owned(),
+            crate::config::AuditProviderConfig {
+                models: vec!["model-a".to_owned()],
+                ..Default::default()
+            },
+        );
+        let cache = ModelsCache {
+            refreshed_at: None,
+            providers: BTreeMap::from([(
+                "claude-code".to_owned(),
+                ProviderModelCache {
+                    models: vec![DiscoveredModel {
+                        id: "model-a".to_owned(),
+                        label: "Discovered label".to_owned(),
+                        effort_levels: vec!["high".to_owned()],
+                        supports_fast: Some(true),
+                        supports_ultracode: Some(true),
+                    }],
+                    note: None,
+                },
+            )]),
+        };
+        let env = isolated_audit_env(&temp);
+        let catalogs = discover_provider_catalogs_with_cache_and_env(
+            &config,
+            &AuditSettings::default(),
+            &[detected_provider("claude-code", true, true)],
+            &cache,
+            &env,
+        );
+        let model = &catalogs["claude-code"].models[0];
+        assert_eq!(model.id, "model-a");
+        assert_eq!(model.label, "Discovered label");
+        assert_eq!(model.effort_levels, vec!["high"]);
+        assert_eq!(model.supports_fast, Some(true));
+        assert_eq!(model.supports_ultracode, Some(true));
+    }
+
+    #[test]
+    fn custom_detection_uses_a_fixed_binary_label() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = unit_config(&temp);
+        let secret_named_command = temp.path().join("machine-specific-executable-name");
+        config.audit.command = vec![secret_named_command.display().to_string()];
+        let env = isolated_audit_env(&temp);
+        let detected = detect_providers_with_env(&config, &env);
+        let custom = detected
+            .iter()
+            .find(|provider| provider.id == "custom")
+            .unwrap();
+        assert_eq!(custom.binary, "custom");
+        assert!(!custom.binary.contains("machine-specific-executable-name"));
+    }
+
+    #[test]
+    fn opencode_model_is_read_from_jsonc_or_json() {
+        let temp = tempfile::tempdir().unwrap();
+        let env = isolated_audit_env(&temp);
+        let config_dir = env.home.as_ref().unwrap().join(".config/opencode");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(
+            config_dir.join("opencode.jsonc"),
+            br#"{
+                // a comment
+                "model": "vendor/jsonc-model",
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            opencode_config_model_in(&env).as_deref(),
+            Some("vendor/jsonc-model")
+        );
+        fs::remove_file(config_dir.join("opencode.jsonc")).unwrap();
+        fs::write(
+            config_dir.join("opencode.json"),
+            r#"{"model":"vendor/json-model"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            opencode_config_model_in(&env).as_deref(),
+            Some("vendor/json-model")
+        );
+    }
+
+    #[test]
+    fn codex_home_is_used_for_detection_and_model_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let codex_home = temp.path().join("codex-home");
+        fs::create_dir_all(&codex_home).unwrap();
+        let mut env = isolated_audit_env(&temp);
+        env.codex_home = Some(codex_home.clone());
+        assert_eq!(codex_dir_in(&env), Some(codex_home));
+    }
+
+    #[test]
+    fn bounded_file_read_rejects_a_fifo_without_blocking() {
+        let temp = tempfile::tempdir().unwrap();
+        let fifo = temp.path().join("cache-fifo");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        assert_eq!(read_bounded_file(&fifo, 128), None);
+    }
+
+    #[test]
+    fn model_probe_uses_private_standalone_directory_and_preserves_failures() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = unit_config(&temp);
+        let env = isolated_audit_env(&temp);
+        let capture = temp.path().join("probe-capture");
+        let opencode = env.path_dirs[0].join("opencode");
+        write_test_executable(
+            &opencode,
+            &format!(
+                "#!/bin/sh\nprintf '%s|%s|%s\\n' \"$PWD\" \"$*\" \"$OPENCODE_CONFIG_CONTENT\" > {}\nprintf 'vendor/model\\n'\n",
+                capture.display()
+            ),
+        );
+        let first =
+            refresh_models_cache_report_with_env(&config.state_path, &config, &env).unwrap();
+        assert_eq!(
+            first.cache.providers["opencode"].models[0].id,
+            "vendor/model"
+        );
+        let captured = fs::read_to_string(&capture).unwrap();
+        let (pwd, rest) = captured.split_once('|').unwrap();
+        assert!(pwd.starts_with(&config.state_path.join("audit/tmp").display().to_string()));
+        assert!(!pwd.starts_with(&config.vault_path.display().to_string()));
+        assert_eq!(rest.trim_end(), "models --standalone|{}");
+        let tmp_entries: Vec<_> = fs::read_dir(config.state_path.join("audit/tmp"))
+            .unwrap()
+            .collect();
+        assert!(tmp_entries.is_empty(), "{tmp_entries:?}");
+
+        write_test_executable(
+            &opencode,
+            "#!/bin/sh\nprintf 'raw private diagnostic text\\n' >&2\nexit 7\n",
+        );
+        let second =
+            refresh_models_cache_report_with_env(&config.state_path, &config, &env).unwrap();
+        let entry = &second.cache.providers["opencode"];
+        assert_eq!(entry.models[0].id, "vendor/model");
+        assert_eq!(
+            entry.note.as_deref(),
+            Some("model list command exited with an error")
+        );
+        assert!(second.failed_providers.contains(&"opencode".to_owned()));
+        let cache_text =
+            fs::read_to_string(config.state_path.join("audit/models-cache.json")).unwrap();
+        assert!(!cache_text.contains("raw private diagnostic text"));
+    }
+
+    #[test]
+    fn resolve_display_settings_projects_the_concrete_auto_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = unit_config(&temp);
+        config.audit.provider = "codex".to_owned();
+        config.audit.providers.insert(
+            "codex".to_owned(),
+            crate::config::AuditProviderConfig {
+                model: Some("specific".to_owned()),
+                fast: Some(true),
+                ..Default::default()
+            },
+        );
+        let settings = AuditSettings {
+            model: Some("global".to_owned()),
+            ..Default::default()
+        };
+        let detected = vec![detected_provider("codex", true, true)];
+        let (public, target) = resolve_display_settings(&config, &settings, &detected);
+        assert_eq!(target.as_deref(), Some("codex"));
+        assert_eq!(public.model.as_deref(), Some("specific"));
+        assert_eq!(public.fast, Some(true));
     }
 }

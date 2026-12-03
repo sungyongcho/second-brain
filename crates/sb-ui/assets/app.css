@@ -157,3 +157,64 @@ th { color: var(--muted); font-weight: 500; }
 .error { border-left: 3px solid var(--danger); padding-left: 0.75rem; }
 
 .candidates td { overflow-wrap: anywhere; }
+
+[hidden] { display: none !important; }
+
+.provider-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1rem;
+  align-items: center;
+  margin-bottom: 0.9rem;
+}
+
+.provider-toolbar .meta { margin: 0; }
+
+.inline-form {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+  margin: 0;
+}
+
+.inline-form label { display: inline-flex; gap: 0.4rem; align-items: center; }
+.inline-form select { min-width: 12rem; }
+.inline-form button { padding: 0.2rem 0.55rem; }
+
+.provider-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+}
+
+.badge {
+  display: inline-block;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.05rem 0.5rem;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.badge-ok {
+  border-color: var(--add-fg);
+  color: var(--add-fg);
+  background: var(--add-bg);
+}
+
+.badge-warn {
+  border-color: var(--hunk);
+  color: var(--hunk);
+}
+
+.badge-muted { color: var(--muted); }
+
+.provider-details { margin-top: 1rem; }
+.provider-details summary { cursor: pointer; color: var(--accent); }
+.provider-details table { margin-top: 0.75rem; }
+.provider-details td { overflow-wrap: anywhere; }
+
+.add-provider { margin-bottom: 0.75rem; }

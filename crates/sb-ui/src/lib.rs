@@ -25,10 +25,11 @@
 //!   because a browser then sends `Origin: null` with the viewer's own forms, which the `Origin`
 //!   check refuses.
 //! - Approve and reject call the same Core proposal engine as the CLI (`Approved: ui`).
-//! - `/audit` renders provider detection, safe audit settings and recent runs. `POST /audit/settings`
-//!   accepts provider, model, effort, scope and organize overrides. Commands, extra arguments, timeouts
-//!   and paths stay in `config.toml`. `POST /audit/run` starts one serialized background audit and
-//!   holds off an `--until-empty` shutdown while it runs.
+//! - `/audit` renders provider detection, safe audit settings, provider-pool controls and recent
+//!   runs. `POST /audit/settings` accepts provider, model, effort, fast-mode, ultracode, scope and
+//!   organize overrides; the provider routes manage the priority pool and model cache. Commands,
+//!   extra arguments, timeouts and paths stay in `config.toml`. `POST /audit/run` starts one
+//!   serialized background audit and holds off an `--until-empty` shutdown while it runs.
 
 //!
 //! The server lives behind the `server` feature (on by default). Without it the crate offers only

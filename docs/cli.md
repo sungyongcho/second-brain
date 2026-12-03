@@ -29,10 +29,10 @@ second-brain doctor [--t3] [--t3-root <dir>]
 second-brain check-config
 second-brain backup [--dest <dir>] [--verify-restore] [--retain N]
 second-brain --vault ~/vault --state ~/.local/state/second-brain index [--rebuild]
-second-brain audit [run] [--force] [--full] [--organize | --no-organize] [--dry-run] [--provider <id>] [--model <m>] [--effort <e>]
-second-brain audit providers
+second-brain audit [run] [--force] [--full] [--organize | --no-organize] [--dry-run] [--provider <id>] [--model <m>] [--effort <e>] [--fast | --no-fast] [--ultracode | --no-ultracode]
+second-brain audit providers [--refresh]
 second-brain audit status [--limit N]
-second-brain audit configure [--provider <id>] [--model <m> | --clear-model] [--effort <e> | --clear-effort] [--scope incremental|full] [--organize true|false]
+second-brain audit configure [--provider <id>] [--for-provider <id>] [--model <m> | --clear-model] [--effort <e> | --clear-effort] [--fast true|false | --clear-fast] [--ultracode true|false | --clear-ultracode] [--enable-provider <id>]... [--disable-provider <id>]... [--reset-providers] [--scope incremental|full] [--organize true|false]
 second-brain --vault ~/vault health [owner]
 second-brain --vault ~/vault organize [owner] [--near-limit] [--min-folder-notes N]
 second-brain --vault ~/vault context [owner] [--index-only]
@@ -327,8 +327,12 @@ fixes must preserve every fact, update listed inbound `#anchor` callers in the s
 `move` for subfolder clustering and `delete` with `successor` for fragment consolidation.
 
 The built-in provider ids are `codex`, `claude-code`, `devin`, `antigravity` and `opencode`.
-The default `auto` uses the first available configured provider. A provider is invoked as one
-argv-only subprocess, never through a shell, with a private prompt file and a bounded timeout.
+The default `auto` uses the first usable provider in the active priority pool. Without a saved or
+configured pool, fully configured providers win in detection order, with binary-only providers as
+a fallback. `audit configure --enable-provider <id>` appends a provider to the customized pool,
+`--disable-provider <id>` removes one, and `--reset-providers` returns the pool to automatic
+detection. A provider is invoked as one argv-only subprocess, never through a shell, with a
+private prompt file and a bounded timeout.
 `provider = "custom"` uses `[audit] command` as the argv array; custom commands, `extra_args`,
 `timeout_secs` and `max_history` live in `config.toml` only. The audit subprocess receives
 `SECOND_BRAIN_AUDIT=1` and `SECOND_BRAIN_AUDIT_RUN_ID`; under that marker `write` is mechanically
@@ -353,8 +357,9 @@ Provider isolation is provider-specific:
 - OpenCode runs `opencode run --standalone --agent audit`. An effort override is encoded as
   `model#effort`; it therefore requires a `model` that does not already contain `#`.
 - A custom command receives no provider-specific sandbox. It does receive
-  `SECOND_BRAIN_AUDIT_MODEL` and `SECOND_BRAIN_AUDIT_EFFORT` when those values are set, in
-  addition to the audit variables above.
+  `SECOND_BRAIN_AUDIT_MODEL`, `SECOND_BRAIN_AUDIT_EFFORT`, `SECOND_BRAIN_AUDIT_FAST` and
+  `SECOND_BRAIN_AUDIT_ULTRACODE` when those values are set, in addition to the audit variables
+  above.
 
 The provider must end with an explicit terminal marker, for example
 `SECOND_BRAIN_AUDIT_RESULT: {"outcome":"clean","summary":"..."}` or the `proposed` form listing
@@ -376,10 +381,21 @@ display-safe effective settings, never `command` or `extra_args`. `--trigger tim
 minimal non-sensitive result object (`status`, `run_id`, `proposals_count` and `would_skip`),
 with command lines, extra arguments and raw provider transcripts omitted.
 
-`audit providers` shows CLI and client-configuration detection. `audit status` shows the lock,
-watermark and bounded run history, skipping unreadable run files with a warning. `audit configure`
-writes only the safe overrides the viewer may also write: provider, model, effort, scope and the
-`--organize true|false` structural-review toggle. A model override is validated as a model name, never as a leading-dash option. `propose
+`audit providers` shows CLI and client-configuration detection, the active priority pool,
+provider capabilities and discovered model catalogs. Catalogs merge pinned `[audit.providers.<id>]
+models`, safe local provider caches, `<state_path>/audit/models-cache.json` and saved model
+overrides. `--refresh` probes the provider CLIs with bounded argv-only calls and atomically rewrites
+that cache at mode `0600`; without `--refresh` the command only reads it. `audit status` shows the
+lock, watermark and bounded run history, skipping unreadable run files with a warning.
+
+`audit configure` writes only safe overrides: the selected provider, scope, organize toggle,
+provider-pool membership, and model, effort, fast-mode and ultracode options. Without
+`--for-provider`, those four options are global automatic-mode overrides. With
+`--for-provider <id>`, they are stored under that concrete provider. Provider capability rules are
+validated: devin accepts none of effort, fast mode or ultracode; antigravity and opencode accept
+effort only; codex accepts effort and fast mode; claude-code accepts effort, fast mode and
+ultracode; custom accepts all three. OpenCode effort additionally requires a model without a `#`
+variant. A model override is validated as a model name, never as a leading-dash option. `propose
 --manual-review` (and the MCP `propose` argument `manual_review: true`) routes even an otherwise
 routine change through review. Audit state is private under `<state_path>/audit/` and does not
 change the SQLite schema.

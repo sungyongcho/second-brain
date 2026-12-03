@@ -76,3 +76,319 @@ document.addEventListener("DOMContentLoaded", function () {
     document.head.appendChild(script);
   }, 1000);
 });
+
+document.addEventListener("DOMContentLoaded", function () {
+  var form = document.getElementById("audit-settings-form");
+  if (!form) { return; }
+  var catalog = {};
+  try { catalog = JSON.parse(form.dataset.catalog || "{}"); } catch (e) { catalog = {}; }
+  var providers = catalog.providers && typeof catalog.providers === "object" ? catalog.providers : {};
+  var providerSelect = document.getElementById("audit-provider");
+  var modelSelect = document.getElementById("audit-model");
+  var customRow = document.getElementById("audit-custom-model-row");
+  var customInput = document.getElementById("audit-custom-model");
+  var effortRow = document.getElementById("audit-effort-row");
+  var effortSelect = document.getElementById("audit-effort");
+  var fastRow = document.getElementById("audit-fast-row");
+  var fastLabel = document.getElementById("audit-fast-label");
+  var fastSelect = document.getElementById("audit-fast");
+  var ultracodeRow = document.getElementById("audit-ultracode-row");
+  var ultracodeSelect = document.getElementById("audit-ultracode");
+  var help = document.getElementById("audit-options-help");
+  if (!providerSelect || !modelSelect || !customRow || !customInput || !effortRow ||
+      !effortSelect || !fastRow || !fastLabel || !fastSelect || !ultracodeRow ||
+      !ultracodeSelect || !help) {
+    return;
+  }
+  var allEffortLevels = Array.isArray(catalog.effort_levels) && catalog.effort_levels.length ?
+    catalog.effort_levels : ["low", "medium", "high", "xhigh", "max", "ultra"];
+
+  function objectValue(value) {
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  }
+
+  function present(value) {
+    return value !== undefined && value !== null && value !== "";
+  }
+
+  function providerInfo(id) {
+    return id && providers[id] ? objectValue(providers[id]) : null;
+  }
+
+  function capabilitiesOf(info) {
+    return info ? objectValue(info.capabilities) : {};
+  }
+
+  function targetFor(provider) {
+    return provider === "auto" ? (catalog.auto_target || null) : provider;
+  }
+
+  function savedFor(provider) {
+    if (provider === "auto") { return objectValue(catalog.auto_saved); }
+    var info = providerInfo(provider);
+    return info ? objectValue(info.saved) : {};
+  }
+
+  function configuredDefaults(provider, target) {
+    var global = objectValue(catalog.auto_config_defaults);
+    var info = providerInfo(target);
+    var specific = info ? objectValue(info.config_default) : {};
+    function choose(first, second) {
+      return first !== undefined && first !== null ? first : second;
+    }
+    if (provider === "auto") {
+      return {
+        model: choose(global.model, specific.model),
+        effort: choose(global.effort, specific.effort),
+        fast: choose(global.fast, specific.fast),
+        ultracode: choose(global.ultracode, specific.ultracode)
+      };
+    }
+    return {
+      model: choose(specific.model, global.model),
+      effort: choose(specific.effort, global.effort),
+      fast: choose(specific.fast, global.fast),
+      ultracode: choose(specific.ultracode, global.ultracode)
+    };
+  }
+
+  function option(value, label) {
+    var element = document.createElement("option");
+    element.value = value;
+    element.textContent = label;
+    return element;
+  }
+
+  function replaceOptions(select, values) {
+    while (select.firstChild) { select.removeChild(select.firstChild); }
+    values.forEach(function (item) { select.appendChild(option(item.value, item.label)); });
+  }
+
+  function hasOption(select, value) {
+    for (var index = 0; index < select.options.length; index += 1) {
+      if (select.options[index].value === value) { return true; }
+    }
+    return false;
+  }
+
+  function selectValue(select, value) {
+    select.value = hasOption(select, value) ? value : "";
+  }
+
+  function booleanValue(value) {
+    return value === true ? "true" : value === false ? "false" : "";
+  }
+
+  function modelLabel(model) {
+    var id = String(model.id || "");
+    var label = String(model.label || id);
+    if (!id) { return label; }
+    if (label.indexOf(id) !== -1) { return label; }
+    return label === id ? id : label + " (" + id + ")";
+  }
+
+  function modelsOf(info) {
+    return info && Array.isArray(info.models) ? info.models : [];
+  }
+
+  function providerName(id) {
+    var info = providerInfo(id);
+    if (!info) { return String(id || "unknown provider"); }
+    return String(info.label || id) + " (" + String(id) + ")";
+  }
+
+  function selectedModel(info) {
+    var selected = modelSelect.value;
+    var models = modelsOf(info);
+    for (var index = 0; index < models.length; index += 1) {
+      if (models[index] && models[index].id === selected) { return objectValue(models[index]); }
+    }
+    return null;
+  }
+
+  function capabilityLevels(caps) {
+    return Array.isArray(caps.effort_levels) ? caps.effort_levels : [];
+  }
+
+  function effortLevelsFor(target, caps, model) {
+    if (model && Array.isArray(model.effort_levels) && model.effort_levels.length) {
+      return model.effort_levels;
+    }
+    if (!target) { return allEffortLevels; }
+    return capabilityLevels(caps);
+  }
+
+  function unsupportedSuffix() {
+    return " (unsupported — select Provider default to clear)";
+  }
+
+  function syncHelp() {
+    var provider = providerSelect.value;
+    var target = targetFor(provider);
+    var info = providerInfo(target);
+    var caps = capabilitiesOf(info);
+    var saved = savedFor(provider);
+    var model = selectedModel(info);
+    var parts = [];
+    if (provider === "auto") {
+      parts.push(target ?
+        "Automatic selection currently uses " + providerName(target) + "." :
+        "Automatic selection has no active provider target.");
+    } else {
+      parts.push("Options are saved for " + providerName(provider) + ".");
+    }
+    if (caps.effort_requires_model === true) {
+      parts.push("Effort overrides require a model without an effort variant.");
+    }
+    if (typeof caps.options_note === "string" && caps.options_note) {
+      parts.push(caps.options_note.replace(/[.]+$/, "") + ".");
+    }
+    if (capabilityLevels(caps).length === 0 && present(saved.effort)) {
+      parts.push("The saved effort override is unsupported — select Provider default to clear it.");
+    }
+    if (caps.supports_fast !== true && present(saved.fast)) {
+      parts.push("The saved fast mode override is unsupported — select Provider default to clear it.");
+    }
+    if (model && model.supports_fast === false) {
+      parts.push("The selected model does not support fast mode.");
+    }
+    if (caps.supports_ultracode !== true && present(saved.ultracode)) {
+      parts.push("The saved ultracode override is unsupported — select Provider default to clear it.");
+    }
+    if (info && typeof info.note === "string" && info.note) {
+      parts.push("Model refresh note: " + info.note);
+    }
+    help.textContent = parts.join(" ");
+  }
+
+  function triStateValues(enabledLabel, disabledLabel, unsupportedSaved, savedValue) {
+    var enabled = enabledLabel;
+    var disabled = disabledLabel;
+    if (unsupportedSaved && savedValue === true) { enabled += unsupportedSuffix(); }
+    if (unsupportedSaved && savedValue === false) { disabled += unsupportedSuffix(); }
+    return [
+      { value: "", label: "Provider default" },
+      { value: "true", label: enabled },
+      { value: "false", label: disabled }
+    ];
+  }
+
+  function syncFast(caps, saved, model, desired) {
+    var hasSaved = present(saved.fast);
+    var visible = caps.supports_fast === true || hasSaved;
+    var modelBlocks = !!(model && model.supports_fast === false);
+    if (modelBlocks && !hasSaved) { desired = ""; }
+    var enabled = visible && (!modelBlocks || hasSaved);
+    var unsupportedSaved = hasSaved && (caps.supports_fast !== true || modelBlocks);
+    replaceOptions(fastSelect, triStateValues(
+      typeof caps.fast_label === "string" && caps.fast_label ? caps.fast_label : "Enabled",
+      "Disabled (standard)",
+      unsupportedSaved,
+      saved.fast
+    ));
+    fastRow.hidden = !visible;
+    fastSelect.disabled = !enabled;
+    selectValue(fastSelect, visible ? desired : "");
+  }
+
+  function syncUltracode(caps, saved, desired) {
+    var hasSaved = present(saved.ultracode);
+    var visible = caps.supports_ultracode === true || hasSaved;
+    var unsupportedSaved = hasSaved && caps.supports_ultracode !== true;
+    replaceOptions(ultracodeSelect, triStateValues(
+      "Enabled (ultracode)",
+      "Disabled",
+      unsupportedSaved,
+      saved.ultracode
+    ));
+    ultracodeRow.hidden = !visible;
+    ultracodeSelect.disabled = !visible;
+    selectValue(ultracodeSelect, visible ? desired : "");
+  }
+
+  function syncModel(preserveCurrentValues) {
+    var provider = providerSelect.value;
+    var target = targetFor(provider);
+    var info = providerInfo(target);
+    var caps = capabilitiesOf(info);
+    var saved = savedFor(provider);
+    var previousEffort = effortSelect.value;
+    var model = selectedModel(info);
+    var providerLevels = capabilityLevels(caps);
+    var hasSavedEffort = present(saved.effort);
+    var supportsEffort = !target || providerLevels.length > 0 || hasSavedEffort;
+    var levels = effortLevelsFor(target, caps, model);
+    var desiredEffort = preserveCurrentValues && previousEffort ? previousEffort :
+      (hasSavedEffort ? String(saved.effort) : "");
+    var effortValues = [{ value: "", label: "Provider default" }];
+    var seenLevels = new Set();
+    levels.forEach(function (level) {
+      var value = String(level);
+      if (seenLevels.has(value)) { return; }
+      seenLevels.add(value);
+      effortValues.push({ value: value, label: value });
+    });
+    if (desiredEffort && !seenLevels.has(desiredEffort)) {
+      effortValues.push({
+        value: desiredEffort,
+        label: desiredEffort + (providerLevels.length === 0 ?
+          unsupportedSuffix() : " (saved — unsupported by model)")
+      });
+    }
+    replaceOptions(effortSelect, effortValues);
+    effortRow.hidden = !supportsEffort;
+    effortSelect.disabled = !supportsEffort;
+    selectValue(effortSelect, supportsEffort ? desiredEffort : "");
+
+    var custom = modelSelect.value === "__custom__";
+    customRow.hidden = !custom;
+    customInput.disabled = !custom;
+    customInput.required = custom;
+    var desiredFast = preserveCurrentValues ? fastSelect.value : booleanValue(saved.fast);
+    syncFast(caps, saved, model, desiredFast);
+    syncHelp();
+  }
+
+  function syncProvider(preserveCurrentValues) {
+    var provider = providerSelect.value;
+    var target = targetFor(provider);
+    var info = providerInfo(target);
+    var saved = savedFor(provider);
+    var defaults = configuredDefaults(provider, target);
+    var previous = {
+      model: modelSelect.value,
+      effort: effortSelect.value,
+      fast: fastSelect.value,
+      ultracode: ultracodeSelect.value
+    };
+    var modelValues = [{
+      value: "",
+      label: defaults.model ? "Config default (" + defaults.model + ")" : "Provider default"
+    }];
+    var seen = new Set();
+    modelsOf(info).forEach(function (model) {
+      if (!model || !model.id || seen.has(model.id)) { return; }
+      seen.add(model.id);
+      modelValues.push({ value: String(model.id), label: modelLabel(model) });
+    });
+    if (saved.model && !seen.has(saved.model)) {
+      seen.add(saved.model);
+      modelValues.push({ value: String(saved.model), label: String(saved.model) + " (saved)" });
+    }
+    modelValues.push({ value: "__custom__", label: "Custom model ID…" });
+    replaceOptions(modelSelect, modelValues);
+    selectValue(modelSelect, preserveCurrentValues ? previous.model : (saved.model || ""));
+    if (preserveCurrentValues) {
+      effortSelect.value = previous.effort;
+      fastSelect.value = previous.fast;
+    }
+    syncModel(preserveCurrentValues);
+    var caps = capabilitiesOf(info);
+    syncUltracode(caps, saved, preserveCurrentValues ? previous.ultracode : booleanValue(saved.ultracode));
+    syncHelp();
+  }
+
+  providerSelect.addEventListener("change", function () { syncProvider(false); });
+  modelSelect.addEventListener("change", function () { syncModel(true); });
+  syncProvider(true);
+});

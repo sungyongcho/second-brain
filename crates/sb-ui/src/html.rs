@@ -3,8 +3,10 @@
 use std::collections::BTreeMap;
 
 use sb_core::audit::{
-    AuditRun, AuditSettings, AuditStatus, AuditWatermark, DetectedProvider, PublicAuditSettings,
+    AuditRun, AuditSettings, AuditStatus, AuditWatermark, DetectedProvider, EFFORT_LEVELS,
+    ProviderCatalog, ProviderSettings, PublicAuditSettings,
 };
+use sb_core::config::AuditProviderConfig;
 use sb_core::organize::{GroupKind, OrganizeReport, SplitStrategy};
 use sb_core::proposals::{Proposal, Tag};
 
@@ -457,7 +459,16 @@ pub struct AuditView<'a> {
     pub detected: &'a [DetectedProvider],
     pub overrides: &'a AuditSettings,
     pub effective: &'a PublicAuditSettings,
+    pub active_providers: &'a [String],
+    pub catalogs: &'a BTreeMap<String, ProviderCatalog>,
+    pub models_refreshed_at: Option<&'a str>,
+    pub auto_target: Option<&'a str>,
     pub configured_model: Option<&'a str>,
+    pub configured_effort: Option<&'a str>,
+    pub configured_fast: Option<bool>,
+    pub configured_ultracode: Option<bool>,
+    pub configured_providers: &'a BTreeMap<String, AuditProviderConfig>,
+    pub configured_enabled_providers: bool,
     pub configured_organize: bool,
     pub watermark: &'a AuditWatermark,
     pub runs: &'a [AuditRun],
@@ -610,26 +621,755 @@ fn organize_section(report: Option<&OrganizeReport>) -> String {
     out
 }
 
+fn detected_by_id<'a>(detected: &'a [DetectedProvider], id: &str) -> Option<&'a DetectedProvider> {
+    detected.iter().find(|provider| provider.id == id)
+}
+
+fn provider_display_name(detected: &[DetectedProvider], id: &str) -> String {
+    detected_by_id(detected, id).map_or_else(
+        || id.to_owned(),
+        |provider| format!("{} ({})", provider.label, provider.id),
+    )
+}
+
+fn selected_provider_value<'a>(view: &'a AuditView<'a>) -> &'a str {
+    view.overrides
+        .provider
+        .as_deref()
+        .unwrap_or(&view.effective.provider)
+}
+
+fn enrich_legacy_provider_settings(
+    overrides: &AuditSettings,
+    provider_value: &str,
+    saved: &mut ProviderSettings,
+) {
+    if provider_value == "auto" {
+        return;
+    }
+    if saved.model.is_none() {
+        saved.model = overrides.model.clone();
+    }
+    if saved.effort.is_none() {
+        saved.effort = overrides.effort.clone();
+    }
+    if saved.fast.is_none() {
+        saved.fast = overrides.fast;
+    }
+    if saved.ultracode.is_none() {
+        saved.ultracode = overrides.ultracode;
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct SavedOptionValues<'a> {
+    model: Option<&'a str>,
+    effort: Option<&'a str>,
+    fast: Option<bool>,
+    ultracode: Option<bool>,
+}
+
+fn saved_option_values<'a>(
+    overrides: &'a AuditSettings,
+    provider_value: &str,
+) -> SavedOptionValues<'a> {
+    if provider_value == "auto" {
+        return SavedOptionValues {
+            model: overrides.model.as_deref(),
+            effort: overrides.effort.as_deref(),
+            fast: overrides.fast,
+            ultracode: overrides.ultracode,
+        };
+    }
+    let specific = overrides.provider_settings.get(provider_value);
+    SavedOptionValues {
+        model: specific
+            .and_then(|saved| saved.model.as_deref())
+            .or(overrides.model.as_deref()),
+        effort: specific
+            .and_then(|saved| saved.effort.as_deref())
+            .or(overrides.effort.as_deref()),
+        fast: specific.and_then(|saved| saved.fast).or(overrides.fast),
+        ultracode: specific
+            .and_then(|saved| saved.ultracode)
+            .or(overrides.ultracode),
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct AuditConfigDefaults<'a> {
+    model: Option<&'a str>,
+    effort: Option<&'a str>,
+    fast: Option<bool>,
+    ultracode: Option<bool>,
+}
+
+fn configured_defaults_for<'a>(
+    view: &AuditView<'a>,
+    provider_value: &str,
+    target: Option<&str>,
+) -> AuditConfigDefaults<'a> {
+    let global = AuditConfigDefaults {
+        model: view.configured_model,
+        effort: view.configured_effort,
+        fast: view.configured_fast,
+        ultracode: view.configured_ultracode,
+    };
+    let specific = target
+        .and_then(|id| view.configured_providers.get(id))
+        .map_or(AuditConfigDefaults::default(), |config| {
+            AuditConfigDefaults {
+                model: config.model.as_deref(),
+                effort: config.effort.as_deref(),
+                fast: config.fast,
+                ultracode: config.ultracode,
+            }
+        });
+    if provider_value == "auto" {
+        AuditConfigDefaults {
+            model: global.model.or(specific.model),
+            effort: global.effort.or(specific.effort),
+            fast: global.fast.or(specific.fast),
+            ultracode: global.ultracode.or(specific.ultracode),
+        }
+    } else {
+        AuditConfigDefaults {
+            model: specific.model.or(global.model),
+            effort: specific.effort.or(global.effort),
+            fast: specific.fast.or(global.fast),
+            ultracode: specific.ultracode.or(global.ultracode),
+        }
+    }
+}
+
+fn ui_catalog_json(view: &AuditView<'_>) -> String {
+    let mut providers = BTreeMap::new();
+    for (id, catalog) in view.catalogs {
+        let detected = detected_by_id(view.detected, id);
+        let config_default = view.configured_providers.get(id);
+        let mut saved = view
+            .overrides
+            .provider_settings
+            .get(id)
+            .cloned()
+            .unwrap_or_default();
+        if id == selected_provider_value(view) {
+            enrich_legacy_provider_settings(view.overrides, id, &mut saved);
+        }
+        providers.insert(
+            id.clone(),
+            serde_json::json!({
+                "id": id,
+                "label": detected.map_or(id.as_str(), |provider| provider.label.as_str()),
+                "available": detected.is_some_and(|provider| provider.available),
+                "selectable": detected.is_some_and(|provider| provider.selectable),
+                "capabilities": &catalog.capabilities,
+                "models": &catalog.models,
+                "saved": saved,
+                "config_default": {
+                    "model": config_default.and_then(|config| config.model.as_deref()),
+                    "effort": config_default.and_then(|config| config.effort.as_deref()),
+                    "fast": config_default.and_then(|config| config.fast),
+                    "ultracode": config_default.and_then(|config| config.ultracode),
+                },
+                "source": &catalog.source,
+                "note": &catalog.note,
+            }),
+        );
+    }
+    let document = serde_json::json!({
+        "auto_target": view.auto_target,
+        "auto_saved": {
+            "model": view.overrides.model,
+            "effort": view.overrides.effort,
+            "fast": view.overrides.fast,
+            "ultracode": view.overrides.ultracode,
+        },
+        "auto_config_defaults": {
+            "model": view.configured_model,
+            "effort": view.configured_effort,
+            "fast": view.configured_fast,
+            "ultracode": view.configured_ultracode,
+        },
+        "effort_levels": EFFORT_LEVELS,
+        "providers": providers,
+    });
+    serde_json::to_string(&document).expect("audit UI catalog serializes")
+}
+
+fn provider_select_options(view: &AuditView<'_>, provider_value: &str) -> String {
+    let auto_label = view.auto_target.map_or_else(
+        || "Auto (first available configured provider)".to_owned(),
+        |target| {
+            format!(
+                "Auto (first available configured provider) — currently {}",
+                provider_display_name(view.detected, target)
+            )
+        },
+    );
+    let mut out = option_tag("auto", &auto_label, provider_value);
+    for id in view.active_providers {
+        if id == "custom" && !view.effective.custom_command_configured {
+            continue;
+        }
+        let mut label = provider_display_name(view.detected, id);
+        if detected_by_id(view.detected, id).is_some_and(|provider| !provider.available) {
+            label.push_str(" — unavailable");
+        }
+        out.push_str(&option_tag(id, &label, provider_value));
+    }
+    if provider_value != "auto"
+        && !view
+            .active_providers
+            .iter()
+            .any(|provider| provider == provider_value)
+    {
+        let mut label = provider_display_name(view.detected, provider_value);
+        let marker = match detected_by_id(view.detected, provider_value) {
+            Some(provider) if provider.available => " — inactive",
+            _ => " — unavailable",
+        };
+        label.push_str(marker);
+        out.push_str(&option_tag(provider_value, &label, provider_value));
+    }
+    out
+}
+
+fn discovered_model_label(model: &sb_core::audit::DiscoveredModel) -> String {
+    if model.label.contains(&model.id) {
+        model.label.clone()
+    } else if model.label != model.id {
+        format!("{} ({})", model.label, model.id)
+    } else {
+        model.id.clone()
+    }
+}
+
+fn model_select_options(
+    catalog: Option<&ProviderCatalog>,
+    config_default: Option<&str>,
+    saved_model: Option<&str>,
+) -> String {
+    let current = saved_model.unwrap_or("");
+    let default_label = config_default.map_or_else(
+        || "Provider default".to_owned(),
+        |model| format!("Config default ({model})"),
+    );
+    let mut out = option_tag("", &default_label, current);
+    let mut saved_is_discovered = false;
+    if let Some(catalog) = catalog {
+        for model in &catalog.models {
+            if Some(model.id.as_str()) == saved_model {
+                saved_is_discovered = true;
+            }
+            out.push_str(&option_tag(
+                &model.id,
+                &discovered_model_label(model),
+                current,
+            ));
+        }
+    }
+    if let Some(model) = saved_model.filter(|_| !saved_is_discovered) {
+        out.push_str(&option_tag(model, &format!("{model} (saved)"), current));
+    }
+    out.push_str(&option_tag("__custom__", "Custom model ID…", current));
+    out
+}
+
+fn effort_select_options(levels: &[&str], saved_effort: Option<&str>) -> String {
+    let current = saved_effort.unwrap_or("");
+    let mut out = option_tag("", "Provider default", current);
+    for level in levels {
+        out.push_str(&option_tag(level, level, current));
+    }
+    if let Some(saved) = saved_effort.filter(|saved| !saved.is_empty())
+        && !levels.contains(&saved)
+    {
+        let label = if levels.is_empty() {
+            format!("{saved} (unsupported — select Provider default to clear)")
+        } else {
+            format!("{saved} (saved — unsupported by model)")
+        };
+        out.push_str(&option_tag(saved, &label, current));
+    }
+    out
+}
+
+fn tristate_value(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "",
+    }
+}
+
+fn tristate_select_options(
+    current: Option<bool>,
+    enabled_label: &str,
+    disabled_label: &str,
+    unsupported_saved: bool,
+) -> String {
+    let suffix = " (unsupported — select Provider default to clear)";
+    let enabled = if unsupported_saved && current == Some(true) {
+        format!("{enabled_label}{suffix}")
+    } else {
+        enabled_label.to_owned()
+    };
+    let disabled = if unsupported_saved && current == Some(false) {
+        format!("{disabled_label}{suffix}")
+    } else {
+        disabled_label.to_owned()
+    };
+    let current = tristate_value(current);
+    let mut out = option_tag("", "Provider default", current);
+    out.push_str(&option_tag("true", &enabled, current));
+    out.push_str(&option_tag("false", &disabled, current));
+    out
+}
+
+fn provider_options_help(
+    view: &AuditView<'_>,
+    provider_value: &str,
+    target: Option<&str>,
+    catalog: Option<&ProviderCatalog>,
+    saved: SavedOptionValues<'_>,
+) -> String {
+    let mut parts = Vec::new();
+    if provider_value == "auto" {
+        if let Some(target) = target {
+            parts.push(format!(
+                "Automatic selection currently uses {}.",
+                provider_display_name(view.detected, target)
+            ));
+        } else {
+            parts.push("Automatic selection has no active provider target.".to_owned());
+        }
+    } else {
+        parts.push(format!(
+            "Options are saved for {}.",
+            provider_display_name(view.detected, provider_value)
+        ));
+    }
+    if let Some(catalog) = catalog {
+        if catalog.capabilities.effort_requires_model {
+            parts.push("Effort overrides require a model without an effort variant.".to_owned());
+        }
+        if let Some(note) = &catalog.capabilities.options_note {
+            parts.push(format!("{}.", note.trim_end_matches('.')));
+        }
+        if catalog.capabilities.effort_levels.is_empty() && saved.effort.is_some() {
+            parts.push(
+                "The saved effort override is unsupported — select Provider default to clear it."
+                    .to_owned(),
+            );
+        }
+        if !catalog.capabilities.supports_fast && saved.fast.is_some() {
+            parts.push("The saved fast mode override is unsupported — select Provider default to clear it.".to_owned());
+        }
+        if !catalog.capabilities.supports_ultracode && saved.ultracode.is_some() {
+            parts.push("The saved ultracode override is unsupported — select Provider default to clear it.".to_owned());
+        }
+        if let Some(note) = &catalog.note {
+            parts.push(format!("Model refresh note: {note}"));
+        }
+    }
+    parts.join(" ")
+}
+
+fn audit_settings_section(view: &AuditView<'_>) -> String {
+    let provider_value = view
+        .overrides
+        .provider
+        .as_deref()
+        .unwrap_or(&view.effective.provider)
+        .to_owned();
+    let initial_target = if provider_value == "auto" {
+        view.auto_target
+    } else {
+        Some(provider_value.as_str())
+    };
+    let catalog = initial_target.and_then(|id| view.catalogs.get(id));
+    let saved = saved_option_values(view.overrides, &provider_value);
+    let config_defaults = configured_defaults_for(view, &provider_value, initial_target);
+    let provider_options = provider_select_options(view, &provider_value);
+    let model_options = model_select_options(catalog, config_defaults.model, saved.model);
+
+    let all_levels: Vec<&str> = EFFORT_LEVELS.to_vec();
+    let provider_levels: Vec<&str> = catalog.map_or_else(Vec::new, |catalog| {
+        catalog
+            .capabilities
+            .effort_levels
+            .iter()
+            .map(String::as_str)
+            .collect()
+    });
+    let levels = if catalog.is_some() {
+        &provider_levels
+    } else {
+        &all_levels
+    };
+    let effort_options = effort_select_options(levels, saved.effort);
+    let effort_unsupported = catalog.is_some_and(|catalog| {
+        initial_target.is_some()
+            && catalog.capabilities.effort_levels.is_empty()
+            && saved.effort.is_none()
+    });
+    let effort_hidden = if effort_unsupported { " hidden" } else { "" };
+    let effort_disabled = if effort_unsupported { " disabled" } else { "" };
+
+    let fast_supported = catalog.is_some_and(|catalog| catalog.capabilities.supports_fast);
+    let fast_visible = fast_supported || saved.fast.is_some();
+    let fast_hidden = if fast_visible { "" } else { " hidden" };
+    let fast_disabled = if fast_visible { "" } else { " disabled" };
+    let fast_enabled_label = catalog
+        .and_then(|catalog| catalog.capabilities.fast_label.as_deref())
+        .unwrap_or("Enabled");
+    let fast_options = tristate_select_options(
+        saved.fast,
+        fast_enabled_label,
+        "Disabled (standard)",
+        saved.fast.is_some() && !fast_supported,
+    );
+
+    let ultracode_supported =
+        catalog.is_some_and(|catalog| catalog.capabilities.supports_ultracode);
+    let ultracode_visible = ultracode_supported || saved.ultracode.is_some();
+    let ultracode_hidden = if ultracode_visible { "" } else { " hidden" };
+    let ultracode_disabled = if ultracode_visible { "" } else { " disabled" };
+    let ultracode_options = tristate_select_options(
+        saved.ultracode,
+        "Enabled (ultracode)",
+        "Disabled",
+        saved.ultracode.is_some() && !ultracode_supported,
+    );
+
+    let scope_value = view
+        .overrides
+        .scope
+        .as_deref()
+        .unwrap_or(&view.effective.scope);
+    let mut scope_options = String::new();
+    for value in ["incremental", "full"] {
+        scope_options.push_str(&option_tag(value, value, scope_value));
+    }
+
+    let organize_value = match view.overrides.organize {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "",
+    };
+    let default_label = if view.configured_organize {
+        "Use config default (enabled)"
+    } else {
+        "Use config default (disabled)"
+    };
+    let mut organize_options = String::new();
+    for (value, label) in [
+        ("", default_label),
+        ("true", "Enabled (include split and grouping proposals)"),
+        ("false", "Disabled (factual drift only)"),
+    ] {
+        organize_options.push_str(&option_tag(value, label, organize_value));
+    }
+
+    let mut displayed_overrides = view.overrides.clone();
+    if provider_value != "auto" {
+        let mut provider_displayed = displayed_overrides
+            .provider_settings
+            .get(&provider_value)
+            .cloned()
+            .unwrap_or_default();
+        enrich_legacy_provider_settings(view.overrides, &provider_value, &mut provider_displayed);
+        if !provider_displayed.is_empty() {
+            displayed_overrides
+                .provider_settings
+                .insert(provider_value.clone(), provider_displayed);
+        }
+    }
+    let displayed = AuditSettings {
+        provider: Some(provider_value.clone()),
+        scope: Some(scope_value.to_owned()),
+        ..displayed_overrides
+    };
+    let help = provider_options_help(view, &provider_value, initial_target, catalog, saved);
+    format!(
+        "<section class=\"card\"><h2>Audit settings</h2>\
+         <form id=\"audit-settings-form\" method=\"post\" action=\"/audit/settings\" class=\"form-grid\" data-catalog=\"{}\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+         <input type=\"hidden\" name=\"displayed\" value=\"{}\">\
+         <label>Provider <select name=\"provider\" id=\"audit-provider\">{}</select></label>\
+         <label>Model <select name=\"model\" id=\"audit-model\">{}</select></label>\
+         <label id=\"audit-custom-model-row\" hidden>Custom model ID <input type=\"text\" name=\"custom_model\" id=\"audit-custom-model\" value=\"\" placeholder=\"Enter model ID\" maxlength=\"128\" disabled></label>\
+         <label id=\"audit-effort-row\"{}>Effort <select name=\"effort\" id=\"audit-effort\"{}>{}</select></label>\
+         <label id=\"audit-fast-row\"{}><span id=\"audit-fast-label\">Fast mode</span> <select name=\"fast\" id=\"audit-fast\"{}>{}</select></label>\
+         <label id=\"audit-ultracode-row\"{}>Ultracode <select name=\"ultracode\" id=\"audit-ultracode\"{}>{}</select></label>\
+         <p id=\"audit-options-help\" class=\"meta field-help\">{}</p>\
+         <label>Scope <select name=\"scope\">{}</select></label>\
+         <label>Organize (split &amp; grouping) <select name=\"organize\">{}</select></label>\
+         <div class=\"button-row\"><button type=\"submit\">Save settings</button></div>\
+         </form>\
+         <p class=\"meta\">Custom commands (<span class=\"mono\">[audit] command</span>), extra arguments \
+         (<span class=\"mono\">extra_args</span>), and timeouts are configured in \
+         <span class=\"mono\">config.toml</span> only.</p></section>",
+        escape(&ui_catalog_json(view)),
+        escape(view.csrf),
+        escape(&serde_json::to_string(&displayed).expect("audit settings serialize")),
+        provider_options,
+        model_options,
+        effort_hidden,
+        effort_disabled,
+        effort_options,
+        fast_hidden,
+        fast_disabled,
+        fast_options,
+        ultracode_hidden,
+        ultracode_disabled,
+        ultracode_options,
+        escape(&help),
+        scope_options,
+        organize_options
+    )
+}
+
+fn provider_status(provider: Option<&DetectedProvider>) -> (&'static str, &'static str) {
+    match provider {
+        Some(provider) if provider.available => ("ready", "badge-ok"),
+        Some(provider) if provider.binary_found && !provider.config_found => {
+            ("CLI only", "badge-warn")
+        }
+        _ => ("missing", "badge-muted"),
+    }
+}
+
+fn provider_options_summary(options: Option<&ProviderSettings>) -> String {
+    let Some(options) = options.filter(|options| !options.is_empty()) else {
+        return "defaults".to_owned();
+    };
+    let mut parts = Vec::new();
+    if let Some(model) = &options.model {
+        parts.push(model.clone());
+    }
+    if let Some(effort) = &options.effort {
+        parts.push(effort.clone());
+    }
+    if let Some(fast) = options.fast {
+        parts.push(if fast { "fast on" } else { "fast off" }.to_owned());
+    }
+    if let Some(ultracode) = options.ultracode {
+        parts.push(
+            if ultracode {
+                "ultracode on"
+            } else {
+                "ultracode off"
+            }
+            .to_owned(),
+        );
+    }
+    if parts.is_empty() {
+        "defaults".to_owned()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+fn audit_providers_section(view: &AuditView<'_>) -> String {
+    let csrf = escape(view.csrf);
+    let pool_mode = if view.overrides.enabled_providers.is_some() {
+        "Active pool: customized"
+    } else if view.configured_enabled_providers {
+        "Active pool: configured in config.toml"
+    } else {
+        "Active pool: automatic (detected locally)"
+    };
+    let cache_status = view.models_refreshed_at.map_or_else(
+        || "Using local provider caches".to_owned(),
+        |refreshed| format!("Models refreshed: {refreshed}"),
+    );
+    let reset_form = if view.overrides.enabled_providers.is_some() {
+        let label = if view.configured_enabled_providers {
+            "Reset to config default"
+        } else {
+            "Reset to detected"
+        };
+        format!(
+            "<form method=\"post\" action=\"/audit/providers/reset\" class=\"inline-form\">\
+             <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+             <button type=\"submit\">{label}</button></form>"
+        )
+    } else {
+        String::new()
+    };
+    let mut out = format!(
+        "<section class=\"card\"><h2>Audit providers</h2>\
+         <div class=\"provider-toolbar\">\
+         <span class=\"meta\">{}</span><span class=\"meta\">{}</span>\
+         <form method=\"post\" action=\"/audit/providers/refresh\" class=\"inline-form\">\
+         <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+         <button type=\"submit\">Refresh models</button></form>{}\
+         </div>",
+        escape(pool_mode),
+        escape(&cache_status),
+        reset_form
+    );
+
+    if view.active_providers.is_empty() {
+        out.push_str(
+            "<p class=\"notice\">No active providers. Add a provider below to run audits.</p>",
+        );
+    } else {
+        out.push_str("<table><thead><tr><th>Priority</th><th>Provider</th><th>Status</th><th>Models</th><th>Saved options</th><th>Actions</th></tr></thead><tbody>");
+        for (index, id) in view.active_providers.iter().enumerate() {
+            let detected = detected_by_id(view.detected, id);
+            let (status, badge) = provider_status(detected);
+            let model_count = view
+                .catalogs
+                .get(id)
+                .map_or(0, |catalog| catalog.models.len());
+            let up_disabled = if index == 0 { " disabled" } else { "" };
+            let down_disabled = if index + 1 == view.active_providers.len() {
+                " disabled"
+            } else {
+                ""
+            };
+            let escaped_id = escape(id);
+            let actions = format!(
+                "<div class=\"provider-actions\">\
+                 <form method=\"post\" action=\"/audit/providers/move\" class=\"inline-form\">\
+                 <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+                 <input type=\"hidden\" name=\"provider\" value=\"{escaped_id}\">\
+                 <input type=\"hidden\" name=\"direction\" value=\"up\">\
+                 <button type=\"submit\"{up_disabled}>Up</button></form>\
+                 <form method=\"post\" action=\"/audit/providers/move\" class=\"inline-form\">\
+                 <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+                 <input type=\"hidden\" name=\"provider\" value=\"{escaped_id}\">\
+                 <input type=\"hidden\" name=\"direction\" value=\"down\">\
+                 <button type=\"submit\"{down_disabled}>Down</button></form>\
+                 <form method=\"post\" action=\"/audit/providers/remove\" class=\"inline-form\">\
+                 <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+                 <input type=\"hidden\" name=\"provider\" value=\"{escaped_id}\">\
+                 <button type=\"submit\" class=\"reject\">Remove</button></form></div>"
+            );
+            out.push_str(&format!(
+                "<tr><td>#{}</td><td>{}</td><td><span class=\"badge {}\">{}</span></td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                index + 1,
+                escape(&provider_display_name(view.detected, id)),
+                badge,
+                status,
+                escape(&count(model_count, "model", "models")),
+                escape(&provider_options_summary(
+                    view.effective.provider_settings.get(id)
+                )),
+                actions
+            ));
+        }
+        out.push_str("</tbody></table>");
+    }
+
+    let addable: Vec<_> = view
+        .detected
+        .iter()
+        .filter(|provider| {
+            !view.active_providers.contains(&provider.id)
+                && (provider.id != "custom" || view.effective.custom_command_configured)
+        })
+        .collect();
+    if addable.is_empty() {
+        out.push_str("<p class=\"meta\">All known providers are currently active.</p>");
+    } else {
+        let mut options = String::new();
+        for provider in &addable {
+            let mut label = format!("{} ({})", provider.label, provider.id);
+            if !provider.available {
+                label.push_str(" — unavailable");
+            }
+            options.push_str(&format!(
+                r#"<option value="{}">{}</option>"#,
+                escape(&provider.id),
+                escape(&label)
+            ));
+        }
+        out.push_str(&format!(
+            "<form method=\"post\" action=\"/audit/providers/add\" class=\"inline-form add-provider\">\
+             <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+             <label>Add provider <select name=\"provider\">{options}</select></label>\
+             <button type=\"submit\" class=\"approve\">Add provider</button></form>"
+        ));
+    }
+
+    out.push_str("<details class=\"provider-details\"><summary>Detected providers</summary><table><thead><tr><th>Provider</th><th>Binary</th><th>CLI Found</th><th>Client Config</th><th>Status</th><th>Models</th></tr></thead><tbody>");
+    for provider in view.detected {
+        let (status, badge) = provider_status(Some(provider));
+        let models = view.catalogs.get(&provider.id).map_or_else(
+            || "0 models".to_owned(),
+            |catalog| {
+                let mut text = format!(
+                    "{} · {}",
+                    count(catalog.models.len(), "model", "models"),
+                    catalog.source
+                );
+                if let Some(note) = &catalog.note {
+                    text.push_str(&format!(" · {note}"));
+                }
+                text
+            },
+        );
+        out.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><span class=\"badge {}\">{}</span> <span class=\"meta\">{}</span></td><td>{}</td></tr>",
+            escape(&format!("{} ({})", provider.label, provider.id)),
+            escape(&provider.binary),
+            yes_no(provider.binary_found),
+            yes_no(provider.config_found),
+            badge,
+            status,
+            escape(&provider.note),
+            escape(&models)
+        ));
+    }
+    out.push_str("</tbody></table></details></section>");
+    out
+}
+
 /// `/audit`: provider discovery, safe audit settings, a manual run trigger and run history.
 pub fn audit_page(view: AuditView<'_>) -> String {
     let mut body = format!("<h1>Audit</h1>{}", render_notice(view.notice));
     let effective = view.effective;
+    let provider = if effective.provider == "auto"
+        && let Some(target) = view.auto_target
+    {
+        format!("auto -> {target}")
+    } else {
+        effective.provider.clone()
+    };
     let model = effective.model.as_deref().unwrap_or("provider default");
     let effort = effective.effort.as_deref().unwrap_or("provider default");
+    let fast = match effective.fast {
+        Some(true) => "enabled",
+        Some(false) => "disabled",
+        None => "provider default",
+    };
+    let ultracode = match effective.ultracode {
+        Some(true) => "enabled",
+        Some(false) => "disabled",
+        None => "provider default",
+    };
     body.push_str(&format!(
         "<section class=\"card\"><h2>Status summary</h2>\
          <dl class=\"facts\">\
          <dt>Provider</dt><dd>{}</dd>\
          <dt>Model</dt><dd>{}</dd>\
          <dt>Effort</dt><dd>{}</dd>\
+         <dt>Fast mode</dt><dd>{}</dd>\
+         <dt>Ultracode</dt><dd>{}</dd>\
          <dt>Scope</dt><dd>{}</dd>\
          <dt>Organize</dt><dd>{}</dd>\
          <dt>Timeout</dt><dd>{} seconds</dd>\
          <dt>Custom command</dt><dd>{}</dd>\
          </dl>",
-        escape(&effective.provider),
+        escape(&provider),
         escape(model),
         escape(effort),
+        fast,
+        ultracode,
         escape(&effective.scope),
         if effective.organize {
             "enabled"
@@ -704,132 +1444,8 @@ pub fn audit_page(view: AuditView<'_>) -> String {
         run_buttons
     ));
 
-    let provider_value = view
-        .overrides
-        .provider
-        .as_deref()
-        .unwrap_or(&effective.provider);
-    let mut provider_options = String::new();
-    provider_options.push_str(&option_tag(
-        "auto",
-        "Auto (first available configured provider)",
-        provider_value,
-    ));
-    for provider in view
-        .detected
-        .iter()
-        .filter(|p| p.selectable && (p.id != "custom" || effective.custom_command_configured))
-    {
-        let label = if provider.available {
-            format!("{} ({})", provider.label, provider.id)
-        } else {
-            format!("{} ({}) — unavailable", provider.label, provider.id)
-        };
-        provider_options.push_str(&option_tag(&provider.id, &label, provider_value));
-    }
-
-    let effort_value = view.overrides.effort.as_deref().unwrap_or("");
-    let mut effort_options = String::new();
-    for (value, label) in [
-        ("", "Provider default"),
-        ("low", "low"),
-        ("medium", "medium"),
-        ("high", "high"),
-        ("xhigh", "xhigh"),
-        ("max", "max"),
-    ] {
-        effort_options.push_str(&option_tag(value, label, effort_value));
-    }
-
-    let scope_value = view.overrides.scope.as_deref().unwrap_or(&effective.scope);
-    let mut scope_options = String::new();
-    for value in ["incremental", "full"] {
-        scope_options.push_str(&option_tag(value, value, scope_value));
-    }
-
-    let organize_value = match view.overrides.organize {
-        Some(true) => "true",
-        Some(false) => "false",
-        None => "",
-    };
-    let default_label = if view.configured_organize {
-        "Use config default (enabled)"
-    } else {
-        "Use config default (disabled)"
-    };
-    let mut organize_options = String::new();
-    for (value, label) in [
-        ("", default_label),
-        ("true", "Enabled (include split and grouping proposals)"),
-        ("false", "Disabled (factual drift only)"),
-    ] {
-        organize_options.push_str(&option_tag(value, label, organize_value));
-    }
-
-    let model_value = view.overrides.model.as_deref().unwrap_or("");
-    let displayed = AuditSettings {
-        provider: Some(provider_value.to_owned()),
-        scope: Some(scope_value.to_owned()),
-        ..view.overrides.clone()
-    };
-    let model_help = match (view.overrides.model.as_ref(), view.configured_model) {
-        (Some(_), Some(default)) => format!(
-            "The configuration default is <span class=\"mono\">{}</span>; clearing this field restores it.",
-            escape(default)
-        ),
-        _ => "Leave empty to use the configured or provider default.".to_owned(),
-    };
-    body.push_str(&format!(
-        "<section class=\"card\"><h2>Audit settings</h2>\
-         <form method=\"post\" action=\"/audit/settings\" class=\"form-grid\">\
-         <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
-         <input type=\"hidden\" name=\"displayed\" value=\"{}\">\
-         <label>Provider <select name=\"provider\">{}</select></label>\
-         <label>Model <input type=\"text\" name=\"model\" value=\"{}\" placeholder=\"Provider default\" maxlength=\"128\"></label>\
-         <p class=\"meta field-help\">{}</p>\
-         <label>Effort <select name=\"effort\">{}</select></label>\
-         <label>Scope <select name=\"scope\">{}</select></label>\
-         <label>Organize (split &amp; grouping) <select name=\"organize\">{}</select></label>\
-         <div class=\"button-row\"><button type=\"submit\">Save settings</button></div>\
-         </form>\
-         <p class=\"meta\">Custom commands (<span class=\"mono\">[audit] command</span>), extra arguments \
-         (<span class=\"mono\">extra_args</span>), and timeouts are configured in \
-         <span class=\"mono\">config.toml</span> only.</p></section>",
-        escape(view.csrf),
-        escape(&serde_json::to_string(&displayed).expect("audit settings serialize")),
-        provider_options,
-        escape(model_value),
-        model_help,
-        effort_options,
-        scope_options,
-        organize_options
-    ));
-
-    body.push_str("<section class=\"card\"><h2>Detected providers</h2>");
-    body.push_str(&table(
-        &["Provider", "Binary", "CLI Found", "Client Config", "Status"],
-        view.detected
-            .iter()
-            .map(|p| {
-                vec![
-                    format!("{} ({})", p.label, p.id),
-                    p.binary.clone(),
-                    yes_no(p.binary_found).to_owned(),
-                    yes_no(p.config_found).to_owned(),
-                    format!(
-                        "{}: {}",
-                        if p.available {
-                            "available"
-                        } else {
-                            "unavailable"
-                        },
-                        p.note
-                    ),
-                ]
-            })
-            .collect(),
-    ));
-    body.push_str("</section>");
+    body.push_str(&audit_settings_section(&view));
+    body.push_str(&audit_providers_section(&view));
 
     body.push_str(&organize_section(view.organize_report.as_ref()));
 
@@ -1043,6 +1659,10 @@ mod tests {
             provider: "auto".to_owned(),
             model: None,
             effort: None,
+            fast: None,
+            ultracode: None,
+            enabled_providers: None,
+            provider_settings: BTreeMap::new(),
             scope: "incremental".to_owned(),
             organize: true,
             timeout_secs: 900,
@@ -1066,6 +1686,8 @@ mod tests {
             provider: "custom".to_owned(),
             model: None,
             effort: None,
+            fast: None,
+            ultracode: None,
             status: AuditStatus::Proposed,
             vault_head: Some("0123456789abcdef".to_owned()),
             fingerprint: None,
@@ -1076,6 +1698,39 @@ mod tests {
             proposals_created: vec!["proposal-1".to_owned()],
             summary: "One verified fix was proposed.".to_owned(),
             error: None,
+        }
+    }
+
+    fn test_catalogs(detected: &[DetectedProvider]) -> BTreeMap<String, ProviderCatalog> {
+        detected
+            .iter()
+            .filter_map(|provider| {
+                sb_core::audit::provider_capabilities(&provider.id).map(|capabilities| {
+                    (
+                        provider.id.clone(),
+                        ProviderCatalog {
+                            provider_id: provider.id.clone(),
+                            capabilities,
+                            models: Vec::new(),
+                            source: "test".to_owned(),
+                            note: None,
+                        },
+                    )
+                })
+            })
+            .collect()
+    }
+
+    fn catalog_with_models(
+        id: &str,
+        models: Vec<sb_core::audit::DiscoveredModel>,
+    ) -> ProviderCatalog {
+        ProviderCatalog {
+            provider_id: id.to_owned(),
+            capabilities: sb_core::audit::provider_capabilities(id).unwrap(),
+            models,
+            source: "test".to_owned(),
+            note: None,
         }
     }
 
@@ -1094,13 +1749,29 @@ mod tests {
         runs: &[AuditRun],
         extras: AuditRenderExtras<'_>,
     ) -> String {
+        let catalogs = test_catalogs(detected);
+        let active_providers: Vec<String> = detected
+            .iter()
+            .filter(|provider| provider.selectable)
+            .map(|provider| provider.id.clone())
+            .collect();
+        let configured_providers = BTreeMap::new();
         audit_page(AuditView {
             csrf: "csrf-token",
             notice: None,
             detected,
             overrides,
             effective,
+            active_providers: &active_providers,
+            catalogs: &catalogs,
+            models_refreshed_at: None,
+            auto_target: None,
             configured_model: None,
+            configured_effort: None,
+            configured_fast: None,
+            configured_ultracode: None,
+            configured_providers: &configured_providers,
+            configured_enabled_providers: false,
             configured_organize: true,
             watermark,
             runs,
@@ -1331,7 +2002,14 @@ mod tests {
             empty.contains("Provider codex (codex) — unavailable"),
             "{empty}"
         );
-        assert!(!empty.contains("value=\"missing\""), "{empty}");
+        let provider_select = empty
+            .split_once(r#"id="audit-provider""#)
+            .unwrap()
+            .1
+            .split_once("</select>")
+            .unwrap()
+            .0;
+        assert!(!provider_select.contains("value=\"missing\""), "{empty}");
 
         let runs = vec![audit_run("run-1")];
         let populated = render_audit(
@@ -1404,13 +2082,25 @@ mod tests {
         run.group_candidates = 1;
         let runs = vec![run];
         let states = BTreeMap::new();
+        let catalogs = BTreeMap::new();
+        let active_providers = Vec::new();
+        let configured_providers = BTreeMap::new();
         let page = audit_page(AuditView {
             csrf: "csrf-token",
             notice: None,
             detected: &[],
             overrides: &AuditSettings::default(),
             effective: &effective_audit(),
+            active_providers: &active_providers,
+            catalogs: &catalogs,
+            models_refreshed_at: None,
+            auto_target: None,
             configured_model: None,
+            configured_effort: None,
+            configured_fast: None,
+            configured_ultracode: None,
+            configured_providers: &configured_providers,
+            configured_enabled_providers: false,
             configured_organize: true,
             watermark: &AuditWatermark::default(),
             runs: &runs,
@@ -1443,5 +2133,239 @@ mod tests {
             "{page}"
         );
         assert!(!page.contains("style="), "{page}");
+    }
+
+    #[test]
+    fn audit_page_renders_the_auto_target_catalog_and_capability_controls() {
+        let detected = vec![
+            detected_provider("codex", true, true),
+            detected_provider("claude-code", true, true),
+        ];
+        let active_providers = vec!["codex".to_owned(), "claude-code".to_owned()];
+        let catalogs = BTreeMap::from([(
+            "codex".to_owned(),
+            catalog_with_models(
+                "codex",
+                vec![sb_core::audit::DiscoveredModel {
+                    id: "model-one".to_owned(),
+                    label: "Model One".to_owned(),
+                    effort_levels: vec!["high".to_owned()],
+                    supports_fast: Some(false),
+                    supports_ultracode: None,
+                }],
+            ),
+        )]);
+        let configured_providers = BTreeMap::new();
+        let overrides = AuditSettings::default();
+        let effective = effective_audit();
+        let states = BTreeMap::new();
+        let page = audit_page(AuditView {
+            csrf: "csrf-token",
+            notice: None,
+            detected: &detected,
+            overrides: &overrides,
+            effective: &effective,
+            active_providers: &active_providers,
+            catalogs: &catalogs,
+            models_refreshed_at: Some("2026-01-01T00:00:00Z"),
+            auto_target: Some("codex"),
+            configured_model: None,
+            configured_effort: None,
+            configured_fast: None,
+            configured_ultracode: None,
+            configured_providers: &configured_providers,
+            configured_enabled_providers: false,
+            configured_organize: true,
+            watermark: &AuditWatermark::default(),
+            runs: &[],
+            unreadable_runs: &[],
+            last_error: None,
+            proposal_states: &states,
+            organize_report: None,
+            running: false,
+            countdown: Countdown::Disabled,
+        });
+        for needle in [
+            "<dt>Provider</dt><dd>auto -&gt; codex</dd>",
+            "Auto (first available configured provider) — currently Provider codex (codex)",
+            r#"<option value="model-one">Model One (model-one)</option>"#,
+            r#"<label id="audit-fast-row">"#,
+            "priority service tier",
+            r#"<label id="audit-ultracode-row" hidden>"#,
+            "Models refreshed: 2026-01-01T00:00:00Z",
+            "Active pool: automatic (detected locally)",
+            "<summary>Detected providers</summary>",
+        ] {
+            assert!(page.contains(needle), "{needle}\n{page}");
+        }
+        assert!(page.contains(r#"data-catalog="{&quot;"#), "{page}");
+        assert!(!page.contains("style="), "{page}");
+    }
+
+    #[test]
+    fn audit_page_preselects_concrete_provider_settings() {
+        let detected = vec![detected_provider("claude-code", true, true)];
+        let active_providers = vec!["claude-code".to_owned()];
+        let catalogs = BTreeMap::from([(
+            "claude-code".to_owned(),
+            catalog_with_models("claude-code", Vec::new()),
+        )]);
+        let configured_providers = BTreeMap::new();
+        let overrides = AuditSettings {
+            provider: Some("claude-code".to_owned()),
+            provider_settings: BTreeMap::from([(
+                "claude-code".to_owned(),
+                ProviderSettings {
+                    model: Some("custom-model".to_owned()),
+                    effort: Some("high".to_owned()),
+                    fast: Some(false),
+                    ultracode: Some(true),
+                },
+            )]),
+            ..Default::default()
+        };
+        let mut effective = effective_audit();
+        effective.provider = "claude-code".to_owned();
+        effective.provider_settings = overrides.provider_settings.clone();
+        let states = BTreeMap::new();
+        let page = audit_page(AuditView {
+            csrf: "csrf-token",
+            notice: None,
+            detected: &detected,
+            overrides: &overrides,
+            effective: &effective,
+            active_providers: &active_providers,
+            catalogs: &catalogs,
+            models_refreshed_at: None,
+            auto_target: None,
+            configured_model: None,
+            configured_effort: None,
+            configured_fast: None,
+            configured_ultracode: None,
+            configured_providers: &configured_providers,
+            configured_enabled_providers: false,
+            configured_organize: true,
+            watermark: &AuditWatermark::default(),
+            runs: &[],
+            unreadable_runs: &[],
+            last_error: None,
+            proposal_states: &states,
+            organize_report: None,
+            running: false,
+            countdown: Countdown::Disabled,
+        });
+        for needle in [
+            r#"<option value="custom-model" selected>custom-model (saved)</option>"#,
+            r#"<option value="high" selected>high</option>"#,
+            r#"<option value="false" selected>Disabled (standard)</option>"#,
+            r#"<option value="true" selected>Enabled (ultracode)</option>"#,
+            "custom-model · high · fast off · ultracode on",
+            "&quot;provider_settings&quot;",
+        ] {
+            assert!(page.contains(needle), "{needle}\n{page}");
+        }
+    }
+
+    #[test]
+    fn audit_page_hides_effort_for_providers_without_effort_support() {
+        let detected = vec![detected_provider("devin", true, true)];
+        let active_providers = vec!["devin".to_owned()];
+        let catalogs =
+            BTreeMap::from([("devin".to_owned(), catalog_with_models("devin", Vec::new()))]);
+        let configured_providers = BTreeMap::new();
+        let overrides = AuditSettings {
+            provider: Some("devin".to_owned()),
+            ..Default::default()
+        };
+        let mut effective = effective_audit();
+        effective.provider = "devin".to_owned();
+        let states = BTreeMap::new();
+        let page = audit_page(AuditView {
+            csrf: "csrf-token",
+            notice: None,
+            detected: &detected,
+            overrides: &overrides,
+            effective: &effective,
+            active_providers: &active_providers,
+            catalogs: &catalogs,
+            models_refreshed_at: None,
+            auto_target: None,
+            configured_model: None,
+            configured_effort: None,
+            configured_fast: None,
+            configured_ultracode: None,
+            configured_providers: &configured_providers,
+            configured_enabled_providers: false,
+            configured_organize: true,
+            watermark: &AuditWatermark::default(),
+            runs: &[],
+            unreadable_runs: &[],
+            last_error: None,
+            proposal_states: &states,
+            organize_report: None,
+            running: false,
+            countdown: Countdown::Disabled,
+        });
+        assert!(
+            page.contains(r#"<label id="audit-effort-row" hidden>"#),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<select name="effort" id="audit-effort" disabled>"#),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<label id="audit-fast-row" hidden>"#),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn audit_providers_card_handles_an_empty_customized_pool() {
+        let overrides = AuditSettings {
+            enabled_providers: Some(Vec::new()),
+            ..Default::default()
+        };
+        let mut effective = effective_audit();
+        effective.enabled_providers = Some(Vec::new());
+        let detected = vec![detected_provider("codex", true, true)];
+        let catalogs = test_catalogs(&detected);
+        let active_providers = Vec::new();
+        let configured_providers = BTreeMap::new();
+        let states = BTreeMap::new();
+        let page = audit_page(AuditView {
+            csrf: "csrf-token",
+            notice: None,
+            detected: &detected,
+            overrides: &overrides,
+            effective: &effective,
+            active_providers: &active_providers,
+            catalogs: &catalogs,
+            models_refreshed_at: None,
+            auto_target: None,
+            configured_model: None,
+            configured_effort: None,
+            configured_fast: None,
+            configured_ultracode: None,
+            configured_providers: &configured_providers,
+            configured_enabled_providers: false,
+            configured_organize: true,
+            watermark: &AuditWatermark::default(),
+            runs: &[],
+            unreadable_runs: &[],
+            last_error: None,
+            proposal_states: &states,
+            organize_report: None,
+            running: false,
+            countdown: Countdown::Disabled,
+        });
+        for needle in [
+            "Active pool: customized",
+            "No active providers. Add a provider below to run audits.",
+            "Reset to detected",
+            "Add provider",
+        ] {
+            assert!(page.contains(needle), "{needle}\n{page}");
+        }
     }
 }

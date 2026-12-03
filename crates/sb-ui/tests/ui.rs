@@ -125,6 +125,11 @@ impl Fixture {
     }
 }
 
+fn write_test_executable(path: &Path, body: &str) {
+    fs::write(path, body).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -140,11 +145,17 @@ fn get(path: &str, host: &str, cookie: Option<&str>) -> Request<Body> {
     b.body(Body::empty()).unwrap()
 }
 
-fn post(path: &str, cookie: Option<&str>, origin: Option<&str>, form: &str) -> Request<Body> {
+fn post_on_host(
+    path: &str,
+    host: &str,
+    cookie: Option<&str>,
+    origin: Option<&str>,
+    form: &str,
+) -> Request<Body> {
     let mut b = Request::builder()
         .method("POST")
         .uri(path)
-        .header(header::HOST, HOST)
+        .header(header::HOST, host)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
     if let Some(c) = cookie {
         b = b.header(header::COOKIE, c);
@@ -153,6 +164,10 @@ fn post(path: &str, cookie: Option<&str>, origin: Option<&str>, form: &str) -> R
         b = b.header(header::ORIGIN, o);
     }
     b.body(Body::from(form.to_owned())).unwrap()
+}
+
+fn post(path: &str, cookie: Option<&str>, origin: Option<&str>, form: &str) -> Request<Body> {
+    post_on_host(path, HOST, cookie, origin, form)
 }
 
 async fn send(ui: &Arc<Ui>, request: Request<Body>) -> Response<Body> {
@@ -329,6 +344,8 @@ fn write_audit_run(fx: &Fixture, id: &str, proposals: &[&str], summary: &str) {
         provider: "custom".to_owned(),
         model: None,
         effort: None,
+        fast: None,
+        ultracode: None,
         status: sb_core::audit::AuditStatus::Proposed,
         vault_head: Some("0123456789abcdef".to_owned()),
         fingerprint: None,
@@ -926,6 +943,32 @@ async fn assert_post_forbidden(
 
 fn settings_form(csrf: &str, provider: &str, model: &str, effort: &str, scope: &str) -> String {
     format!("csrf={csrf}&provider={provider}&model={model}&effort={effort}&scope={scope}")
+}
+
+fn form_encode(value: &str) -> String {
+    sb_ui::html::encode_segment(value)
+}
+
+fn form_body<'a>(fields: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    fields
+        .into_iter()
+        .map(|(name, value)| format!("{name}={}", form_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn displayed_settings(page: &str) -> String {
+    page.split_once(r#"name="displayed" value=""#)
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 #[test]
@@ -1702,6 +1745,21 @@ fn audit_get_leaves_a_fresh_vault_and_missing_state_and_metrics_untouched() {
                     "GET /audit created {name}"
                 );
             }
+            for name in [
+                "settings.json",
+                "models-cache.json",
+                "settings.lock",
+                "models.lock",
+            ] {
+                assert!(
+                    !fx.state_path().join("audit").join(name).exists(),
+                    "GET /audit created audit/{name}"
+                );
+            }
+            assert!(
+                !fx.state_path().join("audit").exists(),
+                "GET /audit created the audit directory"
+            );
         }
     });
 }
@@ -1764,5 +1822,1019 @@ fn audit_settings_merge_submitted_fields_after_the_other_writer_releases_the_loc
         assert_eq!(settings.organize, Some(true));
         assert_eq!(settings.scope.as_deref(), Some("full"));
         assert_eq!(settings.model.as_deref(), Some("from-ui"));
+    });
+}
+
+#[test]
+fn audit_provider_posts_require_host_session_origin_csrf_and_known_fields() {
+    let fx = Fixture::new();
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let routes = vec![
+            (
+                "/audit/providers/add",
+                form_body([("csrf", csrf.as_str()), ("provider", "codex")]),
+            ),
+            (
+                "/audit/providers/remove",
+                form_body([("csrf", csrf.as_str()), ("provider", "codex")]),
+            ),
+            (
+                "/audit/providers/move",
+                form_body([
+                    ("csrf", csrf.as_str()),
+                    ("provider", "codex"),
+                    ("direction", "up"),
+                ]),
+            ),
+            (
+                "/audit/providers/reset",
+                form_body([("csrf", csrf.as_str())]),
+            ),
+            (
+                "/audit/providers/refresh",
+                form_body([("csrf", csrf.as_str())]),
+            ),
+        ];
+        for (path, valid) in routes {
+            for (cookie_h, origin, body) in [
+                (Some(cookie.as_str()), None, valid.clone()),
+                (Some(cookie.as_str()), Some("null"), valid.clone()),
+                (
+                    Some(cookie.as_str()),
+                    Some("http://evil.example"),
+                    valid.clone(),
+                ),
+                (
+                    Some(cookie.as_str()),
+                    Some("http://127.0.0.1:1"),
+                    valid.clone(),
+                ),
+                (Some(cookie.as_str()), Some(ORIGIN), String::new()),
+                (
+                    Some(cookie.as_str()),
+                    Some(ORIGIN),
+                    valid.replacen(csrf.as_str(), &"0".repeat(64), 1),
+                ),
+                (None, Some(ORIGIN), valid.clone()),
+            ] {
+                assert_post_forbidden(&ui, path, cookie_h, origin, &body).await;
+            }
+            let wrong_host = send(
+                &ui,
+                post_on_host(
+                    path,
+                    "evil.example:47123",
+                    Some(&cookie),
+                    Some(ORIGIN),
+                    &valid,
+                ),
+            )
+            .await;
+            assert_eq!(wrong_host.status(), StatusCode::FORBIDDEN, "{path}");
+            assert_hardened(&wrong_host);
+
+            let unknown = format!("{valid}&unexpected=1");
+            let response = send(&ui, post(path, Some(&cookie), Some(ORIGIN), &unknown)).await;
+            assert_ne!(response.status(), StatusCode::SEE_OTHER, "{path}");
+            assert_hardened(&response);
+        }
+        assert!(!fx.state_path().join("audit/settings.json").exists());
+        assert!(!fx.state_path().join("audit/models-cache.json").exists());
+    });
+}
+
+#[test]
+fn audit_provider_pool_routes_add_move_remove_and_reset() {
+    let fx = Fixture::new();
+    let config = fx.config();
+    sb_core::audit::save_settings(
+        &fx.state_path(),
+        &config,
+        &sb_core::audit::AuditSettings {
+            enabled_providers: Some(Vec::new()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (ui, token) = fx.ui_with_config(config);
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let post_action = |path: &str, fields: Vec<(&str, &str)>| {
+            let mut all = vec![("csrf", csrf.as_str())];
+            all.extend(fields);
+            post(path, Some(&cookie), Some(ORIGIN), &form_body(all))
+        };
+
+        let response = send(
+            &ui,
+            post_action("/audit/providers/add", vec![("provider", "codex")]),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit provider added."), "{page}");
+        assert_eq!(
+            sb_core::audit::load_settings(&fx.state_path())
+                .unwrap()
+                .enabled_providers,
+            Some(vec!["codex".to_owned()])
+        );
+
+        let response = send(
+            &ui,
+            post_action("/audit/providers/add", vec![("provider", "claude-code")]),
+        )
+        .await;
+        redirected(&ui, response, &cookie, "/audit").await;
+        let response = send(
+            &ui,
+            post_action(
+                "/audit/providers/move",
+                vec![("provider", "claude-code"), ("direction", "up")],
+            ),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit provider moved."), "{page}");
+        assert_eq!(
+            sb_core::audit::load_settings(&fx.state_path())
+                .unwrap()
+                .enabled_providers,
+            Some(vec!["claude-code".to_owned(), "codex".to_owned()])
+        );
+        assert!(page.contains("#1"), "{page}");
+        assert!(page.contains("Saved options"), "{page}");
+
+        let response = send(
+            &ui,
+            post_action(
+                "/audit/providers/move",
+                vec![("provider", "claude-code"), ("direction", "down")],
+            ),
+        )
+        .await;
+        redirected(&ui, response, &cookie, "/audit").await;
+        assert_eq!(
+            sb_core::audit::load_settings(&fx.state_path())
+                .unwrap()
+                .enabled_providers,
+            Some(vec!["codex".to_owned(), "claude-code".to_owned()])
+        );
+
+        let mut selected = sb_core::audit::load_settings(&fx.state_path()).unwrap();
+        selected.provider = Some("codex".to_owned());
+        sb_core::audit::save_settings(&fx.state_path(), &fx.config(), &selected).unwrap();
+        let response = send(
+            &ui,
+            post_action("/audit/providers/remove", vec![("provider", "codex")]),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit provider removed."), "{page}");
+        let settings = sb_core::audit::load_settings(&fx.state_path()).unwrap();
+        assert_eq!(settings.provider, None);
+        assert_eq!(
+            settings.enabled_providers,
+            Some(vec!["claude-code".to_owned()])
+        );
+
+        let response = send(
+            &ui,
+            post_action("/audit/providers/remove", vec![("provider", "claude-code")]),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(
+            page.contains("No active providers. Add a provider below to run audits."),
+            "{page}"
+        );
+        assert_eq!(
+            sb_core::audit::load_settings(&fx.state_path())
+                .unwrap()
+                .enabled_providers,
+            Some(Vec::new())
+        );
+
+        let response = send(&ui, post_action("/audit/providers/reset", vec![])).await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(
+            page.contains("Audit providers reset to automatic detection."),
+            "{page}"
+        );
+        assert_eq!(
+            sb_core::audit::load_settings(&fx.state_path())
+                .unwrap()
+                .enabled_providers,
+            None
+        );
+    });
+}
+
+#[test]
+fn removing_the_configured_provider_through_the_ui_selects_auto() {
+    let fx = Fixture::new();
+    let mut config = fx.config();
+    config.audit.provider = "codex".to_owned();
+    sb_core::audit::save_settings(
+        &fx.state_path(),
+        &config,
+        &sb_core::audit::AuditSettings {
+            enabled_providers: Some(vec!["codex".to_owned(), "claude-code".to_owned()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (ui, token) = fx.ui_with_config(config);
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let body = form_body([("csrf", csrf.as_str()), ("provider", "codex")]);
+        let response = send(
+            &ui,
+            post(
+                "/audit/providers/remove",
+                Some(&cookie),
+                Some(ORIGIN),
+                &body,
+            ),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit provider removed."), "{page}");
+        let settings = sb_core::audit::load_settings(&fx.state_path()).unwrap();
+        assert_eq!(settings.provider.as_deref(), Some("auto"));
+        assert_eq!(
+            settings.enabled_providers,
+            Some(vec!["claude-code".to_owned()])
+        );
+        assert!(page.contains("Auto (first available configured provider)"));
+    });
+}
+
+#[test]
+fn audit_settings_are_scoped_per_provider_validated_and_accept_custom_model_ids() {
+    let fx = Fixture::new();
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let post_settings = |fields: Vec<(&str, &str)>| {
+            let mut all = vec![("csrf", csrf.as_str())];
+            all.extend(fields);
+            post(
+                "/audit/settings",
+                Some(&cookie),
+                Some(ORIGIN),
+                &form_body(all),
+            )
+        };
+
+        let response = send(
+            &ui,
+            post_settings(vec![
+                ("provider", "codex"),
+                ("effort", "ultra"),
+                ("fast", "false"),
+                ("scope", "incremental"),
+            ]),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit settings saved."), "{page}");
+        let settings = sb_core::audit::load_settings(&fx.state_path()).unwrap();
+        assert_eq!(settings.provider.as_deref(), Some("codex"));
+        let codex = &settings.provider_settings["codex"];
+        assert_eq!(codex.effort.as_deref(), Some("ultra"));
+        assert_eq!(codex.fast, Some(false));
+        assert!(settings.model.is_none());
+        assert!(settings.effort.is_none());
+        assert!(settings.fast.is_none());
+
+        let response = send(
+            &ui,
+            post_settings(vec![
+                ("provider", "claude-code"),
+                ("effort", "high"),
+                ("fast", "false"),
+                ("ultracode", "true"),
+                ("scope", "incremental"),
+            ]),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit settings saved."), "{page}");
+        let settings = sb_core::audit::load_settings(&fx.state_path()).unwrap();
+        assert_eq!(settings.provider.as_deref(), Some("claude-code"));
+        let codex = &settings.provider_settings["codex"];
+        assert_eq!(codex.effort.as_deref(), Some("ultra"));
+        assert_eq!(codex.fast, Some(false));
+        let claude = &settings.provider_settings["claude-code"];
+        assert_eq!(claude.effort.as_deref(), Some("high"));
+        assert_eq!(claude.fast, Some(false));
+        assert_eq!(claude.ultracode, Some(true));
+
+        let settings_path = fx.state_path().join("audit/settings.json");
+        let valid_bytes = fs::read(&settings_path).unwrap();
+        for fields in [
+            vec![
+                ("provider", "codex"),
+                ("ultracode", "true"),
+                ("scope", "incremental"),
+            ],
+            vec![
+                ("provider", "devin"),
+                ("effort", "high"),
+                ("scope", "incremental"),
+            ],
+        ] {
+            let response = send(&ui, post_settings(fields)).await;
+            let page = redirected(&ui, response, &cookie, "/audit").await;
+            assert!(page.contains("Could not save audit settings."), "{page}");
+            assert_eq!(fs::read(&settings_path).unwrap(), valid_bytes);
+        }
+
+        let response = send(
+            &ui,
+            post_settings(vec![
+                ("provider", "codex"),
+                ("model", "__custom__"),
+                ("custom_model", "my-model"),
+                ("scope", "incremental"),
+            ]),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit settings saved."), "{page}");
+        let settings = sb_core::audit::load_settings(&fx.state_path()).unwrap();
+        assert_eq!(
+            settings.provider_settings["codex"].model.as_deref(),
+            Some("my-model")
+        );
+        assert!(
+            page.contains(r#"<option value="my-model" selected>my-model</option>"#),
+            "{page}"
+        );
+
+        let before_empty_custom = fs::read(&settings_path).unwrap();
+        let response = send(
+            &ui,
+            post_settings(vec![
+                ("provider", "codex"),
+                ("model", "__custom__"),
+                ("custom_model", ""),
+                ("scope", "incremental"),
+            ]),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(
+            page.contains("Could not save audit settings. Custom model ID cannot be empty."),
+            "{page}"
+        );
+        assert_eq!(fs::read(&settings_path).unwrap(), before_empty_custom);
+
+        let response = send(
+            &ui,
+            post_settings(vec![
+                ("provider", "auto"),
+                ("model", "global-model"),
+                ("effort", "high"),
+                ("fast", "true"),
+                ("ultracode", "false"),
+                ("scope", "incremental"),
+            ]),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit settings saved."), "{page}");
+        let settings = sb_core::audit::load_settings(&fx.state_path()).unwrap();
+        assert_eq!(settings.provider.as_deref(), Some("auto"));
+        assert_eq!(settings.model.as_deref(), Some("global-model"));
+        assert_eq!(settings.effort.as_deref(), Some("high"));
+        assert_eq!(settings.fast, Some(true));
+        assert_eq!(settings.ultracode, Some(false));
+        assert!(settings.provider_settings.contains_key("codex"));
+        assert!(settings.provider_settings.contains_key("claude-code"));
+    });
+}
+
+#[test]
+fn audit_settings_merge_empty_provider_fields_around_a_concurrent_writer() {
+    let fx = Fixture::new();
+    let config = fx.config();
+    sb_core::audit::save_settings(
+        &fx.state_path(),
+        &config,
+        &sb_core::audit::AuditSettings {
+            provider: Some("codex".to_owned()),
+            enabled_providers: Some(vec!["codex".to_owned()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (ui, token) = fx.ui_with_config(config.clone());
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let page = text(send(&ui, get("/audit", HOST, Some(&cookie))).await).await;
+        let displayed = displayed_settings(&page);
+        sb_core::audit::update_settings(&config.state_path, &config, |settings| {
+            settings
+                .provider_settings
+                .entry("codex".to_owned())
+                .or_default()
+                .effort = Some("low".to_owned());
+        })
+        .unwrap();
+
+        let unchanged = form_body([
+            ("csrf", csrf.as_str()),
+            ("provider", "codex"),
+            ("effort", ""),
+            ("scope", "incremental"),
+            ("displayed", displayed.as_str()),
+        ]);
+        let response = send(
+            &ui,
+            post("/audit/settings", Some(&cookie), Some(ORIGIN), &unchanged),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit settings saved."), "{page}");
+        let settings = sb_core::audit::load_settings(&fx.state_path()).unwrap();
+        assert_eq!(
+            settings.provider_settings["codex"].effort.as_deref(),
+            Some("low")
+        );
+
+        let changed = form_body([
+            ("csrf", csrf.as_str()),
+            ("provider", "codex"),
+            ("effort", "high"),
+            ("scope", "incremental"),
+            ("displayed", displayed.as_str()),
+        ]);
+        let response = send(
+            &ui,
+            post("/audit/settings", Some(&cookie), Some(ORIGIN), &changed),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit settings saved."), "{page}");
+        let settings = sb_core::audit::load_settings(&fx.state_path()).unwrap();
+        assert_eq!(
+            settings.provider_settings["codex"].effort.as_deref(),
+            Some("high")
+        );
+    });
+}
+
+#[test]
+fn switching_to_a_concrete_provider_cleans_only_the_displayed_global_overrides() {
+    let fx = Fixture::new();
+    let config = fx.config();
+    sb_core::audit::save_settings(
+        &fx.state_path(),
+        &config,
+        &sb_core::audit::AuditSettings {
+            provider: Some("auto".to_owned()),
+            model: Some("global-model".to_owned()),
+            effort: Some("high".to_owned()),
+            fast: Some(true),
+            ultracode: Some(false),
+            enabled_providers: Some(vec!["codex".to_owned()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (ui, token) = fx.ui_with_config(config);
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let page = text(send(&ui, get("/audit", HOST, Some(&cookie))).await).await;
+        let displayed = displayed_settings(&page);
+        let body = form_body([
+            ("csrf", csrf.as_str()),
+            ("provider", "codex"),
+            ("model", ""),
+            ("effort", ""),
+            ("fast", ""),
+            ("ultracode", ""),
+            ("scope", "incremental"),
+            ("displayed", displayed.as_str()),
+        ]);
+        let response = send(
+            &ui,
+            post("/audit/settings", Some(&cookie), Some(ORIGIN), &body),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit settings saved."), "{page}");
+        let settings = sb_core::audit::load_settings(&fx.state_path()).unwrap();
+        assert_eq!(settings.provider.as_deref(), Some("codex"));
+        assert!(settings.model.is_none());
+        assert!(settings.effort.is_none());
+        assert!(settings.fast.is_none());
+        assert!(settings.ultracode.is_none());
+        assert!(settings.provider_settings.is_empty());
+    });
+}
+
+#[test]
+fn refreshing_models_writes_a_private_cache_that_populates_the_model_select() {
+    let fx = Fixture::new();
+    let config = fx.config();
+    sb_core::audit::save_settings(
+        &fx.state_path(),
+        &config,
+        &sb_core::audit::AuditSettings {
+            provider: Some("codex".to_owned()),
+            enabled_providers: Some(vec!["codex".to_owned()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let home = fx.state.path().join("isolated-home");
+    let bin = fx.state.path().join("isolated-bin");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    write_test_executable(
+        &bin.join("devin"),
+        "#!/bin/sh
+printf '{\"families\":[{\"variants\":[{\"model_uid\":\"devin-fake\",\"label\":\"Devin Fake\"}]}]}\n'
+",
+    );
+    write_test_executable(
+        &bin.join("opencode"),
+        "#!/bin/sh
+printf 'opencode-fake\n'
+",
+    );
+    write_test_executable(
+        &bin.join("agy"),
+        "#!/bin/sh
+printf 'agy-fake\n'
+",
+    );
+    let audit_env = sb_core::audit::AuditEnv {
+        home: Some(home),
+        path_dirs: vec![bin],
+        codex_home: None,
+    };
+    let (ui, token) = Ui::with_audit_env(config, PORT, fx.git_env(), audit_env).unwrap();
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let body = form_body([("csrf", csrf.as_str())]);
+        let response = send(
+            &ui,
+            post(
+                "/audit/providers/refresh",
+                Some(&cookie),
+                Some(ORIGIN),
+                &body,
+            ),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Provider model cache refreshed."), "{page}");
+        let cache_path = fx.state_path().join("audit/models-cache.json");
+        assert_eq!(
+            fs::metadata(&cache_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let refreshed: serde_json::Value =
+            serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+        assert!(refreshed["refreshed_at"].as_str().is_some());
+
+        let cache = sb_core::audit::ModelsCache {
+            refreshed_at: Some("2026-01-01T00:00:00Z".to_owned()),
+            providers: std::collections::BTreeMap::from([(
+                "codex".to_owned(),
+                sb_core::audit::ProviderModelCache {
+                    models: vec![sb_core::audit::DiscoveredModel {
+                        id: "cached-model".to_owned(),
+                        label: "Cached Model".to_owned(),
+                        effort_levels: vec!["high".to_owned()],
+                        supports_fast: Some(false),
+                        supports_ultracode: None,
+                    }],
+                    note: Some("refresh note".to_owned()),
+                },
+            )]),
+        };
+        fs::write(&cache_path, serde_json::to_vec_pretty(&cache).unwrap()).unwrap();
+        let response = send(&ui, get("/audit", HOST, Some(&cookie))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = text(response).await;
+        assert!(
+            page.contains(r#"<option value="cached-model">Cached Model (cached-model)</option>"#),
+            "{page}"
+        );
+        assert!(page.contains("Model refresh note: refresh note"), "{page}");
+        assert!(
+            page.contains("Models refreshed: 2026-01-01T00:00:00Z"),
+            "{page}"
+        );
+    });
+}
+
+#[test]
+fn stale_audit_form_targets_the_submitted_provider_not_the_merged_active_provider() {
+    let fx = Fixture::new();
+    let config = fx.config();
+    let initial = sb_core::audit::AuditSettings {
+        provider: Some("codex".to_owned()),
+        provider_settings: std::collections::BTreeMap::from([
+            (
+                "codex".to_owned(),
+                sb_core::audit::ProviderSettings {
+                    model: Some("codex-saved".to_owned()),
+                    effort: Some("low".to_owned()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "claude-code".to_owned(),
+                sb_core::audit::ProviderSettings {
+                    model: Some("claude-saved".to_owned()),
+                    effort: Some("high".to_owned()),
+                    ..Default::default()
+                },
+            ),
+        ]),
+        ..Default::default()
+    };
+    sb_core::audit::save_settings(&fx.state_path(), &config, &initial).unwrap();
+    let (ui, token) = fx.ui_with_config(config);
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let tab_a = text(send(&ui, get("/audit", HOST, Some(&cookie))).await).await;
+        let displayed_a = displayed_settings(&tab_a);
+
+        let tab_b_body = form_body([
+            ("csrf", csrf.as_str()),
+            ("provider", "claude-code"),
+            ("scope", "incremental"),
+        ]);
+        let response = send(
+            &ui,
+            post("/audit/settings", Some(&cookie), Some(ORIGIN), &tab_b_body),
+        )
+        .await;
+        redirected(&ui, response, &cookie, "/audit").await;
+        assert_eq!(
+            sb_core::audit::load_settings(&fx.state_path())
+                .unwrap()
+                .provider
+                .as_deref(),
+            Some("claude-code")
+        );
+
+        let stale_scope_save = form_body([
+            ("csrf", csrf.as_str()),
+            ("scope", "full"),
+            ("displayed", displayed_a.as_str()),
+        ]);
+        let response = send(
+            &ui,
+            post(
+                "/audit/settings",
+                Some(&cookie),
+                Some(ORIGIN),
+                &stale_scope_save,
+            ),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("Audit settings saved."), "{page}");
+        let settings = sb_core::audit::load_settings(&fx.state_path()).unwrap();
+        assert_eq!(settings.provider.as_deref(), Some("claude-code"));
+        assert_eq!(settings.scope.as_deref(), Some("full"));
+        let codex = &settings.provider_settings["codex"];
+        assert_eq!(codex.model.as_deref(), Some("codex-saved"));
+        assert_eq!(codex.effort.as_deref(), Some("low"));
+        let claude = &settings.provider_settings["claude-code"];
+        assert_eq!(claude.model.as_deref(), Some("claude-saved"));
+        assert_eq!(claude.effort.as_deref(), Some("high"));
+    });
+}
+
+#[test]
+fn legacy_concrete_provider_settings_survive_scope_save_and_clear_explicitly() {
+    let fx = Fixture::new();
+    let config = fx.config();
+    let legacy = sb_core::audit::AuditSettings {
+        provider: Some("codex".to_owned()),
+        model: Some("legacy-m".to_owned()),
+        effort: Some("high".to_owned()),
+        ..Default::default()
+    };
+    sb_core::audit::save_settings(&fx.state_path(), &config, &legacy).unwrap();
+    let (ui, token) = fx.ui_with_config(config);
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let page = text(send(&ui, get("/audit", HOST, Some(&cookie))).await).await;
+        assert!(
+            page.contains(r#"<option value="legacy-m" selected>"#),
+            "{page}"
+        );
+        let displayed = displayed_settings(&page);
+        let scope_only = form_body([
+            ("csrf", csrf.as_str()),
+            ("scope", "full"),
+            ("displayed", displayed.as_str()),
+        ]);
+        let response = send(
+            &ui,
+            post("/audit/settings", Some(&cookie), Some(ORIGIN), &scope_only),
+        )
+        .await;
+        redirected(&ui, response, &cookie, "/audit").await;
+        let settings = sb_core::audit::load_settings(&fx.state_path()).unwrap();
+        assert_eq!(settings.model.as_deref(), Some("legacy-m"));
+        assert_eq!(settings.effort.as_deref(), Some("high"));
+        assert_eq!(settings.scope.as_deref(), Some("full"));
+
+        let page = text(send(&ui, get("/audit", HOST, Some(&cookie))).await).await;
+        let displayed = displayed_settings(&page);
+        let clear_model = form_body([
+            ("csrf", csrf.as_str()),
+            ("provider", "codex"),
+            ("model", ""),
+            ("effort", "high"),
+            ("scope", "full"),
+            ("displayed", displayed.as_str()),
+        ]);
+        let response = send(
+            &ui,
+            post("/audit/settings", Some(&cookie), Some(ORIGIN), &clear_model),
+        )
+        .await;
+        redirected(&ui, response, &cookie, "/audit").await;
+        let settings = sb_core::audit::load_settings(&fx.state_path()).unwrap();
+        assert!(settings.model.is_none(), "{settings:?}");
+        assert!(
+            settings
+                .provider_settings
+                .get("codex")
+                .and_then(|saved| saved.model.as_ref())
+                .is_none()
+        );
+        assert_eq!(settings.effort.as_deref(), Some("high"));
+    });
+}
+
+#[test]
+fn automatic_devin_keeps_an_incompatible_saved_effort_visible_for_clearing() {
+    let fx = Fixture::new();
+    let config = fx.config();
+    sb_core::audit::save_settings(
+        &fx.state_path(),
+        &config,
+        &sb_core::audit::AuditSettings {
+            provider: Some("auto".to_owned()),
+            effort: Some("high".to_owned()),
+            enabled_providers: Some(vec!["devin".to_owned()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let home = fx.state.path().join("devin-home");
+    let bin = fx.state.path().join("devin-bin");
+    fs::create_dir_all(home.join(".config/devin")).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(home.join(".config/devin/config.json"), "{}").unwrap();
+    write_test_executable(&bin.join("devin"), "#!/bin/sh\nexit 0\n");
+    let audit_env = sb_core::audit::AuditEnv {
+        home: Some(home),
+        path_dirs: vec![bin],
+        codex_home: None,
+    };
+    let (ui, token) = Ui::with_audit_env(config, PORT, fx.git_env(), audit_env).unwrap();
+    runtime().block_on(async {
+        let (cookie, _) = audit_login(&ui, &token).await;
+        let page = text(send(&ui, get("/audit", HOST, Some(&cookie))).await).await;
+        assert!(
+            page.contains("Automatic selection currently uses Devin (devin)."),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<select name="effort" id="audit-effort">"#),
+            "{page}"
+        );
+        assert!(
+            page.contains("high (unsupported — select Provider default to clear)"),
+            "{page}"
+        );
+    });
+}
+
+#[test]
+fn audit_catalog_model_labels_and_notes_are_escaped_without_inline_active_content() {
+    let fx = Fixture::new();
+    let config = fx.config();
+    sb_core::audit::save_settings(
+        &fx.state_path(),
+        &config,
+        &sb_core::audit::AuditSettings {
+            provider: Some("codex".to_owned()),
+            enabled_providers: Some(vec!["codex".to_owned()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let xss = "<script>alert('catalog-xss')</script>";
+    let cache = sb_core::audit::ModelsCache {
+        refreshed_at: Some("2026-01-01T00:00:00Z".to_owned()),
+        providers: std::collections::BTreeMap::from([(
+            "codex".to_owned(),
+            sb_core::audit::ProviderModelCache {
+                models: vec![sb_core::audit::DiscoveredModel {
+                    id: "cached-model".to_owned(),
+                    label: format!("Cached Model {xss}"),
+                    effort_levels: vec!["high".to_owned()],
+                    supports_fast: Some(false),
+                    supports_ultracode: None,
+                }],
+                note: Some(format!("refresh note {xss}")),
+            },
+        )]),
+    };
+    fs::write(
+        fx.state_path().join("audit/models-cache.json"),
+        serde_json::to_vec_pretty(&cache).unwrap(),
+    )
+    .unwrap();
+    let (ui, token) = fx.ui_with_config(config);
+    runtime().block_on(async {
+        let (cookie, _) = audit_login(&ui, &token).await;
+        let response = send(&ui, get("/audit", HOST, Some(&cookie))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_hardened(&response);
+        assert_eq!(
+            response.headers()[header::CONTENT_SECURITY_POLICY],
+            "default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        );
+        let page = text(response).await;
+        assert!(page.contains(r#"id="audit-settings-form""#), "{page}");
+        assert!(page.contains(r#"data-catalog="{&quot;"#), "{page}");
+        assert!(!page.contains(xss), "{page}");
+        let escaped = "Cached Model &lt;script&gt;alert(&#39;catalog-xss&#39;)&lt;/script&gt;";
+        assert!(page.contains(escaped), "{page}");
+        assert!(
+            page.contains("refresh note &lt;script&gt;alert(&#39;catalog-xss&#39;)&lt;/script&gt;"),
+            "{page}"
+        );
+        assert_eq!(page.matches("<script").count(), 1, "{page}");
+        assert!(page.contains(r#"<script src="/static/app.js"></script>"#), "{page}");
+        for forbidden in ["style=", "onclick=", "onchange="] {
+            assert!(!page.contains(forbidden), "{forbidden}\n{page}");
+        }
+    });
+}
+
+#[test]
+fn audit_provider_move_rejects_an_unknown_direction_without_writing() {
+    let fx = Fixture::new();
+    let config = fx.config();
+    sb_core::audit::save_settings(
+        &fx.state_path(),
+        &config,
+        &sb_core::audit::AuditSettings {
+            enabled_providers: Some(vec!["codex".to_owned(), "claude-code".to_owned()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (ui, token) = fx.ui_with_config(config);
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        let before = fs::read(fx.state_path().join("audit/settings.json")).unwrap();
+        let body = form_body([
+            ("csrf", csrf.as_str()),
+            ("provider", "codex"),
+            ("direction", "sideways"),
+        ]);
+        let response = send(
+            &ui,
+            post("/audit/providers/move", Some(&cookie), Some(ORIGIN), &body),
+        )
+        .await;
+        let page = redirected(&ui, response, &cookie, "/audit").await;
+        assert!(page.contains("direction must be up or down"), "{page}");
+        assert_eq!(
+            fs::read(fx.state_path().join("audit/settings.json")).unwrap(),
+            before
+        );
+    });
+}
+
+#[test]
+fn audit_settings_reject_invalid_tristate_values_without_writing() {
+    let fx = Fixture::new();
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let (cookie, csrf) = audit_login(&ui, &token).await;
+        for field in ["fast", "ultracode", "organize"] {
+            let body = form_body([
+                ("csrf", csrf.as_str()),
+                ("provider", "auto"),
+                ("scope", "incremental"),
+                (field, "maybe"),
+            ]);
+            let response = send(
+                &ui,
+                post("/audit/settings", Some(&cookie), Some(ORIGIN), &body),
+            )
+            .await;
+            let page = redirected(&ui, response, &cookie, "/audit").await;
+            assert!(
+                page.contains(&format!("{field} must be true, on, false, off, or empty")),
+                "{field}\n{page}"
+            );
+            assert!(!fx.state_path().join("audit/settings.json").exists());
+        }
+    });
+}
+
+#[test]
+fn audit_page_resolves_concrete_provider_defaults_and_shows_the_auto_target() {
+    let fx = Fixture::new();
+    let mut config = fx.config();
+    config.audit.model = Some("global-config-model".to_owned());
+    config.audit.providers.insert(
+        "codex".to_owned(),
+        sb_core::config::AuditProviderConfig {
+            model: Some("provider-config-model".to_owned()),
+            effort: Some("xhigh".to_owned()),
+            fast: Some(true),
+            ultracode: None,
+            models: vec!["pinned-model".to_owned()],
+        },
+    );
+    sb_core::audit::save_settings(
+        &fx.state_path(),
+        &config,
+        &sb_core::audit::AuditSettings {
+            provider: Some("codex".to_owned()),
+            enabled_providers: Some(vec!["codex".to_owned()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (ui, token) = fx.ui_with_config(config);
+    runtime().block_on(async {
+        let (cookie, _) = audit_login(&ui, &token).await;
+        let response = send(&ui, get("/audit", HOST, Some(&cookie))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = text(response).await;
+        for needle in [
+            "<dt>Provider</dt><dd>codex</dd>",
+            "<dt>Model</dt><dd>provider-config-model</dd>",
+            "<dt>Effort</dt><dd>xhigh</dd>",
+            "<dt>Fast mode</dt><dd>enabled</dd>",
+            "Config default (provider-config-model)",
+            r#"<option value="pinned-model">pinned-model</option>"#,
+        ] {
+            assert!(page.contains(needle), "{needle}\n{page}");
+        }
+    });
+
+    let fx = Fixture::new();
+    let stub = fx.state.path().join("custom-provider-command");
+    fs::write(&stub, "#!/bin/sh\ncat >/dev/null\n").unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = fx.config();
+    config.audit.command = vec![stub.display().to_string()];
+    config.audit.providers.insert(
+        "custom".to_owned(),
+        sb_core::config::AuditProviderConfig {
+            model: Some("custom-config-model".to_owned()),
+            effort: None,
+            fast: Some(true),
+            ultracode: Some(false),
+            models: Vec::new(),
+        },
+    );
+    sb_core::audit::save_settings(
+        &fx.state_path(),
+        &config,
+        &sb_core::audit::AuditSettings {
+            provider: Some("auto".to_owned()),
+            enabled_providers: Some(vec!["custom".to_owned()]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (ui, token) = fx.ui_with_config(config);
+    runtime().block_on(async {
+        let (cookie, _) = audit_login(&ui, &token).await;
+        let response = send(&ui, get("/audit", HOST, Some(&cookie))).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let page = text(response).await;
+        assert!(page.contains("<dt>Provider</dt><dd>auto -&gt; custom</dd>"), "{page}");
+        assert!(page.contains("<dt>Model</dt><dd>custom-config-model</dd>"), "{page}");
+        assert!(
+            page.contains("Auto (first available configured provider) — currently Custom (config.toml) (custom)"),
+            "{page}"
+        );
+        assert!(page.contains("<span class=\"badge badge-ok\">ready</span>"), "{page}");
     });
 }

@@ -1268,3 +1268,308 @@ printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {"outcome":"clean","summary":"Reviewed
             .contains(&format!("{omitted} further split reviews"))
     );
 }
+
+#[test]
+fn audit_configure_manages_provider_settings_and_enabled_pool() {
+    let sb = audit_sandbox();
+    let out = ok(&sb.run(&[
+        "audit",
+        "configure",
+        "--for-provider",
+        "custom",
+        "--model",
+        "saved-custom",
+        "--effort",
+        "ultra",
+        "--fast",
+        "true",
+        "--ultracode",
+        "false",
+        "--enable-provider",
+        "custom",
+    ]));
+    assert_eq!(out["status"], "configured");
+    let custom = &out["settings"]["provider_settings"]["custom"];
+    assert_eq!(custom["model"], "saved-custom");
+    assert_eq!(custom["effort"], "ultra");
+    assert_eq!(custom["fast"], true);
+    assert_eq!(custom["ultracode"], false);
+    let enabled = out["settings"]["enabled_providers"].as_array().unwrap();
+    assert_eq!(
+        enabled
+            .iter()
+            .filter(|provider| provider.as_str() == Some("custom"))
+            .count(),
+        1
+    );
+
+    let out = ok(&sb.run(&[
+        "audit",
+        "configure",
+        "--provider",
+        "custom",
+        "--disable-provider",
+        "custom",
+    ]));
+    assert_eq!(out["settings"]["provider"], "auto");
+    assert!(
+        !out["settings"]["enabled_providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|provider| provider == "custom")
+    );
+    let out = ok(&sb.run(&["audit", "configure", "--reset-providers"]));
+    assert_eq!(out["settings"]["enabled_providers"], Value::Null);
+
+    let out = ok(&sb.run(&[
+        "audit",
+        "configure",
+        "--for-provider",
+        "custom",
+        "--clear-model",
+        "--clear-effort",
+        "--clear-fast",
+        "--clear-ultracode",
+    ]));
+    assert!(
+        out["settings"]["provider_settings"]
+            .as_object()
+            .map(|settings| !settings.contains_key("custom"))
+            .unwrap_or(true)
+    );
+
+    for args in [
+        vec![
+            "audit",
+            "configure",
+            "--for-provider",
+            "devin",
+            "--effort",
+            "low",
+        ],
+        vec![
+            "audit",
+            "configure",
+            "--for-provider",
+            "claude-code",
+            "--effort",
+            "ultra",
+        ],
+        vec!["audit", "configure", "--for-provider", "auto"],
+    ] {
+        let out = sb.run(&args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(stderr_json(&out)["code"], "invalid_request", "{args:?}");
+    }
+}
+
+#[test]
+fn audit_run_one_shot_options_override_saved_provider_settings() {
+    let sb = audit_sandbox();
+    ok(&sb.run(&[
+        "audit",
+        "configure",
+        "--for-provider",
+        "custom",
+        "--model",
+        "saved-custom",
+        "--fast",
+        "false",
+        "--ultracode",
+        "true",
+    ]));
+
+    let saved = ok(&sb.run(&["audit", "--dry-run", "--force", "--provider", "custom"]));
+    assert_eq!(saved["run"]["model"], "saved-custom");
+    assert_eq!(saved["run"]["fast"], false);
+    assert_eq!(saved["run"]["ultracode"], true);
+    assert_eq!(saved["effective"]["model"], "saved-custom");
+    assert_eq!(saved["effective"]["fast"], false);
+    assert_eq!(saved["effective"]["ultracode"], true);
+
+    let one_shot = ok(&sb.run(&[
+        "audit",
+        "--dry-run",
+        "--force",
+        "--provider",
+        "custom",
+        "--model",
+        "one-shot-model",
+        "--fast",
+        "--no-ultracode",
+    ]));
+    assert_eq!(one_shot["run"]["model"], "one-shot-model");
+    assert_eq!(one_shot["run"]["fast"], true);
+    assert_eq!(one_shot["run"]["ultracode"], false);
+    assert_eq!(one_shot["effective"]["model"], "one-shot-model");
+    assert_eq!(one_shot["effective"]["fast"], true);
+    assert_eq!(one_shot["effective"]["ultracode"], false);
+}
+
+#[test]
+fn audit_providers_reports_active_pool_and_catalogs() {
+    let sb = audit_sandbox();
+    let out = ok(&sb.run(&["audit", "providers"]));
+    assert!(
+        out["active_providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|provider| provider == "custom"),
+        "{out}"
+    );
+    assert!(out["catalogs"].as_object().unwrap().contains_key("custom"));
+    assert_eq!(out["models_refreshed_at"], Value::Null);
+    assert!(
+        out["catalogs"]["custom"]["capabilities"]["supports_fast"]
+            .as_bool()
+            .unwrap()
+    );
+}
+
+#[test]
+fn audit_providers_refresh_caches_discovered_models_privately() {
+    let sb = audit_sandbox();
+    let bin_dir = sb.root().join("provider-bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let write_script = |name: &str, body: &str| {
+        let path = bin_dir.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    write_script(
+        "devin",
+        r#"printf '%s\n' '{"families":[{"variants":[{"model_uid":"model-alpha","label":"Model Alpha","cost_tier":"Free"},{"model_uid":"--inject","label":"Bad"}]}]}'"#,
+    );
+    write_script(
+        "opencode",
+        "printf '%s\\n' 'model-one' '--inject' 'model-four'",
+    );
+    write_script("agy", "echo 'sign in required' >&2\nexit 1");
+    let mut command = sb.cmd();
+    let inherited_path = std::env::var_os("PATH").unwrap_or_default();
+    command.env(
+        "PATH",
+        format!(
+            "{}:{}",
+            bin_dir.display(),
+            std::path::Path::new(&inherited_path).display()
+        ),
+    );
+    let out = command
+        .args(["audit", "providers", "--refresh"])
+        .output()
+        .unwrap();
+    let out = ok(&out);
+    assert!(out["models_refreshed_at"].is_string(), "{out}");
+    let devin_models = out["catalogs"]["devin"]["models"].as_array().unwrap();
+    assert!(
+        devin_models
+            .iter()
+            .any(|model| model["id"] == "model-alpha" && model["label"] == "Model Alpha (Free)"),
+        "{devin_models:?}"
+    );
+    assert!(!devin_models.iter().any(|model| model["id"] == "--inject"));
+    let opencode_models = out["catalogs"]["opencode"]["models"].as_array().unwrap();
+    assert!(
+        opencode_models
+            .iter()
+            .any(|model| model["id"] == "model-one"),
+        "{opencode_models:?}"
+    );
+    assert!(
+        !opencode_models
+            .iter()
+            .any(|model| model["id"] == "--inject")
+    );
+    assert_eq!(
+        out["catalogs"]["antigravity"]["note"],
+        "provider sign-in required to list models"
+    );
+    let cache = sb.state().join("audit/models-cache.json");
+    assert_eq!(
+        fs::metadata(&cache).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(sb.state().join("audit/models.lock").is_file());
+}
+
+#[test]
+fn audit_opencode_cross_field_options_validate_after_resolution_and_one_shot_overrides() {
+    let sb = audit_sandbox();
+    let bin_dir = sb.root().join("opencode-bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let opencode = bin_dir.join("opencode");
+    fs::write(&opencode, "#!/bin/sh\ncat >/dev/null\n").unwrap();
+    fs::set_permissions(&opencode, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config_text = fs::read_to_string(sb.config()).unwrap();
+    config_text = config_text.replace(
+        "provider = \"custom\"",
+        "provider = \"custom\"\nmodel = \"vendor/model\"",
+    );
+    config_text.push_str("\n[audit.providers.opencode]\neffort = \"high\"\n");
+    fs::write(sb.config(), config_text).unwrap();
+    let inherited_path = std::env::var_os("PATH").unwrap_or_default();
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::path::Path::new(&inherited_path).display()
+    );
+    let mut command = sb.cmd();
+    command.env("PATH", &path);
+    let resolved = command
+        .args(["audit", "run", "--dry-run", "--provider", "opencode"])
+        .output()
+        .unwrap();
+    let resolved = ok(&resolved);
+    assert_eq!(resolved["effective"]["model"], "vendor/model");
+    assert_eq!(resolved["effective"]["effort"], "high");
+
+    ok(&sb.run(&[
+        "audit",
+        "configure",
+        "--for-provider",
+        "opencode",
+        "--model",
+        "vendor/model#low",
+    ]));
+    let mut command = sb.cmd();
+    command.env("PATH", &path);
+    let overridden = command
+        .args([
+            "audit",
+            "run",
+            "--dry-run",
+            "--provider",
+            "opencode",
+            "--model",
+            "vendor/model",
+            "--effort",
+            "high",
+        ])
+        .output()
+        .unwrap();
+    let overridden = ok(&overridden);
+    assert_eq!(overridden["effective"]["model"], "vendor/model");
+    assert_eq!(overridden["effective"]["effort"], "high");
+}
+
+#[test]
+fn audit_cli_status_providers_and_configure_project_the_same_effective_options() {
+    let sb = audit_sandbox();
+    let mut config_text = fs::read_to_string(sb.config()).unwrap();
+    config_text = config_text.replace("provider = \"custom\"", "provider = \"codex\"");
+    config_text = config_text.replace("command = [", "model = \"global\"\ncommand = [");
+    config_text.push_str("\n[audit.providers.codex]\nmodel = \"specific\"\nfast = true\n");
+    fs::write(sb.config(), config_text).unwrap();
+    for args in [
+        vec!["audit", "providers", "--json"],
+        vec!["audit", "status", "--json"],
+        vec!["audit", "configure", "--json"],
+    ] {
+        let out = ok(&sb.run(&args));
+        assert_eq!(out["effective"]["model"], "specific", "{args:?}: {out}");
+        assert_eq!(out["effective"]["fast"], true, "{args:?}: {out}");
+    }
+}

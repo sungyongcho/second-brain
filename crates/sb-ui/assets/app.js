@@ -392,3 +392,106 @@ document.addEventListener("DOMContentLoaded", function () {
   modelSelect.addEventListener("change", function () { syncModel(true); });
   syncProvider(true);
 });
+
+// Keep viewport position across same-page POST -> 303 redirects (e.g. /audit controls),
+// anchoring to the submitted card so flash notices or option row changes above do not shift it.
+document.addEventListener("DOMContentLoaded", function () {
+  var STORAGE_KEY = "sb-scroll-restore";
+  // The next page load in this tab consumes the entry; the limit only guards a submit that never navigated.
+  var TTL_MS = 300000;
+
+  function samePagePost(form) {
+    if (!form || String(form.method || "").toLowerCase() !== "post") { return false; }
+    var action = form.getAttribute("action");
+    if (!action) { return true; }
+    try {
+      var target = new URL(action, window.location.href);
+      if (target.origin !== window.location.origin) { return false; }
+      var here = window.location.pathname;
+      return target.pathname === here || target.pathname.indexOf(here + "/") === 0;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  document.addEventListener("submit", function (event) {
+    var form = event.target;
+    if (event.defaultPrevented || !samePagePost(form)) { return; }
+    var section = form.closest ? form.closest("section[id]") : null;
+    var details = document.querySelector(".provider-details");
+    var payload = {
+      path: window.location.pathname,
+      x: window.scrollX || 0,
+      y: window.scrollY || 0,
+      anchorId: section ? section.id : null,
+      anchorTop: section ? section.getBoundingClientRect().top : null,
+      detailsOpen: !!(details && details.open),
+      ts: Date.now()
+    };
+    try { window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(payload)); } catch (e) { /* ignore */ }
+  });
+
+  var raw = null;
+  try {
+    raw = window.sessionStorage.getItem(STORAGE_KEY);
+    if (raw !== null) { window.sessionStorage.removeItem(STORAGE_KEY); }
+  } catch (e) { raw = null; }
+  if (!raw) { return; }
+
+  var saved = null;
+  try { saved = JSON.parse(raw); } catch (e) { saved = null; }
+  if (!saved || saved.path !== window.location.pathname ||
+      typeof saved.ts !== "number" || Date.now() - saved.ts > TTL_MS) {
+    return;
+  }
+
+  if (saved.detailsOpen) {
+    var details = document.querySelector(".provider-details");
+    if (details) { details.open = true; }
+  }
+
+  function applyScroll() {
+    var x = typeof saved.x === "number" ? saved.x : 0;
+    var y = typeof saved.y === "number" ? saved.y : 0;
+    if (saved.anchorId && typeof saved.anchorTop === "number") {
+      var anchor = document.getElementById(saved.anchorId);
+      if (anchor) {
+        y = Math.max(0, (window.scrollY || 0) + (anchor.getBoundingClientRect().top - saved.anchorTop));
+      }
+    }
+    window.scrollTo(x, Math.round(y));
+  }
+
+  function maybeShowToast() {
+    var flash = document.getElementById("flash-notice");
+    if (!flash || flash.getBoundingClientRect().bottom >= 0) { return; }
+    var isError = flash.classList.contains("error");
+    var toast = document.createElement("div");
+    toast.className = "toast " + (isError ? "toast-error" : "toast-ok");
+    toast.setAttribute("role", isError ? "alert" : "status");
+    var text = document.createElement("span");
+    text.textContent = flash.textContent || "";
+    var close = document.createElement("button");
+    close.type = "button";
+    close.className = "toast-close";
+    close.setAttribute("aria-label", "Dismiss notice");
+    close.textContent = "×";
+    close.addEventListener("click", function () { toast.remove(); });
+    toast.appendChild(text);
+    toast.appendChild(close);
+    document.body.appendChild(toast);
+    if (!isError) {
+      window.setTimeout(function () { if (toast.parentNode) { toast.remove(); } }, 4500);
+    }
+  }
+
+  applyScroll();
+  if (typeof window.requestAnimationFrame === "function") {
+    window.requestAnimationFrame(function () {
+      applyScroll();
+      maybeShowToast();
+    });
+  } else {
+    maybeShowToast();
+  }
+});

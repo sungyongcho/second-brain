@@ -169,7 +169,7 @@ fn render_notice(notice: Option<&Notice>) -> String {
     };
     let class = if n.ok { "notice" } else { "error" };
     format!(
-        r#"<p class="{class}" role="status">{}</p>"#,
+        r#"<p id="flash-notice" class="{class}" role="status">{}</p>"#,
         escape(&n.message)
     )
 }
@@ -541,7 +541,7 @@ fn joined_preview(items: impl Iterator<Item = String>, limit: usize) -> String {
 
 fn organize_section(report: Option<&OrganizeReport>) -> String {
     let mut out = String::from(
-        "<section class=\"card candidates\"><h2>Structural organization candidates</h2>",
+        "<section id=\"audit-organize\" class=\"card candidates\"><h2>Structural organization candidates</h2>",
     );
     let Some(report) = report else {
         out.push_str("<p class=\"meta\">Structural candidates are unavailable until the index is built.</p></section>");
@@ -1093,7 +1093,7 @@ fn audit_settings_section(view: &AuditView<'_>) -> String {
     };
     let help = provider_options_help(view, &provider_value, initial_target, catalog, saved);
     format!(
-        "<section class=\"card\"><h2>Audit settings</h2>\
+        "<section id=\"audit-settings\" class=\"card\"><h2>Audit settings</h2>\
          <form id=\"audit-settings-form\" method=\"post\" action=\"/audit/settings\" class=\"form-grid\" data-catalog=\"{}\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
          <input type=\"hidden\" name=\"displayed\" value=\"{}\">\
@@ -1200,7 +1200,7 @@ fn audit_providers_section(view: &AuditView<'_>) -> String {
         String::new()
     };
     let mut out = format!(
-        "<section class=\"card\"><h2>Audit providers</h2>\
+        "<section id=\"audit-providers\" class=\"card\"><h2>Audit providers</h2>\
          <div class=\"provider-toolbar\">\
          <span class=\"meta\">{}</span><span class=\"meta\">{}</span>\
          <form method=\"post\" action=\"/audit/providers/refresh\" class=\"inline-form\">\
@@ -1353,7 +1353,7 @@ pub fn audit_page(view: AuditView<'_>) -> String {
         None => "provider default",
     };
     body.push_str(&format!(
-        "<section class=\"card\"><h2>Status summary</h2>\
+        "<section id=\"audit-summary\" class=\"card\"><h2>Status summary</h2>\
          <dl class=\"facts\">\
          <dt>Provider</dt><dd>{}</dd>\
          <dt>Model</dt><dd>{}</dd>\
@@ -1433,7 +1433,7 @@ pub fn audit_page(view: AuditView<'_>) -> String {
         )
     };
     body.push_str(&format!(
-        "<section class=\"card\"><h2>Run audit</h2>\
+        "<section id=\"audit-run\" class=\"card\"><h2>Run audit</h2>\
          <p class=\"meta\">{}</p>\
          <form method=\"post\" action=\"/audit/run\" class=\"button-row\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
@@ -1449,7 +1449,7 @@ pub fn audit_page(view: AuditView<'_>) -> String {
 
     body.push_str(&organize_section(view.organize_report.as_ref()));
 
-    body.push_str("<section class=\"card\"><h2>Recent audit runs</h2>");
+    body.push_str("<section id=\"audit-runs\" class=\"card\"><h2>Recent audit runs</h2>");
     if !view.unreadable_runs.is_empty() {
         body.push_str(&format!(
             "<p class=\"error\" role=\"alert\">Unreadable run files skipped: {}</p>",

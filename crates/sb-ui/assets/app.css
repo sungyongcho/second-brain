@@ -218,3 +218,36 @@ th { color: var(--muted); font-weight: 500; }
 .provider-details td { overflow-wrap: anywhere; }
 
 .add-provider { margin-bottom: 0.75rem; }
+
+.toast {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  z-index: 40;
+  max-width: min(28rem, calc(100vw - 2.5rem));
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  border-left-width: 3px;
+  background: var(--panel);
+  color: var(--fg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  font-size: 0.9rem;
+}
+
+.toast-ok { border-left-color: var(--accent); }
+.toast-error { border-left-color: var(--danger); }
+
+.toast-close {
+  padding: 0.1rem 0.4rem;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.toast-close:hover { color: var(--fg); }

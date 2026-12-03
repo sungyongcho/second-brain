@@ -446,13 +446,12 @@ impl ReservedSplitPaths {
         search: &Connection,
         path: &str,
         opts: OrganizeOptions,
-        expected_revision: Option<&str>,
     ) -> Result<Option<SplitPlan>, QueryError> {
         let _snapshot = snapshot(search)?;
         let note = search
             .query_row(
-                &format!("SELECT {NOTE_COLUMNS} FROM notes WHERE path = ?1 AND (?2 IS NULL OR revision = ?2)"),
-                rusqlite::params![path, expected_revision],
+                &format!("SELECT {NOTE_COLUMNS} FROM notes WHERE path = ?1"),
+                [path],
                 Note::read,
             )
             .optional()?;
@@ -469,7 +468,7 @@ pub fn analyze_split(
     path: &str,
     opts: OrganizeOptions,
 ) -> Result<Option<SplitPlan>, QueryError> {
-    ReservedSplitPaths::default().analyze_split(search, path, opts, None)
+    ReservedSplitPaths::default().analyze_split(search, path, opts)
 }
 
 /// Analyze editable siblings in one exact folder.

@@ -583,3 +583,76 @@ fn graph_only_hits_need_a_route_of_at_most_two_hops() {
         }
     }
 }
+
+#[test]
+fn top_hits_carry_bounded_excerpts_and_later_hits_omit_them() {
+    let extras: Vec<(String, String)> = (0..7)
+        .map(|i| {
+            (
+                format!("Notes/excerpt-batch-{i}.md"),
+                format!(
+                    "# Excerpt Batch {i}\n\nA lead.\n\n## Body\n\nexcerpttarget context paragraph {i}.\n"
+                ),
+            )
+        })
+        .collect();
+    let owned: Vec<(&str, String)> = extras
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.clone()))
+        .collect();
+    let fx = Fx::new(&owned);
+    let resp = fx.search(&req("excerpttarget", 12));
+    assert!(resp.results.len() >= 7, "{:?}", paths(&resp));
+    for (rank, hit) in resp.results.iter().enumerate() {
+        if hit.path.starts_with("Notes/excerpt-batch-") {
+            if rank < sb_search::search::EXCERPT_HITS {
+                let excerpt = hit
+                    .excerpt
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{} at rank {rank} has no excerpt", hit.path));
+                assert!(excerpt.contains("excerpttarget"), "{excerpt:?}");
+                assert!(
+                    excerpt.chars().count() <= sb_search::search::MAX_EXCERPT_CHARS + 1,
+                    "{} chars",
+                    excerpt.chars().count()
+                );
+            } else {
+                assert_eq!(hit.excerpt, None, "{} at rank {rank}", hit.path);
+            }
+        }
+    }
+    let batch_hits: Vec<&sb_search::Hit> = resp
+        .results
+        .iter()
+        .filter(|h| h.path.starts_with("Notes/excerpt-batch-"))
+        .collect();
+    assert!(batch_hits.len() >= 7);
+    assert!(batch_hits.iter().skip(5).any(|h| h.excerpt.is_none()));
+
+    let json = serde_json::to_value(&resp).unwrap();
+    for (rank, hit) in json["results"].as_array().unwrap().iter().enumerate() {
+        if rank >= sb_search::search::EXCERPT_HITS {
+            assert!(hit.get("excerpt").is_none(), "rank {rank}: {hit}");
+        }
+    }
+}
+
+#[test]
+fn an_excerpt_truncates_on_a_valid_unicode_boundary() {
+    let body = format!(
+        "excerptverbose {} {}\n",
+        "alpha ".repeat(55),
+        "\u{10348}".repeat(120)
+    );
+    let fx = Fx::new(&[(
+        "Notes/excerpt-long.md",
+        format!("# Excerpt Long\n\nA lead.\n\n## Body\n\n{body}"),
+    )]);
+    let resp = fx.search(&req("excerptverbose", 5));
+    assert_eq!(resp.results[0].path, "Notes/excerpt-long.md");
+    let excerpt = resp.results[0].excerpt.as_ref().unwrap();
+    assert!(excerpt.ends_with('…'), "{excerpt:?}");
+    assert!(excerpt.chars().count() <= sb_search::search::MAX_EXCERPT_CHARS + 1);
+    assert!(std::str::from_utf8(excerpt.as_bytes()).is_ok());
+    assert!(!excerpt.contains('\u{fffd}'));
+}

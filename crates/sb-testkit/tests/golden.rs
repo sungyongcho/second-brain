@@ -290,15 +290,15 @@ fn baseline_aware_size_cases() {
     );
     assert_eq!(
         outcome("create_hard_16001"),
-        (false, size_exceeded.clone(), none.clone(), true)
+        (false, size_exceeded, none.clone(), true)
     );
     assert_eq!(
         outcome("shrink_17000_to_16500"),
-        (true, none.clone(), size_exceeded.clone(), true)
+        (true, none.clone(), none.clone(), true)
     );
     assert_eq!(
         outcome("grow_17000_to_17500"),
-        (false, size_exceeded.clone(), none.clone(), true)
+        (true, none.clone(), none.clone(), true)
     );
     assert_eq!(
         outcome("shrink_17000_to_15000"),
@@ -306,7 +306,7 @@ fn baseline_aware_size_cases() {
     );
     assert_eq!(
         outcome("same_17000_touch"),
-        (true, none.clone(), size_exceeded, true)
+        (true, none.clone(), none, true)
     );
     // The character count is measured in Unicode scalar values of the whole document.
     for c in size {

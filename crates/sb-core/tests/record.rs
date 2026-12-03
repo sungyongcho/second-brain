@@ -701,13 +701,21 @@ fn an_unknown_digest_on_either_side_never_makes_work_unrecorded() {
         }]
     };
     fs::write(app.join("README.md"), "edited\n").unwrap();
-    let env = b.env();
+    let trace = b.dir("standing.trace");
+    let mut env = b.env();
+    env.push(("GIT_TRACE".into(), trace.as_os_str().to_owned()));
     // The acknowledgement did not read its digest: the edits are not held against it.
     let s = standing::assess(&env, &app, &known(Digest::Unknown), Bench::soon()).unwrap();
     assert!(s.recorded, "{s:?}");
     // The acknowledgement was clean: the edits are unrecorded.
     let s = standing::assess(&env, &app, &known(Digest::Clean), Bench::soon()).unwrap();
     assert!(!s.recorded && s.edits_unrecorded);
+    let calls = fs::read_to_string(trace).unwrap();
+    assert!(calls.contains("git status"), "{calls}");
+    assert!(
+        !calls.contains("git log") && !calls.contains("git rev-list"),
+        "{calls}"
+    );
     // The check did not read its digest: nothing is held against the checkout.
     let state = sb_core::record::CheckoutState {
         head: Some(head.clone()),

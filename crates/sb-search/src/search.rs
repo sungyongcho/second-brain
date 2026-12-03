@@ -1,5 +1,6 @@
 //! Stage 1, `search_vault`: the 3-axis hybrid pipeline over one read snapshot, returning
-//! compact previews (never full bodies).
+//! compact previews: metadata and, on the top five hits, a bounded winning-chunk
+//! excerpt of at most 320 Unicode scalar values plus an optional ellipsis.
 //!
 //! 1. Normalize the query; a query with no token returns no result.
 //! 2. Compute the eligible set once ([`crate::eligible`]).
@@ -27,6 +28,10 @@ pub const DEFAULT_LIMIT: usize = 5;
 pub const MAX_LIMIT: usize = 12;
 /// The most outbound links a preview names.
 pub const OUTBOUND_LINKS: usize = 3;
+/// The number of top hits that carry an excerpt.
+pub const EXCERPT_HITS: usize = 5;
+/// The most Unicode scalar values in an excerpt before its ellipsis.
+pub const MAX_EXCERPT_CHARS: usize = 320;
 
 /// The values the `area` filter takes: every layout area, and `root` for the Vault's top level.
 pub fn area_names() -> Vec<&'static str> {
@@ -117,6 +122,8 @@ pub struct Hit {
     pub verified_at: Option<String>,
     pub summary: String,
     pub best_section: Option<Section>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
     pub score: f64,
     pub route: Vec<RouteStep>,
     pub outbound_links: Vec<String>,
@@ -303,8 +310,15 @@ pub fn rank(
     let vectors_used = false;
     let fused = fuse::diversify(fuse::fuse(&lists), req.limit);
     let mut results = Vec::with_capacity(fused.len());
-    for f in &fused {
-        results.push(preview(&tx, f, &chunk_of, &routes, &eligible.notes)?);
+    for (rank, f) in fused.iter().enumerate() {
+        results.push(preview(
+            &tx,
+            f,
+            &chunk_of,
+            &routes,
+            &eligible.notes,
+            rank < EXCERPT_HITS,
+        )?);
     }
     Ok(SearchResponse {
         results,
@@ -330,36 +344,109 @@ fn unsearched(
     Ok(out)
 }
 
-fn section_of(conn: &Connection, chunk: i64) -> rusqlite::Result<Option<Section>> {
+fn section_of(
+    conn: &Connection,
+    chunk: i64,
+    include_text: bool,
+) -> rusqlite::Result<Option<(Section, String)>> {
     conn.query_row(
-        "SELECT breadcrumb, start_line, end_line FROM chunks WHERE id = ?1",
-        [chunk],
+        "SELECT breadcrumb, start_line, end_line, CASE WHEN ?2 THEN text ELSE '' END \
+         FROM chunks WHERE id = ?1",
+        params![chunk, include_text],
         |r| {
-            Ok(Section {
-                breadcrumb: r.get(0)?,
-                start_line: r.get(1)?,
-                end_line: r.get(2)?,
-            })
+            Ok((
+                Section {
+                    breadcrumb: r.get(0)?,
+                    start_line: r.get(1)?,
+                    end_line: r.get(2)?,
+                },
+                r.get(3)?,
+            ))
         },
     )
     .optional()
 }
 
 /// The lead chunk of a note: `ord = 1`, else its first chunk.
-fn lead_section(conn: &Connection, note: i64) -> rusqlite::Result<Option<Section>> {
+fn lead_section(
+    conn: &Connection,
+    note: i64,
+    include_text: bool,
+) -> rusqlite::Result<Option<(Section, String)>> {
     conn.query_row(
-        "SELECT breadcrumb, start_line, end_line FROM chunks WHERE note_id = ?1 \
-         ORDER BY ord = 1 DESC, ord LIMIT 1",
-        [note],
+        "SELECT breadcrumb, start_line, end_line, CASE WHEN ?2 THEN text ELSE '' END \
+         FROM chunks WHERE note_id = ?1 ORDER BY ord = 1 DESC, ord LIMIT 1",
+        params![note, include_text],
         |r| {
-            Ok(Section {
-                breadcrumb: r.get(0)?,
-                start_line: r.get(1)?,
-                end_line: r.get(2)?,
-            })
+            Ok((
+                Section {
+                    breadcrumb: r.get(0)?,
+                    start_line: r.get(1)?,
+                    end_line: r.get(2)?,
+                },
+                r.get(3)?,
+            ))
         },
     )
     .optional()
+}
+
+fn clean_excerpt(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut start = 0;
+    let mut end = lines.len();
+    while start < end && lines[start].trim().is_empty() {
+        start += 1;
+    }
+    while end > start && lines[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    let mut kept = Vec::with_capacity(end - start);
+    let mut blank = false;
+    for line in &lines[start..end] {
+        if line.trim().is_empty() {
+            if blank {
+                continue;
+            }
+            blank = true;
+            kept.push("");
+        } else {
+            blank = false;
+            kept.push(*line);
+        }
+    }
+    let cleaned = kept.join("\n");
+    if cleaned.is_empty() {
+        return None;
+    }
+    Some(cap_excerpt(&cleaned))
+}
+
+fn cap_excerpt(text: &str) -> String {
+    if text.chars().count() <= MAX_EXCERPT_CHARS {
+        return text.to_owned();
+    }
+    let byte_cap = text
+        .char_indices()
+        .nth(MAX_EXCERPT_CHARS)
+        .map_or(text.len(), |(i, _)| i);
+    let prefix = &text[..byte_cap];
+    let mut cut = byte_cap;
+    if let Some((at, _)) = prefix
+        .char_indices()
+        .rev()
+        .take(80)
+        .find(|(_, c)| c.is_whitespace())
+        && at > 0
+    {
+        cut = at;
+    }
+    let mut out = prefix[..cut].trim_end().to_owned();
+    if out.is_empty() {
+        out = prefix.trim_end().to_owned();
+    }
+    out.push('…');
+    out
 }
 
 /// Up to [`OUTBOUND_LINKS`] distinct eligible documents a note links to, in link order.
@@ -386,6 +473,7 @@ fn preview(
     chunk_of: &HashMap<(Lane, i64), i64>,
     routes: &HashMap<i64, Vec<RouteStep>>,
     eligible: &IdSet,
+    with_excerpt: bool,
 ) -> Result<Hit, SearchError> {
     let mut hit = conn.query_row(
         "SELECT path, revision, title, role, area, scope, standing, verified_at, summary \
@@ -403,6 +491,7 @@ fn preview(
                 verified_at: r.get(7)?,
                 summary: r.get(8)?,
                 best_section: None,
+                excerpt: None,
                 score: (f.score * 1e6).round() / 1e6,
                 route: Vec::new(),
                 outbound_links: Vec::new(),
@@ -413,11 +502,61 @@ fn preview(
     let chunk = [Lane::Chunks, Lane::Prefix, Lane::Exact, Lane::Vec]
         .iter()
         .find_map(|lane| chunk_of.get(&(*lane, f.note_id)).copied());
-    hit.best_section = match chunk {
-        Some(c) => section_of(conn, c)?,
-        None => lead_section(conn, f.note_id)?,
+    let winning = match chunk {
+        Some(c) => section_of(conn, c, with_excerpt)?,
+        None => lead_section(conn, f.note_id, with_excerpt)?,
     };
+    if let Some((section, text)) = winning {
+        hit.best_section = Some(section);
+        if with_excerpt {
+            hit.excerpt = clean_excerpt(&text);
+        }
+    }
     hit.route = routes.get(&f.note_id).cloned().unwrap_or_default();
     hit.outbound_links = outbound_links(conn, &hit.path, eligible)?;
     Ok(hit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excerpts_trim_and_collapse_blank_lines() {
+        assert_eq!(
+            clean_excerpt("\n\nAlpha\n\n\n\nBeta\n\n"),
+            Some("Alpha\n\nBeta".to_owned())
+        );
+        assert_eq!(clean_excerpt(" \n\t\n"), None);
+    }
+
+    #[test]
+    fn excerpts_cap_scalar_values_and_end_with_an_ellipsis() {
+        let exact = "a".repeat(MAX_EXCERPT_CHARS);
+        assert_eq!(clean_excerpt(&exact), Some(exact));
+        let long = format!("{}{}", "a".repeat(MAX_EXCERPT_CHARS), "b".repeat(20));
+        let excerpt = clean_excerpt(&long).unwrap();
+        assert!(excerpt.ends_with('…'));
+        assert_eq!(excerpt.chars().count(), MAX_EXCERPT_CHARS + 1);
+
+        let unicode = format!(
+            "{}{}{}",
+            "a".repeat(MAX_EXCERPT_CHARS - 2),
+            '\u{10348}',
+            "bbbb"
+        );
+        let excerpt = clean_excerpt(&unicode).unwrap();
+        assert!(excerpt.ends_with('…'));
+        assert!(excerpt.chars().count() <= MAX_EXCERPT_CHARS + 1);
+        assert!(std::str::from_utf8(excerpt.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn excerpts_prefer_a_nearby_whitespace_boundary() {
+        let long = format!("{} {}", "word ".repeat(70), "tail".repeat(100));
+        let excerpt = clean_excerpt(&long).unwrap();
+        assert!(excerpt.ends_with('…'));
+        assert!(!excerpt.trim_end_matches('…').ends_with("wor"));
+        assert!(excerpt.chars().count() <= MAX_EXCERPT_CHARS + 1);
+    }
 }

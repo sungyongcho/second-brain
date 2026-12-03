@@ -21,7 +21,7 @@
 
 Profiles: `read-only`, `full`, `audit`
 
-Stage-1 hybrid search (BM25 lanes, structural graph PPR, optional vectors). Returns compact previews with revision, best_section, route and outbound_links; never full bodies. Follow up with pull_note.
+Stage-1 hybrid search (BM25 lanes, structural graph PPR, optional vectors). Returns compact previews with revision, best_section, route and outbound_links; the top five hits carry bounded winning-chunk excerpts of up to 320 Unicode scalar values plus an optional ellipsis. Follow up with pull_note.
 
 Input schema:
 
@@ -136,21 +136,188 @@ Input schema:
 
 Profiles: `read-only`, `full`, `audit`
 
-Stage-2 reader: a whole document (up to 64 KiB, with revision, committed flag and links), one section by breadcrumb, or a 1-based inclusive line span. Pass the revision from search_vault to detect stale spans.
+Stage-2 reader: a whole document (up to 64 KiB, with revision, committed flag and links), one section by breadcrumb, or a 1-based inclusive line span. Pass either path or pulls for a batch sharing a 64 KiB text budget; include_rules adds the applicable Vault rules. Pass the revision from search_vault to detect stale spans.
 
 Input schema:
 
 ```json
 {
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "known_rules": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "known_rules"
+        ]
+      },
+      "then": {
+        "properties": {
+          "include_rules": {
+            "const": true
+          }
+        },
+        "required": [
+          "include_rules"
+        ]
+      }
+    }
+  ],
+  "oneOf": [
+    {
+      "additionalProperties": false,
+      "properties": {
+        "include_rules": {},
+        "known_rules": {},
+        "path": {},
+        "revision": {}
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "include_rules": {},
+        "known_rules": {},
+        "path": {},
+        "revision": {},
+        "section": {}
+      },
+      "required": [
+        "path",
+        "section"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "end_line": {},
+        "include_rules": {},
+        "known_rules": {},
+        "path": {},
+        "revision": {},
+        "start_line": {}
+      },
+      "required": [
+        "path",
+        "start_line"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "include_rules": {},
+        "known_rules": {},
+        "pulls": {}
+      },
+      "required": [
+        "pulls"
+      ],
+      "type": "object"
+    }
+  ],
   "properties": {
     "end_line": {
       "minimum": 1,
       "type": "integer"
     },
+    "include_rules": {
+      "default": false,
+      "description": "Include applicable Vault rules for the pulled document path(s) in the same response.",
+      "type": "boolean"
+    },
+    "known_rules": {
+      "description": "Rule revisions already read in this task (used when include_rules is true).",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "path": {
       "description": "Vault path, e.g. Notes/topic.md.",
       "type": "string"
+    },
+    "pulls": {
+      "description": "Batch pull requests, each with path and optional revision, section or start_line/end_line pair.",
+      "items": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "path": {},
+              "revision": {}
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "path": {},
+              "revision": {},
+              "section": {}
+            },
+            "required": [
+              "path",
+              "section"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "end_line": {},
+              "path": {},
+              "revision": {},
+              "start_line": {}
+            },
+            "required": [
+              "path",
+              "start_line",
+              "end_line"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "end_line": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "path": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "section": {
+            "type": "string"
+          },
+          "start_line": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "maxItems": 16,
+      "minItems": 1,
+      "type": "array"
     },
     "revision": {
       "description": "Revision from search_vault; a different disk revision refuses as stale.",
@@ -165,9 +332,6 @@ Input schema:
       "type": "integer"
     }
   },
-  "required": [
-    "path"
-  ],
   "type": "object"
 }
 ```

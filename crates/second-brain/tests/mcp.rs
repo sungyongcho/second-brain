@@ -213,6 +213,9 @@ fn a_read_only_stdio_round_trip() {
     assert!(!err);
     assert_eq!(search["results"][0]["path"], "Life/organ-donor-card.md");
     assert_eq!(search["vectors_used"], false);
+    let excerpt = search["results"][0]["excerpt"].as_str().unwrap();
+    assert!(!excerpt.is_empty());
+    assert!(excerpt.chars().count() <= 321);
     let (ambiguous, err) = tool_payload(&responses[3]);
     assert!(err);
     assert_eq!(ambiguous["code"], "ambiguous_section");
@@ -261,6 +264,145 @@ fn rules_batch_matches_the_cli_and_rejects_the_old_shape() {
     let (old, error) = tool_payload(&responses[1]);
     assert!(error);
     assert_eq!(old["code"], "invalid_request");
+}
+
+#[test]
+fn pull_note_batch_and_include_rules_round_trip() {
+    let env = Env::indexed();
+    let first = stdout(&env.run(&["rules", "Notes/a.md"]));
+    let known = first["files"]["PRINCIPAL.md"]["revision"].as_str().unwrap();
+    let (responses, out) = converse(
+        &env,
+        &["--profile", "read-only"],
+        &[
+            call(
+                1,
+                "pull_note",
+                json!({
+                    "pulls": [
+                        {"path": "Notes/search-glossary"},
+                        {"path": "Notes/repeated-headings.md", "section": "Client > Setup"}
+                    ],
+                    "include_rules": true,
+                    "known_rules": [known]
+                }),
+            ),
+            call(
+                2,
+                "pull_note",
+                json!({"path": "Notes/search-glossary.md", "include_rules": true, "known_rules": [known]}),
+            ),
+            call(3, "pull_note", json!({"path": "Notes/search-glossary.md"})),
+        ],
+    );
+    assert!(out.status.success());
+
+    let (batch, error) = tool_payload(&responses[0]);
+    assert!(!error, "{batch}");
+    assert_eq!(batch["status"], "ok");
+    assert_eq!(batch["results"].as_array().unwrap().len(), 2);
+    assert_eq!(batch["results"][0]["status"], "ok");
+    assert_eq!(batch["results"][0]["path"], "Notes/search-glossary.md");
+    assert_eq!(batch["results"][0]["mode"], "full");
+    assert_eq!(batch["results"][1]["status"], "ok");
+    assert_eq!(batch["results"][1]["mode"], "section");
+    assert!(batch.get("truncated").is_none());
+    assert_eq!(
+        batch["rules"]["paths"][0]["path"],
+        "Notes/search-glossary.md"
+    );
+    assert_eq!(
+        batch["rules"]["paths"][1]["path"],
+        "Notes/repeated-headings.md"
+    );
+    assert_eq!(
+        batch["rules"]["files"]["PRINCIPAL.md"],
+        json!({"status":"omitted","revision":known})
+    );
+    assert_eq!(
+        batch["rules"]["files"]["System/rules/shared.md"]["status"],
+        "included"
+    );
+
+    let (single, error) = tool_payload(&responses[1]);
+    assert!(!error, "{single}");
+    assert_eq!(single["status"], "ok");
+    assert_eq!(single["path"], "Notes/search-glossary.md");
+    assert_eq!(
+        single["rules"]["files"]["PRINCIPAL.md"],
+        json!({"status":"omitted","revision":known})
+    );
+
+    let (plain, error) = tool_payload(&responses[2]);
+    assert!(!error, "{plain}");
+    assert_eq!(plain["status"], "ok");
+    assert!(plain.get("rules").is_none(), "{plain}");
+}
+
+#[test]
+fn pull_note_schema_and_handler_validate_the_same_shapes() {
+    let env = Env::indexed();
+    let schema = (second_brain::mcp::TOOLS
+        .iter()
+        .find(|tool| tool.name == "pull_note")
+        .unwrap()
+        .schema)();
+    let config = sb_core::config::Config::from_paths(
+        &env.root(),
+        Some(&env.state.path().join("state")),
+        &sb_core::config::Environment::default(),
+    )
+    .unwrap();
+    let ctx = second_brain::tools::Ctx::new(config, None);
+    let valid = [
+        json!({"path": "Notes/search-glossary.md"}),
+        json!({"path": "Notes/search-glossary.md", "start_line": 3}),
+        json!({"path": "Notes/search-glossary.md", "start_line": 3.0}),
+        json!({"path": "Notes/search-glossary.md", "start_line": 3, "end_line": 3}),
+        json!({"path": "Notes/search-glossary.md", "section": "Terms"}),
+        json!({"pulls": [{"path": "Notes/search-glossary.md"}]}),
+        json!({"pulls": [{"path": "Notes/repeated-headings.md", "section": "Client > Setup"}]}),
+        json!({"pulls": [{"path": "Notes/repeated-headings.md", "start_line": 17, "end_line": 19}]}),
+        json!({"path": "Notes/search-glossary.md", "include_rules": true, "known_rules": ["stale"]}),
+        json!({"path": "Notes/search-glossary.md", "include_rules": false, "known_rules": []}),
+    ];
+    let invalid = [
+        json!({}),
+        json!({"path": "Notes/a.md", "pulls": [{"path": "Notes/b.md"}]}),
+        json!({"pulls": [{"path": "Notes/a.md"}], "revision": "x"}),
+        json!({"pulls": [{"path": "Notes/a.md"}], "section": "A"}),
+        json!({"pulls": [{"path": "Notes/a.md"}], "start_line": 1}),
+        json!({"pulls": [{"path": "Notes/a.md"}], "end_line": 1}),
+        json!({"pulls": [{"path": "Notes/a.md", "start_line": 1}]}),
+        json!({"pulls": [{"path": "Notes/a.md", "end_line": 2}]}),
+        json!({"pulls": [{"path": "Notes/a.md", "section": "A", "start_line": 1, "end_line": 1}]}),
+        json!({"path": "Notes/a.md", "end_line": 2}),
+        json!({"path": "Notes/a.md", "section": "A", "start_line": 1, "end_line": 1}),
+        json!({"path": "Notes/a.md", "known_rules": ["stale"]}),
+        json!({"path": "Notes/a.md", "include_rules": false, "known_rules": ["stale"]}),
+        json!({"pulls": []}),
+        json!({"path": "Notes/a.md", "start_line": 0}),
+    ];
+    for args in valid {
+        assert_eq!(
+            second_brain::schema::check(&schema, &args),
+            Ok(()),
+            "schema rejected valid shape {args}"
+        );
+        let outcome = second_brain::mcp::call_pull(&ctx, args.as_object().unwrap());
+        assert!(outcome.is_ok(), "handler rejected valid shape {args}");
+    }
+    for args in invalid {
+        assert!(
+            second_brain::schema::check(&schema, &args).is_err(),
+            "schema accepted invalid shape {args}"
+        );
+        let outcome = second_brain::mcp::call_pull(&ctx, args.as_object().unwrap());
+        let Err(err) = outcome else {
+            panic!("handler accepted invalid shape {args}")
+        };
+        assert_eq!(err.code, "invalid_request", "{args}: {}", err.detail);
+    }
 }
 
 #[test]

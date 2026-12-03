@@ -24,7 +24,10 @@ pub mod vectors;
 
 pub use crate::eligible::Filters;
 pub use crate::graph::{GraphCache, GraphSummary};
-pub use crate::pull::{PullOutcome, PullRefusal, PullRequest, Pulled, pull_note};
+pub use crate::pull::{
+    MAX_BATCH_BYTES, MAX_BATCH_PULLS, PullBatch, PullBatchItem, PullOutcome, PullRefusal,
+    PullRequest, Pulled, pull_note, pull_notes,
+};
 pub use crate::search::{Hit, SearchError, SearchRequest, SearchResponse, Section};
 pub use crate::service::{Services, search_vault};
 

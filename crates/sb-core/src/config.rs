@@ -5,6 +5,7 @@
 //! state_path = "/srv/state"            # optional; $XDG_STATE_HOME/second-brain by default
 //! soft_doc_chars = 8000
 //! max_doc_chars = 16000
+//! # grace_doc_chars = 4000
 //!
 //! [vault.sign_in_providers.Example]    # optional, added to X, Apple ID, Google and GitHub
 //! login = ["Example"]                  # matched where no ASCII letter or digit touches it
@@ -426,6 +427,7 @@ struct Raw {
     state_path: Option<PathBuf>,
     soft_doc_chars: Option<i64>,
     max_doc_chars: Option<i64>,
+    grace_doc_chars: Option<i64>,
     verified_days: Option<i64>,
     stale_slice_days: Option<i64>,
     followup_ttl_days: Option<i64>,
@@ -448,6 +450,7 @@ pub struct Config {
     pub state_path: PathBuf,
     pub soft_doc_chars: usize,
     pub max_doc_chars: usize,
+    pub grace_doc_chars: Option<usize>,
     pub verified_days: u32,
     pub stale_slice_days: u32,
     pub followup_ttl_days: u32,
@@ -498,6 +501,7 @@ impl Environment {
 /// The bounds each number is checked against (inclusive).
 pub const SOFT_DOC_CHARS: (i64, i64) = (1, 1_000_000);
 pub const MAX_DOC_CHARS: (i64, i64) = (1, 1_000_000);
+pub const GRACE_DOC_CHARS: (i64, i64) = (0, crate::documents::size::MAX_GRACE_DOC_CHARS as i64);
 pub const DAYS: (i64, i64) = (1, 36_500);
 pub const CONTEXT_MAX_LOGS: (i64, i64) = (1, 1_000);
 pub const CONTEXT_MAX_BYTES: (i64, i64) = (1_024, 16 * 1024 * 1024);
@@ -617,6 +621,7 @@ impl Config {
                 state_path: state_path.map(Path::to_owned),
                 soft_doc_chars: None,
                 max_doc_chars: None,
+                grace_doc_chars: None,
                 verified_days: None,
                 stale_slice_days: None,
                 followup_ttl_days: None,
@@ -823,6 +828,11 @@ impl Config {
             state_path,
             soft_doc_chars,
             max_doc_chars,
+            grace_doc_chars: raw
+                .grace_doc_chars
+                .map(|n| bounded("grace_doc_chars", Some(n), 0, GRACE_DOC_CHARS))
+                .transpose()?
+                .map(|n| n as usize),
             verified_days: bounded("verified_days", raw.verified_days, 90, DAYS)? as u32,
             stale_slice_days: bounded("stale_slice_days", raw.stale_slice_days, 14, DAYS)? as u32,
             followup_ttl_days: bounded("followup_ttl_days", raw.followup_ttl_days, 7, DAYS)? as u32,
@@ -864,6 +874,7 @@ impl Config {
         let mut rules = JudgeRules {
             soft_doc_chars: self.soft_doc_chars,
             max_doc_chars: self.max_doc_chars,
+            grace_doc_chars: self.grace_doc_chars,
             ..JudgeRules::default()
         };
         for (name, provider) in &self.vault.sign_in_providers {
@@ -908,6 +919,8 @@ mod tests {
             PathBuf::from("/tmp/sb-home/.local/state/second-brain")
         );
         assert_eq!((c.soft_doc_chars, c.max_doc_chars), (8000, 16000));
+        assert_eq!(c.grace_doc_chars, None);
+        assert_eq!(c.judge_rules().unwrap().size_limits().existing_max, 20_000);
         assert_eq!(
             (c.verified_days, c.stale_slice_days, c.followup_ttl_days),
             (90, 14, 7)
@@ -934,6 +947,7 @@ vault_path = "/srv/vault"
 state_path = "/srv/state"
 soft_doc_chars = 4000
 max_doc_chars = 9000
+grace_doc_chars = 1200
 embed = true
 
 [vault.sign_in_providers.Example]
@@ -956,6 +970,8 @@ window = true
         assert!(c.embed && c.governance.gate_all_writes);
         let rules = c.judge_rules().unwrap();
         assert_eq!((rules.soft_doc_chars, rules.max_doc_chars), (4000, 9000));
+        assert_eq!(rules.grace_doc_chars, Some(1200));
+        assert_eq!(rules.size_limits().existing_max, 10_200);
         assert_eq!(rules.providers.len(), 5);
     }
 
@@ -1132,6 +1148,11 @@ organize = false
             err("vault_path = \"/v\"\nstate_path = \"/v/state\"").contains("inside vault_path")
         );
         assert!(err("vault_path = \"/v\"\nmax_doc_chars = 0").contains("outside"));
+        for value in [-1, 1_000_001] {
+            assert!(
+                err(&format!("vault_path = '/v'\ngrace_doc_chars = {value}")).contains("outside")
+            );
+        }
         assert!(err("vault_path = \"/v\"\nsoft_doc_chars = 20000").contains("over max_doc_chars"));
         assert!(err("vault_path = \"/v\"\nverified_days = -1").contains("outside"));
         assert!(err("vault_path = \"/v\"\nunknown = 1").contains("parse"));
@@ -1143,6 +1164,25 @@ organize = false
             Config::parse("vault_path = \"/v\"", &Environment::default()),
             Err(ConfigError::NoStatePath)
         ));
+    }
+
+    #[test]
+    fn existing_size_ceiling_uses_the_configured_or_bounded_default_grace() {
+        for (max, grace, ceiling) in [
+            (1000, None, 1250),
+            (24_000, None, 28_000),
+            (1000, Some(0), 1000),
+            (1000, Some(1_000_000), 1_001_000),
+        ] {
+            let mut text =
+                format!("vault_path = '/v'\nsoft_doc_chars = 100\nmax_doc_chars = {max}\n");
+            if let Some(grace) = grace {
+                text.push_str(&format!("grace_doc_chars = {grace}\n"));
+            }
+            let rules = Config::parse(&text, &env()).unwrap().judge_rules().unwrap();
+            assert_eq!(rules.grace_doc_chars, grace);
+            assert_eq!(rules.size_limits().existing_max, ceiling);
+        }
     }
 
     #[test]

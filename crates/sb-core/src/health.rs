@@ -23,7 +23,7 @@ use serde_json::Value as Json;
 
 use crate::config::Config;
 use crate::documents::paragraphs::DUPLICATE_MIN_CHARS;
-use crate::documents::size::{SizeNotice, SizeReport};
+use crate::documents::size::{SizeLimits, SizeNotice, SizeReport};
 use crate::documents::{Code, FileKind, SliceState, place};
 use crate::session;
 use crate::turn::{CoreOptions, held_saves};
@@ -187,15 +187,20 @@ pub(crate) fn report_with_followups(
     if let (Some(search), true) = (&view.search, view.index.index_ready) {
         persisted_errors(search, view, owner.as_deref(), &mut errors)?;
         persisted_advisories(search, settings, now, owner.as_deref(), &mut advisories)?;
-        let sizes = document_sizes(search, settings.soft_doc_chars, owner.as_deref())?;
+        let limits = SizeLimits::new(
+            settings.soft_doc_chars,
+            settings.max_doc_chars,
+            settings.grace_doc_chars,
+        );
+        let sizes = document_sizes(search, limits, owner.as_deref(), &mut errors)?;
         information = sizes.information;
         let opts = crate::organize::OrganizeOptions::from_settings(settings);
         let mut splits = crate::organize::ReservedSplitPaths::default();
         for size in sizes.advisories {
-            let detail = size.measurement();
+            let detail = size.advisory_measurement(limits);
             let mut next_step = size.detail;
             if include_split_hints
-                && let Some(plan) = splits.analyze_split(search, &size.path, opts, None)?
+                && let Some(plan) = splits.analyze_split(search, &size.path, opts)?
                 && let Some(hint) = plan.extraction_hint()
             {
                 next_step.push(' ');
@@ -349,8 +354,9 @@ fn persisted_errors(
         },
     )?;
     for (path, _severity, code, detail, next) in rows {
-        // Unresolved links are reported from the edges, one finding per link.
-        if code == Code::LinkUnresolved.as_str() {
+        // Links are reported from edges. Size is judged from the indexed count with the
+        // current limits, including on an index-only read after a configuration change.
+        if code == Code::LinkUnresolved.as_str() || code == Code::SizeExceeded.as_str() {
             continue;
         }
         let kind = if code == Code::LeadMissing.as_str() {
@@ -548,8 +554,9 @@ fn persisted_errors(
 
 fn document_sizes(
     search: &Connection,
-    soft_limit: usize,
+    limits: SizeLimits,
     owner: Option<&str>,
+    errors: &mut Vec<Finding>,
 ) -> Result<SizeReport, QueryError> {
     let mut sizes = SizeReport::default();
     let (lo, hi) = path_bounds(owner);
@@ -558,7 +565,7 @@ fn document_sizes(
         "SELECT n.path, n.char_count, c.text FROM notes n \
          LEFT JOIN chunks c ON c.note_id = n.id AND c.ord = 0 \
          WHERE n.path >= ?1 AND n.path < ?2 AND n.char_count > ?3 ORDER BY n.path",
-        rusqlite::params![&lo, &hi, soft_limit as i64],
+        rusqlite::params![&lo, &hi, limits.soft as i64],
         |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -568,8 +575,19 @@ fn document_sizes(
         },
     )?;
     for (path, chars, header) in rows {
+        if let Some(problem) =
+            crate::documents::lint::measured_size_problem(&path, chars, limits.existing_max)
+        {
+            errors.push(Finding {
+                kind: "document_problem".into(),
+                detail: format!("{}: {}", problem.code, problem.detail),
+                next_step: crate::index::sync::finding_next_step(&problem).into(),
+                code: Some(problem.code.as_str().into()),
+                paths: vec![path.clone()],
+            });
+        }
         let placed = place(&path).map_err(|e| QueryError::InvalidPath(e.to_string()))?;
-        sizes.check(placed.role(), &path, header.as_ref(), chars, soft_limit);
+        sizes.check(placed.role(), &path, header.as_ref(), chars, limits, true);
     }
     Ok(sizes)
 }

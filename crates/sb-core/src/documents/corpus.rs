@@ -239,6 +239,14 @@ impl Corpus {
     /// The corpus with each written path at its new reading, and each path mapped to `None`
     /// removed.
     pub fn replace(&self, written: &BTreeMap<String, Option<Arc<Reading>>>) -> Corpus {
+        self.replace_existing(written, |path| self.exists(path))
+    }
+
+    fn replace_existing(
+        &self,
+        written: &BTreeMap<String, Option<Arc<Reading>>>,
+        existed_before: impl Fn(&str) -> bool,
+    ) -> Corpus {
         let mut readings = self.readings.clone();
         let mut others = self.others.clone();
         for (path, item) in written {
@@ -265,6 +273,7 @@ impl Corpus {
                 tracked: self.tracked.clone(),
             },
             self.rules.clone(),
+            existed_before,
         )
     }
 }
@@ -321,20 +330,23 @@ fn judged(
     unreadable: BTreeSet<String>,
     listing: Listing,
     rules: Arc<JudgeRules>,
+    existed_before: impl Fn(&str) -> bool,
 ) -> Corpus {
     let Listing {
         closed,
         hidden,
         tracked,
     } = listing;
+    let limits = rules.size_limits();
     let own: BTreeMap<String, Vec<Problem>> = readings
         .iter()
         .map(|(path, r)| {
-            let found = match r.as_ref() {
-                Reading::Rejected(r) => r.problems.clone(),
-                Reading::Document(d) => lint::document_problems(d, &rules),
+            let max = if existed_before(path) {
+                limits.existing_max
+            } else {
+                limits.max
             };
-            (path.clone(), found)
+            (path.clone(), lint::reading_problems(r, max))
         })
         .collect();
     let names: BTreeSet<String> = readings
@@ -473,6 +485,7 @@ pub fn survey_listing(
             tracked,
         },
         rules,
+        |_| true,
     )
 }
 
@@ -626,7 +639,14 @@ pub(crate) fn check_candidate_with_blanks(
         written.insert(path, data.as_ref().map(|d| Arc::new(reading(placed, d))));
     }
 
-    let mut after = corpus.replace(&written);
+    // A move carries the source document and its standing to the destination.
+    let moved_to: BTreeSet<&str> = moves
+        .iter()
+        .filter(|(from, _)| corpus.exists(from) && matches!(written.get(*from), Some(None)))
+        .map(|(_, to)| to.as_str())
+        .collect();
+    let existed_before = |path: &str| corpus.exists(path) || moved_to.contains(path);
+    let mut after = corpus.replace_existing(&written, existed_before);
     let previously_isolated = super::isolation::in_corpus(corpus);
     for path in super::isolation::in_corpus(&after) {
         let edited = written.contains_key(&path)
@@ -646,14 +666,28 @@ pub(crate) fn check_candidate_with_blanks(
 
     if !blanked.is_empty() {
         for path in blanked {
-            // Blanking keeps a physical file in its parts folder, even if the same
-            // request drops its entry from the parent's list.
-            if super::path::part_location(path).is_some() {
-                problems.extend(after.problems.get(path).into_iter().flatten().cloned());
-            }
+            // The blank bytes are still published. Check their size and, for a rule
+            // part, its membership even if the request also edits the parent's list.
+            let part = super::path::part_location(path).is_some();
+            let prior = stood(corpus.problems.get(path).into_iter().flatten());
+            problems.extend(
+                after
+                    .problems
+                    .get(path)
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| {
+                        if p.code == Code::SizeExceeded {
+                            !existing(p, &prior)
+                        } else {
+                            part
+                        }
+                    })
+                    .cloned(),
+            );
             written.insert(path.clone(), None);
         }
-        after = corpus.replace(&written);
+        after = corpus.replace_existing(&written, existed_before);
     }
     problems.extend(removed_twins(corpus, &after, &written));
     for (path, successor) in successors {
@@ -803,7 +837,8 @@ pub(crate) fn check_candidate_with_blanks(
             doc.path(),
             Some(&doc.header),
             doc.chars(),
-            corpus.rules.soft_doc_chars,
+            corpus.rules.size_limits(),
+            existed_before(doc.path()),
         );
     }
     let deleted = written

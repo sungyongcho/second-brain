@@ -24,12 +24,9 @@ mod bulk;
 mod doctor;
 mod gate;
 mod hook;
-mod mcp;
 mod project;
 mod record;
-mod schema;
 mod starter;
-mod tools;
 
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -44,6 +41,7 @@ use sb_core::proposals;
 use sb_core::session;
 use sb_core::turn::{ApprovedVia, Core, CoreOptions, Faults, Outcome, Refusal, RefusalCode};
 use sb_search::{Filters, PullRequest, SearchRequest};
+use second_brain::{mcp, tools};
 use serde_json::{Value as Json, json};
 
 use crate::tools::{Ctx, Failure, Output, to_json, with_status};
@@ -334,7 +332,7 @@ enum Command {
         #[arg(long, value_name = "REVISION")]
         known: Vec<String>,
     },
-    /// Stage-1 hybrid search: compact previews, never full bodies.
+    /// Stage-1 hybrid search: compact previews with bounded excerpts on the top five hits.
     Search {
         /// The query (several words are joined with spaces).
         #[arg(required = true, num_args = 1..)]
@@ -360,19 +358,27 @@ enum Command {
         #[arg(long)]
         role: Option<String>,
     },
-    /// Stage-2 reader: a whole document, one section, or a line span.
+    /// Stage-2 reader: whole documents, one section, or a line span.
     #[command(alias = "read")]
     Pull {
-        path: String,
-        /// Refuse as stale when the disk holds another revision.
+        /// One path for a single pull; several paths for a batch.
+        #[arg(required = true, num_args = 1..)]
+        paths: Vec<String>,
+        /// Refuse as stale when the disk holds another revision (single-path pulls only).
         #[arg(long)]
         revision: Option<String>,
-        /// A heading breadcrumb such as "Server > Setup".
+        /// A heading breadcrumb such as "Server > Setup" (single-path pulls only).
         #[arg(long, conflicts_with = "lines")]
         section: Option<String>,
-        /// A 1-based inclusive line span, `A:B`.
+        /// A 1-based inclusive line span, `A:B` (single-path pulls only).
         #[arg(long, value_name = "A:B", value_parser = parse_lines)]
         lines: Option<(usize, usize)>,
+        /// Include the applicable Vault rules in the same response.
+        #[arg(long)]
+        include_rules: bool,
+        /// A rule revision already read in this task (repeatable; needs --include-rules).
+        #[arg(long, value_name = "REV")]
+        known_rule: Vec<String>,
     },
     /// Serve the tools over stdio (MCP, JSON-RPC 2.0).
     Mcp {
@@ -1034,19 +1040,61 @@ fn read_tool(ctx: &Ctx, command: &Command) -> Result<Output, Failure> {
             },
         ),
         Command::Pull {
-            path,
+            paths,
             revision,
             section,
             lines,
-        } => tools::pull(
-            ctx,
-            &PullRequest {
-                path: path.clone(),
-                revision: revision.clone(),
-                section: section.clone(),
-                lines: *lines,
-            },
-        ),
+            include_rules,
+            known_rule,
+        } => {
+            if let Some((first, last)) = lines {
+                if *first == 0 {
+                    return Err(Failure::new(
+                        "invalid_request",
+                        "start_line must be at least 1",
+                    ));
+                }
+                if last < first {
+                    return Err(Failure::new(
+                        "invalid_request",
+                        "end_line must be at least start_line",
+                    ));
+                }
+            }
+            if !include_rules && !known_rule.is_empty() {
+                return Err(Failure::new(
+                    "invalid_request",
+                    "--known-rule requires --include-rules",
+                ));
+            }
+            if paths.len() == 1 {
+                let req = PullRequest {
+                    path: paths[0].clone(),
+                    revision: revision.clone(),
+                    section: section.clone(),
+                    lines: *lines,
+                };
+                return if *include_rules {
+                    tools::pull_with_rules(ctx, &req, true, known_rule)
+                } else {
+                    tools::pull(ctx, &req)
+                };
+            }
+            if revision.is_some() || section.is_some() || lines.is_some() {
+                return Err(Failure::new(
+                    "invalid_request",
+                    "--section, --lines and --revision apply to one path only; use the MCP pulls array or pull paths individually",
+                ));
+            }
+            let reqs: Vec<PullRequest> = paths
+                .iter()
+                .map(|path| PullRequest {
+                    path: path.clone(),
+                    ..PullRequest::default()
+                })
+                .collect();
+            tools::pull_batch(ctx, &reqs, *include_rules, known_rule)
+        }
         _ => unreachable!("not a read tool"),
     }
 }

@@ -2686,18 +2686,7 @@
       "expected": {
         "accepted": true,
         "problems": [],
-        "existing": [
-          {
-            "code": "size_exceeded",
-            "effect": "block",
-            "path": "Notes/sized.md",
-            "line": null,
-            "field": null,
-            "constraint": null,
-            "quantity": 16500,
-            "detail": "16,500 characters, over 16,000"
-          }
-        ],
+        "existing": [],
         "reported": [],
         "approvals": {},
         "soft_advisory": true
@@ -2743,19 +2732,8 @@
       "moves": {},
       "started": {},
       "expected": {
-        "accepted": false,
-        "problems": [
-          {
-            "code": "size_exceeded",
-            "effect": "block",
-            "path": "Notes/sized.md",
-            "line": null,
-            "field": null,
-            "constraint": null,
-            "quantity": 17500,
-            "detail": "17,500 characters, over 16,000"
-          }
-        ],
+        "accepted": true,
+        "problems": [],
         "existing": [],
         "reported": [],
         "approvals": {},
@@ -2852,18 +2830,7 @@
       "expected": {
         "accepted": true,
         "problems": [],
-        "existing": [
-          {
-            "code": "size_exceeded",
-            "effect": "block",
-            "path": "Notes/sized.md",
-            "line": null,
-            "field": null,
-            "constraint": null,
-            "quantity": 17000,
-            "detail": "17,000 characters, over 16,000"
-          }
-        ],
+        "existing": [],
         "reported": [],
         "approvals": {},
         "soft_advisory": true

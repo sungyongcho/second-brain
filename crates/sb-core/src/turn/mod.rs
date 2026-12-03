@@ -54,7 +54,8 @@ use crate::documents::lint::PLAN_WORK;
 use crate::documents::size::SizeNotice;
 use crate::documents::text::blank_payload;
 use crate::documents::{
-    ApprovalKind, Document, Effect, JudgeRules, Reading, Role, link_occurrences, parse, place,
+    ApprovalKind, Code, Document, Effect, JudgeRules, Problem, Reading, Role, link_occurrences,
+    parse, place,
 };
 use crate::fs_exchange::{Support, probe};
 use crate::git::{
@@ -70,7 +71,8 @@ use crate::record::{
 use crate::session::{self, ProcSource, SessionIdentity};
 use crate::sqlite::check_sqlite_floor;
 use crate::storage::{Db, Storage, StorageError, vault_id, with_immediate_tx};
-use crate::vault::{Vault, VaultError, revision};
+use crate::vault::{MAX_FILE_BYTES, Vault, VaultError, revision};
+use crate::wording::thousands;
 
 /// How long step 12 may take.
 pub const METRICS_DEADLINE: Duration = crate::metrics::DEADLINE;
@@ -908,6 +910,37 @@ impl Core {
             .paths(dirty_sources)));
         }
 
+        // No commit may hold a file the Vault reader refuses: the byte cap is hard, unlike the
+        // configurable character measure, and applies to caller writes and automatic rewrites.
+        let oversized: Vec<Problem> = composed
+            .changes
+            .iter()
+            .filter_map(|(path, data)| {
+                let bytes = data.as_ref()?;
+                (bytes.len() as u64 > MAX_FILE_BYTES).then(|| {
+                    Problem::new(
+                        Code::SizeExceeded,
+                        path,
+                        format!(
+                            "{} bytes, over {} bytes",
+                            thousands(bytes.len()),
+                            thousands(MAX_FILE_BYTES as usize)
+                        ),
+                    )
+                    .quantity(bytes.len())
+                })
+            })
+            .collect();
+        if !oversized.is_empty() {
+            let mut refusal = Refusal::new(
+                RefusalCode::Judged,
+                "the change set writes a document over the 1,048,576-byte file limit",
+            )
+            .paths(oversized.iter().map(|p| p.path.clone()));
+            refusal.problems = oversized;
+            return Ok(Err(refusal));
+        }
+
         // Blanking a non-empty document is a deletion in disguise: the judge and governance see
         // it as one, while the commit keeps the blank bytes the caller sent. Only valid text is
         // blank: a payload with a forbidden character is judged as text and refused.
@@ -1454,12 +1487,12 @@ impl Core {
         }
 
         let mut advisories = Vec::new();
-        let mut split_hints = Vec::new();
+        let limits = self.opts.rules.size_limits();
         for size in &verdict.size.advisories {
             advisories.push(Advisory {
                 code: "doc_soft_limit".into(),
                 path: size.path.clone(),
-                detail: format!("{} {}", size.measurement(), size.detail),
+                detail: format!("{} {}", size.advisory_measurement(limits), size.detail),
             });
         }
         advisories.extend(
@@ -1499,33 +1532,11 @@ impl Core {
                 time,
                 trailers: trailers.clone(),
             };
-            let mut enriched = advisories.clone();
-            let mut hints = Vec::new();
-            let mut splits = crate::organize::ReservedSplitPaths::default();
-            let opts =
-                crate::organize::OrganizeOptions::from_soft_limit(self.opts.rules.soft_doc_chars);
-            for advisory in enriched.iter_mut().take(verdict.size.advisories.len()) {
-                let bytes = composed
-                    .changes
-                    .iter()
-                    .find(|(path, _)| path == &advisory.path)
-                    .and_then(|(_, data)| data.as_deref());
-                if let Some(bytes) = bytes
-                    && let Ok(Some(plan)) =
-                        splits.analyze_split(&search, &advisory.path, opts, Some(&revision(bytes)))
-                {
-                    if let Some(hint) = plan.extraction_hint() {
-                        advisory.detail.push(' ');
-                        advisory.detail.push_str(hint);
-                    }
-                    hints.push(plan);
-                }
-            }
             let settling = [Settling {
                 commit: core_commit,
                 paths: named.clone(),
                 receipt: Some(
-                    serde_json::json!({"advisories": enriched, "information": verdict.size.information, "split_hints": hints, "held_saves": held}).to_string(),
+                    serde_json::json!({"advisories": advisories, "information": verdict.size.information, "held_saves": held}).to_string(),
                 ),
             }];
             match settle(
@@ -1537,8 +1548,6 @@ impl Core {
                 None,
             ) {
                 Ok(_) => {
-                    advisories = enriched;
-                    split_hints = hints;
                     if let Err(e) = self.repo.update_ref(SETTLED_REF, &commit, None) {
                         pending.push(format!("{SETTLED_REF}: {e}"));
                     }
@@ -1566,7 +1575,7 @@ impl Core {
             commit_sha: commit,
             changed_paths,
             advisories,
-            split_hints,
+            split_hints: Vec::new(),
             information: verdict.size.information,
             replayed: false,
             rewritten: composed.rewritten,

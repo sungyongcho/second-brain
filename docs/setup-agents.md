@@ -164,10 +164,10 @@ reads (`AGENTS.md`, `CLAUDE.md` or Cursor rules) if the block is missing.
 
 - Second Brain (the second-brain MCP tools) is the durable memory of every project. Keep
   nothing a later session needs in a client's own memory.
-- At the start of work on a project, call `context` with the project owner (for example
-  `Projects/billing`). Before answering from what you remember about a project, read it:
-  `search_vault`, then `pull_note`; never guess a revision. To enumerate an area or folder, page through
-  `list_documents`.
+- At project start, call `context` for the owner (for example `Projects/billing`) only if the
+  session-start hook did not list the owner's running work and open plans. Before answering
+  from memory, use `search_vault`, then `pull_note`. Read the revision before writing. To
+  enumerate an area or folder, page through `list_documents`.
 - When a task ends, record once what the project must remember: a decision and its reason, a
   change and where it stands, a fact that will be needed again. Do not record what the
   repository itself says.

@@ -167,11 +167,14 @@ pub fn assess(
     deadline: Instant,
 ) -> Result<Standing, ProbeError> {
     let state = probe::read_state(env, checkout, deadline.min(Instant::now() + STATE_READ))?;
-    let Some(head) = &state.head else {
-        return Ok(judge(&state, marks, 0, Vec::new()));
+    let (count, first) = if let Some(head) = &state.head
+        && !marks.iter().rev().any(|m| &m.commit == head)
+    {
+        let acknowledged = marks.iter().map(|m| m.commit.clone()).collect();
+        unrecorded(env, checkout, head, &acknowledged, &[], deadline)?
+    } else {
+        (0, Vec::new())
     };
-    let acknowledged: BTreeSet<String> = marks.iter().map(|m| m.commit.clone()).collect();
-    let (count, first) = unrecorded(env, checkout, head, &acknowledged, &[], deadline)?;
     Ok(judge(&state, marks, count, first))
 }
 

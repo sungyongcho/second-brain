@@ -24,7 +24,10 @@ pub const PLAN_WORK: [Role; 3] = [Role::Todo, Role::Plan, Role::Slice];
 
 /// `size_exceeded` when a text is longer than `max` Unicode scalar values.
 pub fn size_problem(path: &str, text: &str, max: usize) -> Option<Problem> {
-    let chars = text.chars().count();
+    measured_size_problem(path, text.chars().count(), max)
+}
+
+pub(crate) fn measured_size_problem(path: &str, chars: usize, max: usize) -> Option<Problem> {
     (chars > max).then(|| {
         Problem::new(
             Code::SizeExceeded,
@@ -365,12 +368,16 @@ fn markdown_links(doc: &Document) -> Vec<Problem> {
 
 /// The problems a document has by itself.
 pub fn document_problems(doc: &Document, rules: &JudgeRules) -> Vec<Problem> {
+    document_problems_at_limit(doc, rules.max_doc_chars)
+}
+
+fn document_problems_at_limit(doc: &Document, max: usize) -> Vec<Problem> {
     let mut found = fields(doc);
     if doc.role() == Role::Rules {
         found.extend(super::rule_parts::listed(doc.path(), &doc.header).problems);
     }
     found.extend(body_problems(doc));
-    found.extend(size_problem(doc.path(), &doc.text, rules.max_doc_chars));
+    found.extend(size_problem(doc.path(), &doc.text, max));
     found.extend(markdown_links(doc));
     found
 }
@@ -565,6 +572,19 @@ fn held(corpus: &Corpus, doc: &Document) -> Vec<Problem> {
     found
 }
 
+pub(super) fn reading_problems(reading: &Reading, max: usize) -> Vec<Problem> {
+    match reading {
+        Reading::Document(doc) => document_problems_at_limit(doc, max),
+        Reading::Rejected(r) => {
+            let mut found = r.problems.clone();
+            if let Some(text) = &r.text {
+                found.extend(size_problem(&r.place.path, text, max));
+            }
+            found
+        }
+    }
+}
+
 /// The REJECT and BLOCK problems of a file's own reading, without the corpus; for a Markdown file
 /// that is not a document, its size.
 pub fn own_problems(path: &str, data: &[u8], rules: &JudgeRules) -> Vec<Problem> {
@@ -573,17 +593,7 @@ pub fn own_problems(path: &str, data: &[u8], rules: &JudgeRules) -> Vec<Problem>
         Err(e) => return vec![Problem::new(Code::PathSyntax, path, e.to_string())],
     };
     if placed.kind == FileKind::Document {
-        let found = match reading(placed, data) {
-            Reading::Document(doc) => document_problems(&doc, rules),
-            Reading::Rejected(r) => {
-                let mut found = r.problems;
-                if let Some(text) = &r.text {
-                    found.extend(size_problem(path, text, rules.max_doc_chars));
-                }
-                found
-            }
-        };
-        return found
+        return reading_problems(&reading(placed, data), rules.max_doc_chars)
             .into_iter()
             .filter(|p| p.effect() != Effect::Report)
             .collect();

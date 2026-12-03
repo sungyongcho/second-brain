@@ -312,13 +312,17 @@ fn stop_honours_the_clients_flag_and_stays_silent_elsewhere() {
     let repo = project(&sb);
     commit(&sb, &repo, "a.rs", "Add a");
 
-    // The client is already continuing because of a stop hook: the turn ends.
-    passed(&piped(
-        stop_cmd(&sb, &repo, &[]),
-        &stop_input("session-a", true),
-    ));
+    // A continuation in refusal mode skips the assessment, including its Git calls.
+    let trace = sb.root().join("continuation.trace");
+    let mut cmd = stop_cmd(&sb, &repo, &[]);
+    cmd.env("GIT_TRACE", &trace);
+    passed(&piped(cmd, &stop_input("session-a", true)));
+    assert!(!trace.exists());
     // That stop was not a refusal: the next one, outside a continuation, is.
-    blocked(&stop(&sb, &repo, "session-a"));
+    let mut cmd = stop_cmd(&sb, &repo, &[]);
+    cmd.env("GIT_TRACE", &trace);
+    blocked(&piped(cmd, &stop_input("session-a", false)));
+    assert!(fs::read_to_string(trace).unwrap().contains("git status"));
 
     // Outside a registered repository: nothing, in a repository no hub lists, in a plain
     // directory and in the Vault itself.
@@ -413,9 +417,12 @@ fn a_gate_set_to_warn_or_off_never_refuses() {
     commit(&sb, &repo, "a.rs", "Add a");
 
     set_gates(&sb, "warn", "refuse");
-    for _ in 0..2 {
+    for active in [false, true] {
         // The warning is no refusal, so it is not remembered either: it shows each time.
-        let warning = warned(&stop(&sb, &repo, "session-a"));
+        let warning = warned(&piped(
+            stop_cmd(&sb, &repo, &[]),
+            &stop_input("session-a", active),
+        ));
         assert!(warning.contains("1 commit is unrecorded"), "{warning}");
     }
     let out = piped(

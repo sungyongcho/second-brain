@@ -2,6 +2,7 @@
 //! session about to author a document of that role.
 
 use super::roles::{FIELD_NAMES, Field, LEAD_MAX_CHARS, PERSON_STATUS, model};
+use super::size::SizeLimits;
 use super::types::{ApprovalKind, Role};
 
 /// Where documents of a role live.
@@ -32,7 +33,7 @@ fn meaning(role: Role, field: &Field) -> &'static str {
         ("auth_account", _) => "the account this one signs in through",
         ("distinct_from", _) => "the accounts this one must not be confused with",
         ("kept_whole", _) => {
-            "why the note is kept whole. With a reason, health reports its size as information"
+            "why the note is kept whole. Up to the new-document limit, health reports its soft-limit notice as information"
         }
         ("verified", _) => "when the content was last checked against its sources",
         _ => "a machine-read field",
@@ -67,15 +68,14 @@ fn article(word: &str) -> String {
 
 /// The card of a role, with the soft and hard document size bounds.
 pub fn card(role: Role, soft_doc_chars: usize, max_doc_chars: usize) -> String {
-    card_for(role, "", soft_doc_chars, max_doc_chars)
+    card_for(
+        role,
+        "",
+        SizeLimits::new(soft_doc_chars, max_doc_chars, None),
+    )
 }
 
-pub(crate) fn card_for(
-    role: Role,
-    path: &str,
-    soft_doc_chars: usize,
-    max_doc_chars: usize,
-) -> String {
+pub(crate) fn card_for(role: Role, path: &str, limits: SizeLimits) -> String {
     let m = model(role);
     let mut lines = vec![
         format!("# Role: {}", role.as_str()),
@@ -172,11 +172,21 @@ pub(crate) fn card_for(
         lines.push(format!("- `## {s}`, optional."));
     }
     lines.push(format!(
-        "- At most {} characters, frontmatter included. The soft limit is {} characters. {}",
-        thousands(max_doc_chars),
-        thousands(soft_doc_chars),
+        "- New documents may contain at most {} characters, frontmatter included. The soft limit is {} characters. {}",
+        thousands(limits.max),
+        thousands(limits.soft),
         super::size::card_text(role, path)
     ));
+    if limits.existing_max > limits.max {
+        lines.push(format!(
+            "- Existing documents may grow to {} characters. Above the new-document limit, \
+             writes in this grace band receive a split advisory. Above the ceiling, an edit \
+             must preserve or reduce the character count.",
+            thousands(limits.existing_max)
+        ));
+    } else {
+        lines.push("- Existing documents above the new-document limit may only stay the same size or shrink.".into());
+    }
     lines.push(String::new());
     lines.push("## Needs approval".to_owned());
     lines.push(String::new());
@@ -209,7 +219,8 @@ mod tests {
             assert_eq!(a, card(role, 8000, 16000));
             assert!(a.starts_with(&format!("# Role: {}\n", role.as_str())));
             assert!(a.contains("- deletion: deleting or retiring the document."));
-            assert!(a.contains("At most 16,000 characters"));
+            assert!(a.contains("New documents may contain at most 16,000 characters"));
+            assert!(a.contains("Existing documents may grow to 20,000 characters"));
             assert!(a.contains("The soft limit is 8,000 characters"));
         }
         let slice = card(Role::Slice, 8000, 16000);

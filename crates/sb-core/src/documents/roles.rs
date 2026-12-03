@@ -289,8 +289,10 @@ pub fn default_providers() -> Vec<SignInProvider> {
 pub struct JudgeRules {
     /// Above this many characters a written document draws a soft advisory.
     pub soft_doc_chars: usize,
-    /// Above this many characters a document is `size_exceeded`.
+    /// Maximum size of a newly created document.
     pub max_doc_chars: usize,
+    /// Additional characters allowed when updating an existing document.
+    pub grace_doc_chars: Option<usize>,
     pub providers: Vec<SignInProvider>,
 }
 
@@ -299,12 +301,21 @@ impl Default for JudgeRules {
         JudgeRules {
             soft_doc_chars: 8000,
             max_doc_chars: 16000,
+            grace_doc_chars: None,
             providers: default_providers(),
         }
     }
 }
 
 impl JudgeRules {
+    pub(crate) fn size_limits(&self) -> super::size::SizeLimits {
+        super::size::SizeLimits::new(
+            self.soft_doc_chars,
+            self.max_doc_chars,
+            self.grace_doc_chars,
+        )
+    }
+
     /// The providers other than the account's own service that its `login_method` signs in
     /// through.
     pub fn other_providers(

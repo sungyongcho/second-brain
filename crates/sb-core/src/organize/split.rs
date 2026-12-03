@@ -19,6 +19,13 @@ pub(super) fn framing(heading: &str) -> bool {
         "Done When",
         "State Changes",
         "Current Configuration",
+        "Configuration",
+        "Observed State",
+        "Operations",
+        "Current State",
+        "Status",
+        "Background",
+        "Context",
     ]
     .iter()
     .any(|s| heading.eq_ignore_ascii_case(s))
@@ -428,14 +435,14 @@ fn destination(note: &Note, names: &Names) -> (String, Role, SplitStrategy) {
         }
         _ => {
             let topic = format!("{}/{}", note.folder, numbered(&note.stem, 1, ""));
+            let child = format!("{topic}/topic.md");
             let dir = if note
                 .folder
                 .rsplit('/')
                 .next()
                 .is_some_and(|p| fold_name(p) == fold_name(&note.stem))
-                || names.dirs.contains_key(&fold_name(&topic))
-                || !names.usable_parents(&format!("{topic}/topic.md"))
-                || !place(&format!("{topic}/topic.md"))
+                || !names.usable_parents(&child)
+                || !place(&child)
                     .is_ok_and(|p| p.role == Some(Role::Note) && p.scope() == note.scope)
             {
                 note.folder.clone()

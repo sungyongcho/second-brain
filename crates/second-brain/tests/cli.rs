@@ -495,6 +495,85 @@ fn a_config_file_and_the_default_location_work() {
 }
 
 #[test]
+fn a_grace_override_updates_health_role_cards_and_the_write_limit() {
+    let env = Env::corpus();
+    let path = "Projects/acme-api/source.md";
+    let mut source = String::from(
+        "---\nkept_whole: Original record\n---\n# Source\n\nSource for [[PRINCIPAL]].\n\n",
+    );
+    source.push_str(&"x".repeat(16_300 - source.len()));
+    fs::write(env.root().join(path), &source).unwrap();
+    env.vault.git(&["add", path]);
+    env.vault.git(&["commit", "-qm", "Record the source"]);
+    let config = env.state.path().join("limits.toml");
+    let set_grace = |chars| {
+        fs::write(
+            &config,
+            format!(
+                "vault_path = {:?}\nstate_path = {:?}\ngrace_doc_chars = {chars}\n",
+                env.root(),
+                env.state_dir()
+            ),
+        )
+        .unwrap()
+    };
+    let run = |args: &[&str]| {
+        env.command()
+            .arg("--config")
+            .arg(&config)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    set_grace(0);
+    ok(&run(&["index"]));
+    let strict = ok(&run(&["health", "acme-api"]));
+    assert!(
+        strict["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "size_exceeded" && f["paths"][0] == path)
+    );
+
+    let update = json!({
+        "request_id": "custom-grace", "reason": "Add the remaining source material",
+        "changes": [{"kind": "put", "path": path, "revision": sb_core::vault::revision(source.as_bytes()),
+                     "text": format!("{source}{}", "x".repeat(400))}]
+    }).to_string();
+    let refused = run(&["write", &update]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(stdout(&refused)["problems"][0]["code"], "size_exceeded");
+
+    set_grace(700);
+    let context = ok(&run(&["context", "--index-only", "acme-api"]));
+    assert_eq!(context["health"]["error_count"], 0);
+    let health = ok(&run(&["health", "acme-api"]));
+    assert_eq!(health["refreshed"], true);
+    assert_eq!(health["errors"], json!([]));
+    assert!(
+        health["advisories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["kind"] == "doc_soft_limit"
+                && f["paths"][0] == path
+                && f["detail"].as_str().unwrap().contains("16700"))
+    );
+    let rules = ok(&run(&["rules", path]));
+    assert!(
+        rules["paths"][0]["card"]
+            .as_str()
+            .unwrap()
+            .contains("Existing documents may grow to 16,700 characters")
+    );
+    let receipt = ok(&run(&["write", &update]));
+    assert_eq!(receipt["status"], "committed");
+    assert!(receipt.get("split_hints").is_none());
+    assert_eq!(receipt["advisories"][0]["code"], "doc_soft_limit");
+}
+
+#[test]
 fn index_only_context_runs_without_git() {
     let env = Env::corpus();
     ok(&env.run(&["index"]));
@@ -533,4 +612,93 @@ fn version_needs_no_configuration() {
         String::from_utf8_lossy(&out.stdout).lines().next(),
         Some("second-brain release 8")
     );
+}
+
+#[test]
+fn pull_batch_and_include_rules_on_the_command_line() {
+    let env = Env::corpus();
+    assert!(env.run(&["index"]).status.success());
+    let rules = ok(&env.run(&["rules", "Notes/a.md"]));
+    let known = rules["files"]["PRINCIPAL.md"]["revision"].as_str().unwrap();
+
+    let out = env.run(&[
+        "pull",
+        "Notes/search-glossary",
+        "Notes/repeated-headings.md",
+        "--include-rules",
+        "--known-rule",
+        known,
+    ]);
+    let batch = ok(&out);
+    assert_eq!(batch["status"], "ok");
+    assert_eq!(batch["results"].as_array().unwrap().len(), 2);
+    assert_eq!(batch["results"][0]["status"], "ok");
+    assert_eq!(batch["results"][0]["path"], "Notes/search-glossary.md");
+    assert_eq!(batch["results"][1]["path"], "Notes/repeated-headings.md");
+    assert_eq!(
+        batch["rules"]["files"]["PRINCIPAL.md"],
+        json!({"status":"omitted","revision":known})
+    );
+
+    let plain = ok(&env.run(&[
+        "pull",
+        "Notes/search-glossary.md",
+        "Notes/repeated-headings.md",
+    ]));
+    assert!(plain.get("rules").is_none(), "{plain}");
+
+    let single = ok(&env.run(&[
+        "pull",
+        "Notes/search-glossary.md",
+        "--include-rules",
+        "--known-rule",
+        known,
+    ]));
+    assert_eq!(single["status"], "ok");
+    assert_eq!(single["path"], "Notes/search-glossary.md");
+    assert_eq!(
+        single["rules"]["files"]["PRINCIPAL.md"],
+        json!({"status":"omitted","revision":known})
+    );
+
+    for args in [
+        &["pull", "Notes/a.md", "Notes/b.md", "--section", "A"][..],
+        &["pull", "Notes/a.md", "Notes/b.md", "--lines", "1:2"][..],
+        &["pull", "Notes/a.md", "Notes/b.md", "--revision", "abc"][..],
+    ] {
+        let out = env.run(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let err = stderr(&out);
+        assert_eq!(err["code"], "invalid_request", "{args:?}: {err}");
+    }
+    let out = env.run(&["pull", "Notes/a.md", "--known-rule", known]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stderr(&out)["code"], "invalid_request");
+}
+
+#[test]
+fn pull_lines_are_validated_before_lookup_or_revision_checks() {
+    let env = Env::corpus();
+    assert!(env.run(&["index"]).status.success());
+    for args in [
+        &["pull", "Notes/missing.md", "--lines", "0:1"][..],
+        &[
+            "pull",
+            "Notes/search-glossary.md",
+            "--lines",
+            "5:2",
+            "--revision",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ][..],
+    ] {
+        let out = env.run(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert_eq!(stderr(&out)["code"], "invalid_request", "{args:?}");
+    }
+    let shorthand = env.run(&["pull", "Notes/search-glossary.md", "--lines", "3"]);
+    assert!(shorthand.status.success());
+    assert_eq!(stdout(&shorthand)["start_line"], 3);
+    assert_eq!(stdout(&shorthand)["end_line"], 3);
 }

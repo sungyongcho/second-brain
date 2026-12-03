@@ -43,7 +43,8 @@ second-brain --vault ~/vault recover
 second-brain --vault ~/vault search slow search queries [--scope Projects/acme] \
     [--area ...] [--role ...] [--tag ...] [--limit 5] [--include-finished]
 second-brain --vault ~/vault list Devices [--role note]
-second-brain --vault ~/vault pull Notes/topic.md [--revision <sha256>] [--section "A > B" | --lines 10:20]
+second-brain --vault ~/vault pull <path>... [--include-rules] [--known-rule <rev>]...
+    [--revision <sha256>] [--section "A > B" | --lines 10:20]   # selectors only with one path
 echo '{"request_id": "...", "reason": "...", "changes": [...]}' | second-brain --vault ~/vault propose [--manual-review] -
 second-brain --vault ~/vault proposals [list [--all] | show <id> [--no-color]]
 second-brain --vault ~/vault approve (<id> | --all)       # interactive terminal only
@@ -144,11 +145,17 @@ detail in its owning document. For rules, propose a revision for the principal t
 that preserves the obligations in the rule file or its listed parts and moves procedure
 to the responsible topic.
 
-Logs, completed or cancelled slices, Life records and notes with a `kept_whole` reason appear
+Up to the new-document limit, logs, completed or cancelled slices, Life records and notes with a `kept_whole` reason appear
 in `information`. Each entry gives the path, character count, soft limit and reason. A note
 can record, for example, `kept_whole: Received original`. This optional field takes non-empty
 YAML text. The role card describes the policy, and `status` counts advisories and information
-separately. The hard limit defaults to 16,000 characters.
+separately. New documents are capped at `max_doc_chars` (16,000 by default). Existing documents
+may grow by entering a fixed grace band above that limit. The default band is one quarter of
+`max_doc_chars`, up to 4,000 extra characters. Set `grace_doc_chars` to override it, including
+zero. Each write checks the resulting size. Within the band, writes and health give a split
+advisory. Above the ceiling, an existing document may only stay the same size or shrink.
+Independently of those character limits, the hard Vault file cap is 1,048,576 bytes: any final
+document write or automatic inbound-link rewrite over it is refused before commit.
 
 ## Rules
 
@@ -303,9 +310,9 @@ wikilinks automatically. A feasible consolidation takes precedence over an overl
 move. Each suggestion fits one write request of at most 100 changes. Split plans count the
 parent edit, extracted notes and distinct caller files.
 
-The same analyzer enriches successful `write` receipts with `split_hints` and a more specific
-`doc_soft_limit` advisory, and gives `health` the same structural next step. In JSON output the
-report is the exact deterministic evidence; without `--json`, `organize` prints a human summary.
+Write receipts carry a short size notice. Run `health` for a structural next step or
+`organize --json` for the full split plan, including sections, destination paths and anchor
+callers. Without `--json`, `organize` prints a human summary.
 
 ## Audit
 
@@ -416,15 +423,27 @@ matches has total zero. The global `--json` returns the documents and total. Lis
 live Vault, including readable documents with validation findings. A missing H1 gives an empty
 title.
 
-`search` returns compact previews (`path`, `revision`, `best_section`, `score`, `route`,
-`outbound_links`, plus `unsearched`, `vectors_used` and `index_stale`). A query keeps at most 32
-distinct normalized tokens; later ones are dropped. `pull` (alias `read`) returns a whole
-document, one section or a line span from disk, and refuses with `stale`, `ambiguous_section`,
-`section_not_found` or `source_not_found` (with up to three candidate paths) instead of guessing.
-A whole document longer than 64 KiB is cut after its last whole line within the bound
-(`truncated: true`) and `end_line` names that line, so `--lines <end_line + 1>:<last>` continues
-it. The `frontmatter` section runs through the closing `---`, with or without a line break after
-it.
+`search` returns compact previews (`path`, `revision`, `best_section`, a bounded `excerpt`
+from the winning chunk on the top five hits, `score`, `route`, `outbound_links`, plus
+`unsearched`, `vectors_used` and `index_stale`). A query keeps at most 32 distinct normalized
+tokens; later ones are dropped. `pull` (alias `read`) returns a whole document, one section or a
+line span from disk, and refuses with `stale`, `ambiguous_section`, `section_not_found` or
+`source_not_found` (with up to three candidate paths) instead of guessing. A whole document
+longer than 64 KiB is cut after its last whole line within the bound (`truncated: true`) and
+`end_line` names that line, so `--lines <end_line + 1>:<last>` continues it. When the first line
+itself does not fit, the cut ends inside it and `partial_line: true` is set; then re-read
+`end_line` in a single pull rather than starting at `end_line + 1`. The `frontmatter` section
+runs through the closing `---`, with or without a line break after it.
+
+When several paths are passed, `pull` returns a batch in request order. Every item independently
+succeeds or carries its structured refusal. The text of all items shares one 64 KiB budget: a
+truncated item sets the batch's `truncated` flag, and once the budget is exhausted later items
+refuse `budget_exceeded`. The same `end_line` and `partial_line` continuation rules apply to a
+truncated batch item. `--section`, `--lines` and `--revision` are single-path selectors, so a
+batch on the command line takes whole documents; the MCP `pulls` array carries per-path selectors.
+`--include-rules` adds the same rules answer that `rules` would return for the normalized,
+deduplicated pull paths. A `--known-rule` revision omits that already-read rule body and requires
+`--include-rules`.
 
 ## MCP server
 

@@ -5,6 +5,31 @@ use serde::{Deserialize, Serialize};
 use super::yaml::Value;
 use super::{Role, SliceState};
 
+pub(crate) const MAX_GRACE_DOC_CHARS: usize = 1_000_000;
+
+/// Limits on the whole source, including frontmatter, in Unicode characters.
+#[derive(Clone, Copy)]
+pub(crate) struct SizeLimits {
+    pub soft: usize,
+    pub max: usize,
+    pub existing_max: usize,
+}
+
+impl SizeLimits {
+    pub fn new(soft: usize, max: usize, grace: Option<usize>) -> Self {
+        let grace = grace.unwrap_or_else(|| (max / 4).min(4_000));
+        Self {
+            soft,
+            max,
+            existing_max: max.saturating_add(grace.min(MAX_GRACE_DOC_CHARS)),
+        }
+    }
+
+    fn in_grace(self, chars: usize) -> bool {
+        self.max < chars && chars <= self.existing_max
+    }
+}
+
 pub(crate) fn nonempty_text(value: &Value) -> Option<&str> {
     value.as_str().map(str::trim).filter(|s| !s.is_empty())
 }
@@ -15,6 +40,8 @@ const PLAN: &str = "Review whether this document holds more than one responsibil
     move detail that another document owns to that document and link it here.";
 const RULES: &str = "Propose a revision for the principal's approval that keeps the obligations \
     in the rule file or its listed parts and moves procedure to the topic that owns it.";
+const GRACE: &str =
+    "Run `second-brain organize` or `second-brain audit` to review a split by responsibility.";
 
 enum Guidance<'a> {
     Advisory {
@@ -106,6 +133,17 @@ impl SizeNotice {
             self.chars, self.soft_limit
         )
     }
+
+    pub(crate) fn advisory_measurement(&self, limits: SizeLimits) -> String {
+        if limits.in_grace(self.chars) {
+            format!(
+                "The document has {} characters, over max_doc_chars ({}) and within the existing-note grace band (up to {}).",
+                self.chars, limits.max, limits.existing_max
+            )
+        } else {
+            self.measurement()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -121,19 +159,24 @@ impl SizeReport {
         path: &str,
         header: Option<&Value>,
         chars: usize,
-        soft_limit: usize,
+        limits: SizeLimits,
+        existed_before: bool,
     ) {
-        if chars <= soft_limit {
+        if chars <= limits.soft {
             return;
         }
-        let (entries, detail) = match guidance(role, path, header) {
-            Guidance::Advisory { step, .. } => (&mut self.advisories, step),
-            Guidance::Information(reason) => (&mut self.information, reason),
+        let (entries, detail) = if existed_before && limits.in_grace(chars) {
+            (&mut self.advisories, GRACE)
+        } else {
+            match guidance(role, path, header) {
+                Guidance::Advisory { step, .. } => (&mut self.advisories, step),
+                Guidance::Information(reason) => (&mut self.information, reason),
+            }
         };
         entries.push(SizeNotice {
             path: path.to_owned(),
             chars,
-            soft_limit,
+            soft_limit: limits.soft,
             detail: detail.to_owned(),
         });
     }

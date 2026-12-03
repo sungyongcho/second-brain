@@ -1049,6 +1049,11 @@ fn audit_dry_run_includes_or_omits_structural_candidates_with_the_override() {
 
     assert!(prompt.contains("Anchor callers") && prompt.contains("Notes/flight-log.md:5"));
     assert!(
+        prompt.contains("Notes/field-guide/launch.md")
+            && prompt.contains("Notes/field-guide/recovery.md"),
+        "{prompt}"
+    );
+    assert!(
         prompt.contains("Members (6):") && prompt.contains("Projects/acme-api/bench/radio-beta.md")
     );
     let off = ok(&sb.run(&["audit", "--dry-run", "--no-organize"]));

@@ -149,6 +149,25 @@ fn at(schema: &Json, value: &Json, path: &str) -> Result<(), String> {
     if let Some(object) = value.as_object() {
         object_at(schema, object, path)?;
     }
+    if let Some(Json::Array(branches)) = schema.get("allOf") {
+        for branch in branches {
+            at(branch, value, path)?;
+        }
+    }
+    if let Some(condition) = schema.get("if") {
+        match at(condition, value, path) {
+            Ok(()) => {
+                if let Some(then) = schema.get("then") {
+                    at(then, value, path)?;
+                }
+            }
+            Err(_) => {
+                if let Some(otherwise) = schema.get("else") {
+                    at(otherwise, value, path)?;
+                }
+            }
+        }
+    }
     if let Some(Json::Array(branches)) = schema.get("oneOf") {
         one_of(branches, value, path)?;
     }
@@ -243,6 +262,10 @@ mod tests {
         "minItems",
         "maxItems",
         "oneOf",
+        "allOf",
+        "if",
+        "then",
+        "else",
         // Annotations, never checked.
         "description",
         "default",
@@ -320,8 +343,10 @@ mod tests {
                         .unwrap()
                         .values()
                         .for_each(|v| walk(v, tool)),
-                    "items" => walk(value, tool),
-                    "oneOf" => value.as_array().unwrap().iter().for_each(|v| walk(v, tool)),
+                    "items" | "if" | "then" | "else" => walk(value, tool),
+                    "oneOf" | "allOf" => {
+                        value.as_array().unwrap().iter().for_each(|v| walk(v, tool))
+                    }
                     _ => {}
                 }
             }

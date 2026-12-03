@@ -10,9 +10,9 @@ Quotations, names and personal material in `Life/` keep their original script; n
 
 ## Note Size
 
-Aim for notes under 8,000 characters, which is roughly 2,000 English tokens. Past that size, review whether a note holds multiple responsibilities. Move content to its owning document when it does. Health reports the size of protected records as information.
+Aim for notes under 8,000 characters, which is roughly 2,000 English tokens. Past that size, review whether a note holds multiple responsibilities. Move content to its owning document when it does. Up to the new-note limit, health reports the size of protected records as information.
 
-Second Brain refuses to create or grow any note beyond 16,000 characters. Shrinking an oversized note is always allowed.
+By default, new notes may contain up to 16,000 characters. Existing notes may grow to 20,000 characters with a split advisory. Above that ceiling, edits must preserve or reduce the character count.
 
 ## Writing Style
 

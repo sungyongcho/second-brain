@@ -88,6 +88,7 @@ impl QueryError {
 pub struct Settings {
     pub soft_doc_chars: usize,
     pub max_doc_chars: usize,
+    pub grace_doc_chars: Option<usize>,
     pub verified_days: u32,
     pub stale_slice_days: u32,
     pub followup_ttl_days: u32,
@@ -100,6 +101,7 @@ impl Default for Settings {
         Settings {
             soft_doc_chars: 8_000,
             max_doc_chars: 16_000,
+            grace_doc_chars: None,
             verified_days: 90,
             stale_slice_days: 14,
             followup_ttl_days: 7,
@@ -114,6 +116,7 @@ impl Settings {
         Settings {
             soft_doc_chars: config.soft_doc_chars,
             max_doc_chars: config.max_doc_chars,
+            grace_doc_chars: config.grace_doc_chars,
             verified_days: config.verified_days,
             stale_slice_days: config.stale_slice_days,
             followup_ttl_days: config.followup_ttl_days,
@@ -159,7 +162,7 @@ impl View {
     }
 
     /// Hold one search snapshot for a read, reusing any transaction the caller already holds.
-    pub(crate) fn read_snapshot(&self) -> rusqlite::Result<Option<rusqlite::Transaction<'_>>> {
+    pub fn read_snapshot(&self) -> rusqlite::Result<Option<rusqlite::Transaction<'_>>> {
         match &self.search {
             Some(search) if search.is_autocommit() => search.unchecked_transaction().map(Some),
             _ => Ok(None),
@@ -457,7 +460,11 @@ pub fn open_live(opts: &CoreOptions) -> Result<View, QueryError> {
         let projected = index::projection_current(&search)?;
         // The read snapshot ends here, before any lock is tried.
         drop(search);
-        indexed != head || !projected || walk_differs(&core.vault().walk()?, &stored, &recorded)
+        indexed != head
+            || !projected
+            || recorded["existing_doc_ceiling"].as_u64()
+                != Some(opts.rules.size_limits().existing_max as u64)
+            || walk_differs(&core.vault().walk()?, &stored, &recorded)
     };
     let mut stale = false;
     let mut refreshed = false;

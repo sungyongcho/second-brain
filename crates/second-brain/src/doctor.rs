@@ -1435,6 +1435,7 @@ pub fn check_config(
                 "state_path": config.state_path,
                 "soft_doc_chars": config.soft_doc_chars,
                 "max_doc_chars": config.max_doc_chars,
+                "grace_doc_chars": config.grace_doc_chars,
                 "verified_days": config.verified_days,
                 "stale_slice_days": config.stale_slice_days,
                 "followup_ttl_days": config.followup_ttl_days,

@@ -53,9 +53,8 @@ With `[governance] gate_all_writes = true` in `config.toml`, every write needs `
 in the Vault's history, and `status` lists the reasons of the last 7 days
 ([hooks.md](hooks.md#the-record-check)).
 
-A successful `write` receipt can also carry deterministic `split_hints` when an edited document
-exceeds the soft size. Core checks that the indexed revision matches the committed bytes and
-returns hints and their advisory text once the receipt is durably stored for replay.
+Successful writes store a concise size notice for replay. Run `second-brain organize` for a
+full split plan. Replays of older receipts retain any split plans they originally contained.
 
 `propose` judges the change set like a write and stores a versioned diff manifest in
 `state.sqlite`: every explicit change, every inbound wikilink rewrite Core computed, the affected

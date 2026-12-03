@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::config::Config;
 use crate::documents::card::card_for;
+use crate::documents::size::SizeLimits;
 use crate::documents::{FileKind, PRINCIPAL, Role, load_header, place, rule_parts, text};
 use crate::vault::{ReadError, Vault, revision};
 use crate::view::QueryError;
@@ -83,10 +84,13 @@ pub fn rules(
     paths: &[String],
     known: &[String],
 ) -> Result<RulesAnswer, QueryError> {
-    rules_with(
+    rules_with_limits(
         &config.vault_path,
-        config.soft_doc_chars,
-        config.max_doc_chars,
+        SizeLimits::new(
+            config.soft_doc_chars,
+            config.max_doc_chars,
+            config.grace_doc_chars,
+        ),
         paths,
         known,
     )
@@ -146,6 +150,20 @@ pub fn rules_with(
     paths: &[String],
     known: &[String],
 ) -> Result<RulesAnswer, QueryError> {
+    rules_with_limits(
+        vault_path,
+        SizeLimits::new(soft_doc_chars, max_doc_chars, None),
+        paths,
+        known,
+    )
+}
+
+fn rules_with_limits(
+    vault_path: &Path,
+    limits: SizeLimits,
+    paths: &[String],
+    known: &[String],
+) -> Result<RulesAnswer, QueryError> {
     if paths.is_empty() {
         return Err(QueryError::InvalidPath(
             "rules needs at least one path".into(),
@@ -180,7 +198,7 @@ pub fn rules_with(
             path: path.clone(),
             role: role.as_str().into(),
             files: applicable,
-            card: card_for(role, path, soft_doc_chars, max_doc_chars),
+            card: card_for(role, path, limits),
         });
     }
     Ok(RulesAnswer {

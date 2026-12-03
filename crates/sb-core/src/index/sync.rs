@@ -42,7 +42,7 @@ pub const SUMMARY_CHARS: usize = 300;
 /// another version, or another generation than its own, holds rows another build projected,
 /// and is rebuilt instead of synced ([`super::refresh`]). Release 1 stamps nothing and raises
 /// `index_generation` on every write: an index it built, or wrote into since, is rebuilt.
-pub const PROJECTION_VERSION: &str = "5";
+pub const PROJECTION_VERSION: &str = "6";
 
 /// Why the index was not updated.
 #[derive(Debug, thiserror::Error)]
@@ -386,6 +386,7 @@ pub fn project(
 /// files and attachments) and every path outside the layout with its problem (`outside`:
 /// `outside_layout` or `path_syntax`). A live read and an incremental index compare these
 /// sets with the walk, so adding or removing any such file is a change.
+/// The existing-document ceiling also triggers a refresh when configured size findings change.
 pub fn survey_json(snap: &Snapshot) -> Json {
     let rejected: BTreeMap<&str, Vec<&str>> = snap
         .corpus
@@ -425,6 +426,7 @@ pub fn survey_json(snap: &Snapshot) -> Json {
         .map(|(p, stat)| (p.as_str(), stat.signature()))
         .collect();
     json!({
+        "existing_doc_ceiling": snap.corpus.rules.size_limits().existing_max,
         "directories": snap.survey.directories,
         "hidden": snap.survey.hidden,
         "skipped": skipped,

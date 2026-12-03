@@ -13,10 +13,14 @@ vault_path = "/srv/second-brain/vault"
 # ~/.local/state/second-brain.
 state_path = "/srv/second-brain/state"
 
-# Note size, in Unicode characters. Past soft_doc_chars, health and write advise splitting;
-# creating or growing a note past max_doc_chars is refused.
+# Note size in Unicode characters, including frontmatter. Review notes above soft_doc_chars.
+# New documents may contain at most max_doc_chars. Existing documents may grow to
+# max_doc_chars + grace_doc_chars. Above that ceiling, edits must preserve or reduce the size.
 soft_doc_chars = 8000
 max_doc_chars = 16000
+# The default grace is one quarter of max_doc_chars, up to 4000 characters.
+# Set any value from 0 to 1000000. Zero applies the new-document limit to growth as well.
+# grace_doc_chars = 4000
 
 # A `verified` date older than this many days is reported by health.
 verified_days = 90

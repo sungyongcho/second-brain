@@ -25,8 +25,8 @@ use crate::tools::{self, Ctx, Failure, Output};
 /// The `initialize` answer's instructions: the MCP side of `agent-instructions.md`.
 pub const INSTRUCTIONS: &str = "Second Brain is the project's durable memory, shared by every agent. \
     Search it before relying on what you remember: search_vault returns note previews; call \
-    pull_note for full text, one section or a line span; page through list_documents to enumerate \
-    an area or folder. When a task ends with something the project must keep (a decision and its \
+    pull_note for full text, one section, a line span or a batch of them; page through \
+    list_documents to enumerate an area or folder. When a task ends with something the project must keep (a decision and its \
     reason, a change and where it stands, a fact that will be needed again), record it once: call \
     rules with every target path in paths and follow each role card and applicable file, then \
     write, building every change on the revision you read. In the same change set, connect each \
@@ -65,7 +65,9 @@ pub const TOOLS: &[Tool] = &[
         name: "search_vault",
         description: "Stage-1 hybrid search (BM25 lanes, structural graph PPR, optional \
                       vectors). Returns compact previews with revision, best_section, route and \
-                      outbound_links; never full bodies. Follow up with pull_note.",
+                      outbound_links; the top five hits carry bounded winning-chunk excerpts of \
+                      up to 320 Unicode scalar values plus an optional ellipsis. Follow up with \
+                      pull_note.",
         profiles: READS,
         schema: search_schema,
         call: call_search,
@@ -81,7 +83,9 @@ pub const TOOLS: &[Tool] = &[
         name: "pull_note",
         description: "Stage-2 reader: a whole document (up to 64 KiB, with revision, committed \
                       flag and links), one section by breadcrumb, or a 1-based inclusive line \
-                      span. Pass the revision from search_vault to detect stale spans.",
+                      span. Pass either path or pulls for a batch sharing a 64 KiB text budget; \
+                      include_rules adds the applicable Vault rules. Pass the revision from \
+                      search_vault to detect stale spans.",
         profiles: READS,
         schema: pull_schema,
         call: call_pull,
@@ -212,7 +216,40 @@ fn call_list(ctx: &Ctx, args: &Map<String, Json>) -> Result<Output, Failure> {
     )
 }
 
+fn shape(keys: &[&str], required: &[&str]) -> Json {
+    let properties: Map<String, Json> = keys
+        .iter()
+        .map(|key| ((*key).to_owned(), json!({})))
+        .collect();
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false
+    })
+}
+
 fn pull_schema() -> Json {
+    let item = json!({
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "revision": {"type": "string"},
+            "section": {"type": "string"},
+            "start_line": {"type": "integer", "minimum": 1},
+            "end_line": {"type": "integer", "minimum": 1}
+        },
+        "required": ["path"],
+        "additionalProperties": false,
+        "oneOf": [
+            shape(&["path", "revision"], &["path"]),
+            shape(&["path", "revision", "section"], &["path", "section"]),
+            shape(
+                &["path", "revision", "start_line", "end_line"],
+                &["path", "start_line", "end_line"]
+            )
+        ]
+    });
     json!({
         "type": "object",
         "properties": {
@@ -220,10 +257,51 @@ fn pull_schema() -> Json {
             "revision": {"type": "string", "description": "Revision from search_vault; a different disk revision refuses as stale."},
             "section": {"type": "string", "description": "Heading breadcrumb, e.g. Server > Setup."},
             "start_line": {"type": "integer", "minimum": 1},
-            "end_line": {"type": "integer", "minimum": 1}
+            "end_line": {"type": "integer", "minimum": 1},
+            "pulls": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": sb_search::pull::MAX_BATCH_PULLS,
+                "items": item,
+                "description": "Batch pull requests, each with path and optional revision, section or start_line/end_line pair."
+            },
+            "include_rules": {
+                "type": "boolean",
+                "default": false,
+                "description": "Include applicable Vault rules for the pulled document path(s) in the same response."
+            },
+            "known_rules": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Rule revisions already read in this task (used when include_rules is true)."
+            }
         },
-        "required": ["path"],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "oneOf": [
+            shape(
+                &["path", "revision", "include_rules", "known_rules"],
+                &["path"]
+            ),
+            shape(
+                &["path", "revision", "section", "include_rules", "known_rules"],
+                &["path", "section"]
+            ),
+            shape(
+                &["path", "revision", "start_line", "end_line", "include_rules", "known_rules"],
+                &["path", "start_line"]
+            ),
+            shape(&["pulls", "include_rules", "known_rules"], &["pulls"])
+        ],
+        "allOf": [{
+            "if": {
+                "properties": {"known_rules": {"minItems": 1}},
+                "required": ["known_rules"]
+            },
+            "then": {
+                "properties": {"include_rules": {"const": true}},
+                "required": ["include_rules"]
+            }
+        }]
     })
 }
 
@@ -356,10 +434,21 @@ fn req_str(args: &Map<String, Json>, key: &str) -> Result<String, Failure> {
 fn opt_uint(args: &Map<String, Json>, key: &str) -> Result<Option<usize>, Failure> {
     match args.get(key) {
         None | Some(Json::Null) => Ok(None),
-        Some(v) => v
-            .as_u64()
-            .map(|n| Some(n as usize))
-            .ok_or_else(|| invalid(format!("{key} must be a non-negative integer"))),
+        Some(v) => {
+            let integer = if let Some(n) = v.as_u64() {
+                usize::try_from(n).ok()
+            } else {
+                v.as_f64().and_then(|f| {
+                    (f.is_finite() && f.fract() == 0.0 && f >= 0.0).then(|| {
+                        let n = f as usize;
+                        (n as f64 == f).then_some(n)
+                    })?
+                })
+            };
+            integer
+                .map(Some)
+                .ok_or_else(|| invalid(format!("{key} must be a non-negative integer")))
+        }
     }
 }
 
@@ -386,20 +475,135 @@ fn call_search(ctx: &Ctx, args: &Map<String, Json>) -> Result<Output, Failure> {
     tools::search(ctx, &req)
 }
 
-fn call_pull(ctx: &Ctx, args: &Map<String, Json>) -> Result<Output, Failure> {
-    let lines = match (opt_uint(args, "start_line")?, opt_uint(args, "end_line")?) {
-        (None, None) => None,
-        (Some(a), Some(b)) => Some((a, b)),
-        (Some(a), None) => Some((a, a)),
-        (None, Some(_)) => return Err(invalid("end_line needs start_line")),
-    };
+fn pull_lines(args: &Map<String, Json>) -> Result<Option<(usize, usize)>, Failure> {
+    let start = opt_uint(args, "start_line")?;
+    let end = opt_uint(args, "end_line")?;
+    if start == Some(0) {
+        return Err(invalid("start_line must be at least 1"));
+    }
+    if end == Some(0) {
+        return Err(invalid("end_line must be at least 1"));
+    }
+    match (start, end) {
+        (None, None) => Ok(None),
+        (Some(first), Some(last)) if last >= first => Ok(Some((first, last))),
+        (Some(first), None) => Ok(Some((first, first))),
+        (Some(_), Some(_)) => Err(invalid("end_line must be at least start_line")),
+        (None, Some(_)) => Err(invalid("end_line needs start_line")),
+    }
+}
+
+fn pull_request(args: &Map<String, Json>) -> Result<PullRequest, Failure> {
     let req = PullRequest {
         path: req_str(args, "path")?,
         revision: opt_str(args, "revision")?,
         section: opt_str(args, "section")?,
-        lines,
+        lines: pull_lines(args)?,
     };
-    tools::pull(ctx, &req)
+    if req.section.is_some() && req.lines.is_some() {
+        return Err(invalid(
+            "pass either section or start_line/end_line, not both",
+        ));
+    }
+    Ok(req)
+}
+
+fn batch_pull_request(value: &Json, index: usize) -> Result<PullRequest, Failure> {
+    let Some(args) = value.as_object() else {
+        return Err(invalid(format!("pulls[{index}] must be an object")));
+    };
+    for key in args.keys() {
+        if !matches!(
+            key.as_str(),
+            "path" | "revision" | "section" | "start_line" | "end_line"
+        ) {
+            return Err(invalid(format!("unknown argument pulls[{index}].{key}")));
+        }
+    }
+    if args.contains_key("start_line") != args.contains_key("end_line") {
+        return Err(invalid(format!(
+            "pulls[{index}]: start_line and end_line must be passed together"
+        )));
+    }
+    pull_request(args).map_err(|e| {
+        if e.code == "invalid_request" {
+            invalid(format!("pulls[{index}]: {}", e.detail))
+        } else {
+            e
+        }
+    })
+}
+
+fn known_rules(args: &Map<String, Json>) -> Result<Vec<String>, Failure> {
+    match args.get("known_rules") {
+        None | Some(Json::Null) => Ok(Vec::new()),
+        Some(Json::Array(items)) => items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                item.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| invalid(format!("known_rules[{i}] must be a string")))
+            })
+            .collect(),
+        Some(_) => Err(invalid("known_rules must be an array")),
+    }
+}
+
+#[doc(hidden)]
+pub fn call_pull(ctx: &Ctx, args: &Map<String, Json>) -> Result<Output, Failure> {
+    for key in args.keys() {
+        if !matches!(
+            key.as_str(),
+            "path"
+                | "revision"
+                | "section"
+                | "start_line"
+                | "end_line"
+                | "pulls"
+                | "include_rules"
+                | "known_rules"
+        ) {
+            return Err(invalid(format!("unknown argument {key}")));
+        }
+    }
+    let include_rules = opt_bool(args, "include_rules")?.unwrap_or(false);
+    let known = known_rules(args)?;
+    if !include_rules && !known.is_empty() {
+        return Err(invalid("known_rules requires include_rules: true"));
+    }
+
+    let has_path = args.contains_key("path");
+    let has_pulls = args.contains_key("pulls");
+    match (has_path, has_pulls) {
+        (true, true) => return Err(invalid("pass either path or pulls, not both")),
+        (false, false) => return Err(invalid("pass either path or pulls")),
+        _ => {}
+    }
+    if has_pulls {
+        for key in ["revision", "section", "start_line", "end_line"] {
+            if args.contains_key(key) {
+                return Err(invalid(format!(
+                    "pulls cannot be combined with top-level {key}"
+                )));
+            }
+        }
+        let Some(items) = args.get("pulls").and_then(Json::as_array) else {
+            return Err(invalid("pulls must be an array"));
+        };
+        if items.is_empty() || items.len() > sb_search::pull::MAX_BATCH_PULLS {
+            return Err(invalid(format!(
+                "pulls must hold between 1 and {} items",
+                sb_search::pull::MAX_BATCH_PULLS
+            )));
+        }
+        let mut reqs = Vec::with_capacity(items.len());
+        for (i, item) in items.iter().enumerate() {
+            reqs.push(batch_pull_request(item, i)?);
+        }
+        return tools::pull_batch(ctx, &reqs, include_rules, &known);
+    }
+    tools::pull_with_rules(ctx, &pull_request(args)?, include_rules, &known)
 }
 
 fn call_context(ctx: &Ctx, args: &Map<String, Json>) -> Result<Output, Failure> {

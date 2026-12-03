@@ -220,7 +220,7 @@ pub fn stop(
         Err(failure) => return did_not_run(what, failure.detail),
     };
     let mode = config.record.stop;
-    if mode == GateMode::Off {
+    if mode == GateMode::Off || (mode == GateMode::Refuse && input.stop_hook_active) {
         return Verdict::Pass;
     }
     let dir = input.cwd.as_deref().unwrap_or(cwd);
@@ -241,10 +241,6 @@ pub fn stop(
     let message = record::message(&located, &stands);
     if mode == GateMode::Warn {
         return Verdict::Warn(message);
-    }
-    // The client says it is already continuing because of a stop hook: never twice in a row.
-    if input.stop_hook_active {
-        return Verdict::Pass;
     }
     // Once for each state in a session: a state the session was told about ends the turn.
     let session = session

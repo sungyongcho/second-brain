@@ -76,6 +76,9 @@ fn agent_instructions_match_the_setup_guide() {
         .unwrap();
     assert!(out.status.success());
     assert_eq!(out.stdout, block.as_bytes());
+    assert!(block.contains(
+        "only if the\n  session-start hook did not list the owner's running work and open plans"
+    ));
 }
 
 /// The first non-global-option token after `second-brain` in one synopsis line.

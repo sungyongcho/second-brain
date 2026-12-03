@@ -2,7 +2,9 @@
 
 mod support;
 
-use sb_search::{PullOutcome, PullRefusal, PullRequest, Pulled, pull_note};
+use sb_search::{
+    PullBatchItem, PullOutcome, PullRefusal, PullRequest, Pulled, pull_note, pull_notes,
+};
 use support::*;
 
 const REPEATED: &str = "Notes/repeated-headings.md";
@@ -378,4 +380,350 @@ fn pull_reports_committed_before_index_and_for_judge_rejected_notes() {
     fx.edit(GLOSSARY, "# Search Glossary\n\nUncommitted edit.\n");
     let p_dirty = pulled(pull(&fx, path(GLOSSARY)));
     assert!(!p_dirty.committed, "dirty working tree is not committed");
+}
+
+fn batch_item(item: &PullBatchItem) -> (&str, Option<&Pulled>, Option<&PullRefusal>) {
+    match item {
+        PullBatchItem::Ok(p) => ("ok", Some(p), None),
+        PullBatchItem::Refused(r) => (r.code, None, Some(r)),
+    }
+}
+
+#[test]
+fn batch_pulls_multiple_notes_and_sections_of_one_note() {
+    let fx = Fx::new(&[]);
+    let batch = pull_notes(
+        &fx.options(),
+        &[
+            path(GLOSSARY),
+            PullRequest {
+                section: Some("Server > Setup".into()),
+                ..path(REPEATED)
+            },
+            PullRequest {
+                section: Some("Client > Setup".into()),
+                ..path("Notes/repeated-headings")
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(batch.results.len(), 3);
+    assert!(!batch.truncated);
+    let (status, full, _) = batch_item(&batch.results[0]);
+    assert_eq!(status, "ok");
+    assert_eq!(full.unwrap().mode, "full");
+    let server = match &batch.results[1] {
+        PullBatchItem::Ok(p) => p,
+        other => panic!("server section failed: {other:?}"),
+    };
+    let client = match &batch.results[2] {
+        PullBatchItem::Ok(p) => p,
+        other => panic!("client section failed: {other:?}"),
+    };
+    assert_eq!(server.path, REPEATED);
+    assert_eq!(client.path, REPEATED);
+    assert_eq!(
+        server.breadcrumb.as_deref(),
+        Some("Repeated Headings > Server > Setup")
+    );
+    assert_eq!(
+        client.breadcrumb.as_deref(),
+        Some("Repeated Headings > Client > Setup")
+    );
+    assert!(server.text.contains("Install the server package"));
+    assert!(client.text.contains("Install the client package"));
+    let serialized = serde_json::to_value(&batch.results[0]).unwrap();
+    assert_eq!(serialized["status"], "ok");
+}
+
+#[test]
+fn batch_items_are_independent_across_stale_missing_and_valid_pulls() {
+    let fx = Fx::new(&[]);
+    let old = pulled(pull(&fx, path(GLOSSARY))).revision;
+    fx.edit(
+        GLOSSARY,
+        "# Search Glossary\n\nEdited after the revision was read.\n",
+    );
+    let batch = pull_notes(
+        &fx.options(),
+        &[
+            PullRequest {
+                revision: Some(old.clone()),
+                ..path(GLOSSARY)
+            },
+            path("Notes/embeding-models.md"),
+            PullRequest {
+                section: Some("Client > Setup".into()),
+                ..path(REPEATED)
+            },
+        ],
+    )
+    .unwrap();
+    let stale = match &batch.results[0] {
+        PullBatchItem::Refused(r) => r,
+        other => panic!("not refused: {other:?}"),
+    };
+    assert_eq!(stale.code, "stale");
+    assert_eq!(stale.requested_revision.as_deref(), Some(old.as_str()));
+    assert!(!stale.sections.is_empty());
+    let serialized = serde_json::to_value(&batch.results[0]).unwrap();
+    assert_eq!(serialized["status"], "refused");
+    let missing = match &batch.results[1] {
+        PullBatchItem::Refused(r) => r,
+        other => panic!("not refused: {other:?}"),
+    };
+    assert_eq!(missing.code, "source_not_found");
+    assert_eq!(
+        missing.candidates.as_ref().unwrap()[0],
+        "Notes/embedding-models.md"
+    );
+    assert!(matches!(&batch.results[2], PullBatchItem::Ok(p) if p.text.contains("client package")));
+}
+
+#[test]
+fn batch_byte_budget_truncates_one_item_and_refuses_the_rest() {
+    let long = "x".repeat(sb_search::pull::MAX_BATCH_BYTES + 100);
+    let text = format!("# Big Line\n\nA lead.\n\n## Body\n\n{long}\n");
+    let fx = Fx::new(&[("Notes/big-line.md", text)]);
+    let line = pulled(pull(
+        &fx,
+        PullRequest {
+            lines: Some((7, 7)),
+            ..path("Notes/big-line.md")
+        },
+    ));
+    assert_eq!(line.text.len(), sb_search::pull::MAX_BATCH_BYTES + 100);
+    let batch = pull_notes(
+        &fx.options(),
+        &[
+            PullRequest {
+                lines: Some((7, 7)),
+                ..path("Notes/big-line.md")
+            },
+            PullRequest {
+                lines: Some((3, 3)),
+                ..path(GLOSSARY)
+            },
+        ],
+    )
+    .unwrap();
+    assert!(batch.truncated);
+    let first = match &batch.results[0] {
+        PullBatchItem::Ok(p) => p,
+        other => panic!("not pulled: {other:?}"),
+    };
+    assert!(first.truncated);
+    assert_eq!(first.text.len(), sb_search::pull::MAX_BATCH_BYTES);
+    assert_eq!((first.start_line, first.end_line), (7, 7));
+    let refused = match &batch.results[1] {
+        PullBatchItem::Refused(r) => r,
+        other => panic!("not refused: {other:?}"),
+    };
+    assert_eq!(refused.code, "budget_exceeded");
+    assert_eq!(refused.detail, "batch byte budget exhausted");
+    assert_eq!(
+        refused.next_step,
+        "Pull the remaining items in a follow-up request."
+    );
+    assert!(refused.revision.is_some());
+}
+
+#[test]
+fn batch_size_is_bounded() {
+    let fx = Fx::new(&[]);
+    for count in [0, sb_search::pull::MAX_BATCH_PULLS + 1] {
+        let reqs = vec![path(GLOSSARY); count];
+        let err = pull_notes(&fx.options(), &reqs).unwrap_err();
+        assert_eq!(err.code(), "invalid_request", "{count}");
+    }
+    let max = vec![path(GLOSSARY); sb_search::pull::MAX_BATCH_PULLS];
+    assert_eq!(
+        pull_notes(&fx.options(), &max).unwrap().results.len(),
+        sb_search::pull::MAX_BATCH_PULLS
+    );
+}
+
+#[test]
+fn batch_reports_committed_for_judge_rejected_notes() {
+    let broken = "---\nstate: [unclosed\n---\n# Broken Note\n\nCommitted despite bad YAML.\n";
+    let fx = Fx::new(&[("Notes/broken.md", broken.to_owned())]);
+    let batch = pull_notes(&fx.options(), &[path("Notes/broken.md"), path(GLOSSARY)]).unwrap();
+    for item in &batch.results {
+        let (_, p, _) = batch_item(item);
+        assert!(p.unwrap().committed, "{item:?}");
+    }
+}
+
+#[test]
+fn batch_turns_past_eof_and_unreadable_siblings_into_item_refusals() {
+    let fx = Fx::new(&[]);
+    let batch = pull_notes(
+        &fx.options(),
+        &[
+            path(GLOSSARY),
+            PullRequest {
+                lines: Some((1, 10_000)),
+                ..path(REPEATED)
+            },
+        ],
+    )
+    .unwrap();
+    assert!(matches!(&batch.results[0], PullBatchItem::Ok(_)));
+    let outside = match &batch.results[1] {
+        PullBatchItem::Refused(r) => r,
+        other => panic!("not refused: {other:?}"),
+    };
+    assert_eq!(outside.code, "lines_out_of_range");
+    let total = std::fs::read_to_string(fx.root().join(REPEATED))
+        .unwrap()
+        .lines()
+        .count();
+    assert_eq!(
+        outside.detail,
+        format!("lines 1:10000 are outside 1:{total} of {REPEATED}")
+    );
+    assert_eq!(
+        outside.next_step,
+        "Pass a line span within the document's current line count."
+    );
+    assert!(outside.revision.is_some());
+
+    let bad = "Notes/not-utf8.md";
+    fx.edit(bad, "# Bad Encoding\n\nA lead.\n");
+    std::fs::write(
+        fx.root().join(bad),
+        b"# Bad Encoding\n\nA lead.\n\n\xff\xfe",
+    )
+    .unwrap();
+    let batch = pull_notes(&fx.options(), &[path(GLOSSARY), path(bad)]).unwrap();
+    assert!(matches!(&batch.results[0], PullBatchItem::Ok(_)));
+    let unreadable = match &batch.results[1] {
+        PullBatchItem::Refused(r) => r,
+        other => panic!("not refused: {other:?}"),
+    };
+    assert_eq!(unreadable.code, "unreadable");
+    assert!(unreadable.detail.contains("not valid UTF-8"));
+    assert_eq!(
+        unreadable.next_step,
+        "Inspect the file encoding or permissions before pulling it."
+    );
+}
+
+#[test]
+fn batch_full_note_truncation_sets_the_item_and_batch_flags() {
+    let big = format!(
+        "# Big Note\n\nA lead for the big note.\n\n## Body\n\n{}\n",
+        "abcdefgh\n".repeat(9_000)
+    );
+    assert!(big.len() > sb_search::pull::MAX_BATCH_BYTES);
+    let fx = Fx::new(&[("Notes/big-batch-note.md", big)]);
+    let batch = pull_notes(&fx.options(), &[path("Notes/big-batch-note.md")]).unwrap();
+    assert!(batch.truncated);
+    let pulled = match &batch.results[0] {
+        PullBatchItem::Ok(p) => p,
+        other => panic!("not pulled: {other:?}"),
+    };
+    assert!(pulled.truncated);
+    assert!(pulled.text.len() <= sb_search::pull::MAX_BATCH_BYTES);
+}
+
+fn line_request(note_path: &str, line: usize) -> PullRequest {
+    PullRequest {
+        lines: Some((line, line)),
+        ..path(note_path)
+    }
+}
+
+#[test]
+fn batch_budget_handles_empty_multibyte_and_midline_cuts() {
+    let width = sb_search::pull::MAX_BATCH_BYTES;
+    let filler = format!(
+        "# Filler\n\nA lead.\n\n## Body\n\n{}\n",
+        "x".repeat(width - 1)
+    );
+    let euro = "# Euro\n\nA lead.\n\n## Body\n\n\u{20ac}tail\n";
+    let ascii = format!("# Ascii\n\nA lead.\n\n## Body\n\n{}\n", "y".repeat(80));
+    let fx = Fx::new(&[
+        ("Notes/filler.md", filler),
+        ("Notes/euro.md", euro.to_owned()),
+        ("Notes/ascii.md", ascii.clone()),
+    ]);
+
+    let batch = pull_notes(
+        &fx.options(),
+        &[
+            line_request("Notes/filler.md", 7),
+            line_request("Notes/euro.md", 7),
+        ],
+    )
+    .unwrap();
+    assert!(batch.truncated);
+    assert!(matches!(&batch.results[0], PullBatchItem::Ok(_)));
+    let refused = match &batch.results[1] {
+        PullBatchItem::Refused(r) => r,
+        other => panic!("not refused: {other:?}"),
+    };
+    assert_eq!(refused.code, "budget_exceeded");
+    assert!(refused.revision.is_some());
+
+    let short = format!(
+        "# Filler\n\nA lead.\n\n## Body\n\n{}\n",
+        "x".repeat(width - 10)
+    );
+    let fx = Fx::new(&[("Notes/filler.md", short), ("Notes/ascii.md", ascii)]);
+    let batch = pull_notes(
+        &fx.options(),
+        &[
+            line_request("Notes/filler.md", 7),
+            line_request("Notes/ascii.md", 7),
+        ],
+    )
+    .unwrap();
+    assert!(batch.truncated);
+    let cut = match &batch.results[1] {
+        PullBatchItem::Ok(p) => p,
+        other => panic!("not pulled: {other:?}"),
+    };
+    assert!(cut.truncated && cut.partial_line);
+    assert_eq!((cut.start_line, cut.end_line, cut.text.len()), (7, 7, 10));
+}
+
+#[test]
+fn malformed_line_spans_are_invalid_before_lookup_or_revision_checks() {
+    let fx = Fx::new(&[]);
+    for (note_path, lines, revision) in [
+        ("Notes/missing.md", (0, 1), None),
+        (GLOSSARY, (5, 2), Some("0".repeat(64))),
+    ] {
+        let err = pull_note(
+            &fx.options(),
+            &PullRequest {
+                lines: Some(lines),
+                revision,
+                ..path(note_path)
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.code(), "invalid_request");
+    }
+}
+
+#[test]
+fn repeated_unindexed_pulls_share_one_committed_answer() {
+    let broken = "---\nstate: [unclosed\n---\n# Broken Note\n\nCommitted despite bad YAML.\n";
+    let fx = Fx::new(&[("Notes/broken.md", broken.to_owned())]);
+    let batch = pull_notes(
+        &fx.options(),
+        &[path("Notes/broken.md"), path("Notes/broken.md")],
+    )
+    .unwrap();
+    let committed: Vec<bool> = batch
+        .results
+        .iter()
+        .map(|item| match item {
+            PullBatchItem::Ok(p) => p.committed,
+            other => panic!("not pulled: {other:?}"),
+        })
+        .collect();
+    assert_eq!(committed, [true, true]);
 }

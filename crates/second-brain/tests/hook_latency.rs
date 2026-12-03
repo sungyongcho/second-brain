@@ -77,10 +77,37 @@ fn hook_on_a_500_note_vault_is_index_only_and_meets_the_latency_gate() {
     let repo = sb.scratch_repo("bench-repo");
     let notes = grow_vault(&sb, &repo, 500);
     assert_eq!(notes, 500);
+    let hub = "Projects/bench/bench.md";
+    let mut source = fs::read_to_string(sb.vault().join(hub)).unwrap();
+    source.push_str(&format!(
+        "\n## Billing\n\n{}\n\n## Caching\n\nCache responses.\n",
+        "Record invoices. ".repeat(500)
+    ));
+    fs::write(sb.vault().join(hub), source).unwrap();
+    sb.commit_vault("Add independent topics to the project hub");
     let index = ok(&sb.run(&["index"]));
     assert_eq!(index["clean"], true, "{index}");
     let health = ok(&sb.run(&["health"]));
     assert_eq!(health["error_count"], 0, "{health}");
+    let size_step = |items: &serde_json::Value| {
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["kind"] == "doc_soft_limit" && f["paths"][0] == hub)
+            .unwrap()["next_step"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let full = size_step(&health["advisories"]);
+    assert!(
+        full.contains("Projects/bench/knowledge/billing.md"),
+        "{full}"
+    );
+    let context = ok(&sb.run(&["context", "--index-only", "bench"]));
+    let compact = size_step(&context["health"]["top"]);
+    assert!(full.starts_with(&compact) && full.len() > compact.len());
 
     // Zero Git: with an empty PATH the hook still answers.
     let empty_path = sb.root().join("empty-path");
@@ -92,6 +119,8 @@ fn hook_on_a_500_note_vault_is_index_only_and_meets_the_latency_gate() {
     let printed = text(&out);
     assert!(printed.contains("Projects/bench"), "{printed}");
     assert!(printed.contains("Running slices:"), "{printed}");
+    assert!(printed.contains("Open plans, in order:"), "{printed}");
+    assert!(printed.contains("doc_soft_limit"), "{printed}");
     assert!(printed.chars().count() <= 4_000);
     let json_out = text(
         &hook_cmd(&sb, &repo, "json", Some(&empty_path))

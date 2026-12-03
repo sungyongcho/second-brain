@@ -176,8 +176,49 @@ pub fn list(
     Ok(Output::Done(with_status("ok", to_json(page))))
 }
 
+fn normalized_pull_paths(reqs: &[PullRequest]) -> Result<Vec<String>, Failure> {
+    let mut paths = Vec::new();
+    for req in reqs {
+        let path = sb_search::pull::normalize_path(&req.path)?;
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    Ok(paths)
+}
+
+fn attach_rules(
+    ctx: &Ctx,
+    output: &mut Output,
+    reqs: &[PullRequest],
+    include_rules: bool,
+    known_rules: &[String],
+) -> Result<(), Failure> {
+    if !include_rules {
+        return Ok(());
+    }
+    let paths = normalized_pull_paths(reqs)?;
+    let answer = rules::rules(&ctx.config, &paths, known_rules)?;
+    let rules = to_json(answer);
+    match output {
+        Output::Done(value) | Output::Refused(value) => {
+            value["rules"] = rules;
+        }
+    }
+    Ok(())
+}
+
 pub fn pull(ctx: &Ctx, req: &PullRequest) -> Result<Output, Failure> {
-    Ok(match sb_search::pull_note(&ctx.options()?, req)? {
+    pull_with_rules(ctx, req, false, &[])
+}
+
+pub fn pull_with_rules(
+    ctx: &Ctx,
+    req: &PullRequest,
+    include_rules: bool,
+    known_rules: &[String],
+) -> Result<Output, Failure> {
+    let mut output = match sb_search::pull_note(&ctx.options()?, req)? {
         PullOutcome::Pulled(p) => {
             if let Some(metrics) = ctx.metrics() {
                 metrics.record_reads(std::slice::from_ref(&p.path));
@@ -185,7 +226,38 @@ pub fn pull(ctx: &Ctx, req: &PullRequest) -> Result<Output, Failure> {
             Output::Done(with_status("ok", to_json(p)))
         }
         PullOutcome::Refused(r) => Output::Refused(with_status("refused", to_json(r))),
-    })
+    };
+    attach_rules(
+        ctx,
+        &mut output,
+        std::slice::from_ref(req),
+        include_rules,
+        known_rules,
+    )?;
+    Ok(output)
+}
+
+pub fn pull_batch(
+    ctx: &Ctx,
+    reqs: &[PullRequest],
+    include_rules: bool,
+    known_rules: &[String],
+) -> Result<Output, Failure> {
+    let batch = sb_search::pull_notes(&ctx.options()?, reqs)?;
+    let mut pulled_paths = Vec::new();
+    for item in &batch.results {
+        if let sb_search::PullBatchItem::Ok(p) = item
+            && !pulled_paths.contains(&p.path)
+        {
+            pulled_paths.push(p.path.clone());
+        }
+    }
+    if let Some(metrics) = ctx.metrics() {
+        metrics.record_reads(&pulled_paths);
+    }
+    let mut output = Output::Done(with_status("ok", to_json(batch)));
+    attach_rules(ctx, &mut output, reqs, include_rules, known_rules)?;
+    Ok(output)
 }
 
 pub fn context(ctx: &Ctx, owner: Option<&str>, index_only: bool) -> Result<Output, Failure> {

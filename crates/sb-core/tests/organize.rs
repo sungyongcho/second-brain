@@ -52,7 +52,10 @@ fn a_linked_chain_stays_together_and_framing_stays_in_the_parent() {
             "Notes/field-guide/existing.md",
             "# Existing\n\nA prior extraction.\n",
         ),
-        ("Notes/CHUTES.md", "# Prior chutes\n\nA separate note.\n"),
+        (
+            "Notes/field-guide/CHUTES.md",
+            "# Prior chutes\n\nA separate note.\n",
+        ),
     ]);
     let db = fx.db(Db::Search);
     let p = plan(&db, TOPIC, 1000);
@@ -83,7 +86,7 @@ fn a_linked_chain_stays_together_and_framing_stays_in_the_parent() {
     );
     let chutes = &p.proposed_groups[1];
     assert_eq!(chutes.headings, ["Chutes"]);
-    assert_eq!(chutes.suggested_path, "Notes/chutes-2.md");
+    assert_eq!(chutes.suggested_path, "Notes/field-guide/chutes-2.md");
     assert_eq!(
         chutes.inbound_anchor_callers,
         vec![
@@ -318,7 +321,7 @@ fn tiny_fragments_choose_the_most_referenced_successor_below_the_folder_minimum(
 }
 
 #[test]
-fn live_write_health_and_replay_use_the_refreshed_graph() {
+fn write_and_replay_stay_compact_while_health_and_organize_analyze_the_graph() {
     let base =
         "# Field Guide\n\nA flight procedure.\n\n## Chutes\n\n### Packing\n\nPack for launch.\n";
     let fx = indexed(&[(TOPIC, base), (CALLER, caller())]);
@@ -335,7 +338,8 @@ fn live_write_health_and_replay_use_the_refreshed_graph() {
     let p = plan(&fx.db(Db::Search), TOPIC, 1000);
     assert_eq!(p.proposed_groups.len(), 2);
     assert_eq!(p.proposed_groups[1].inbound_anchor_callers.len(), 2);
-    assert_eq!(receipt.split_hints, std::slice::from_ref(&p));
+    assert!(receipt.split_hints.is_empty());
+    assert!(receipt.to_json().get("split_hints").is_none());
     let detail = &receipt
         .advisories
         .iter()
@@ -343,7 +347,8 @@ fn live_write_health_and_replay_use_the_refreshed_graph() {
         .unwrap()
         .detail;
     assert!(detail.starts_with("The document has "));
-    assert!(detail.ends_with(&p.summary_hint));
+    assert_eq!(detail.lines().count(), 1);
+    assert!(detail.len() < 250 && !detail.contains(&p.summary_hint));
     let settings = Settings {
         soft_doc_chars: 1000,
         ..Settings::default()
@@ -372,6 +377,23 @@ fn live_write_health_and_replay_use_the_refreshed_graph() {
     assert!(replay.replayed);
     assert_eq!(replay.split_hints, receipt.split_hints);
     assert_eq!(replay.advisories, receipt.advisories);
+
+    // A ledger written by an earlier release replays the split plan it recorded.
+    let db = fx.db(Db::State);
+    let key = sb_core::turn::recover::receipt_key(&req.request_id);
+    let stored = sb_core::index::meta(&db, &key).unwrap().unwrap();
+    let mut stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert!(stored.get("split_hints").is_none());
+    stored["split_hints"] = serde_json::json!([p]);
+    db.execute(
+        "UPDATE meta SET value = ?1 WHERE key = ?2",
+        [stored.to_string(), key],
+    )
+    .unwrap();
+    let outcome = core.write(&req, &fx.ctx()).unwrap();
+    let replay = committed(&outcome);
+    assert!(replay.replayed);
+    assert_eq!(replay.split_hints, [p]);
 }
 
 #[test]
@@ -492,6 +514,52 @@ fn device_configuration_keeps_its_intro_and_measures_original_source_spans() {
     assert_eq!(
         p.preamble_chars,
         intro.split_once("## Current").unwrap().0.chars().count()
+    );
+}
+
+#[test]
+fn deployment_template_sections_stay_with_the_service() {
+    let path = "Deployments/local/host/service.md";
+    let text = format!(
+        "# Service\n\nDeployment of the service.\n\n## Configuration\n\n{}\n\n## Observed State\n\nHealthy.\n\n## Operations\n\nRestart the service.\n\n## Sources\n\nThe service manual.\n",
+        "Use the configured port. ".repeat(350)
+    );
+    let fx = indexed(&[(path, &text)]);
+    let p = plan(&fx.db(Db::Search), path, 8000);
+    assert_eq!(p.strategy, SplitStrategy::ReviewWhole);
+    assert!(p.proposed_groups.is_empty());
+    assert_eq!(
+        p.keep_in_parent,
+        ["Configuration", "Observed State", "Operations", "Sources"]
+    );
+    assert_eq!(p.remaining_parent_chars, p.chars);
+}
+
+#[test]
+fn deployment_topics_reuse_the_services_existing_parts_folder() {
+    let path = "Deployments/local/host/service.md";
+    let text = format!(
+        "# Service\n\nDeployment of the service.\n\n## Billing\n\n{}\n\n## Caching\n\nCache responses.\n",
+        "Record the monthly invoice. ".repeat(300)
+    );
+    let fx = indexed(&[
+        (path, &text),
+        (
+            "Deployments/local/host/service/access.md",
+            "# Access\n\nService access.\n",
+        ),
+    ]);
+    let p = plan(&fx.db(Db::Search), path, 8000);
+    assert_eq!(p.strategy, SplitStrategy::ExtractTopics);
+    assert_eq!(
+        p.proposed_groups
+            .iter()
+            .map(|g| g.suggested_path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Deployments/local/host/service/billing.md",
+            "Deployments/local/host/service/caching.md"
+        ]
     );
 }
 
@@ -789,16 +857,16 @@ fn either_section_size_or_two_substantive_children_opens_a_frame() {
         "# Large\n\nTopics.\n\n## Overview\n\nIntro.\n\n### Engine\n\n{extra}\n\n## Support\n\nIndependent.\n"
     );
     let small = format!(
-        "# Small\n\nTopics.\n\n## Overview\n\nIntro.\n\n### Engine\n\nFuel.\n\n### Pumps\n\nFlow.\n\n## Support\n\n{extra}\n"
+        "# Small\n\nTopics.\n\n## Configuration\n\nIntro.\n\n### Engine\n\nFuel.\n\n### Pumps\n\nFlow.\n\n## Support\n\n{extra}\n"
     );
     let fx = indexed(&[(TOPIC, &large), (CALLER, &small)]);
     let db = fx.db(Db::Search);
-    for (path, expected) in [
-        (TOPIC, vec!["Engine", "Support"]),
-        (CALLER, vec!["Engine", "Pumps", "Support"]),
+    for (path, frame, expected) in [
+        (TOPIC, "Overview", vec!["Engine", "Support"]),
+        (CALLER, "Configuration", vec!["Engine", "Pumps", "Support"]),
     ] {
         let p = plan(&db, path, 500);
-        assert_eq!(p.keep_in_parent, ["Overview"]);
+        assert_eq!(p.keep_in_parent, [frame]);
         assert_eq!(
             p.proposed_groups
                 .iter()

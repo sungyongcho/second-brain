@@ -11,6 +11,7 @@ use std::time::Duration;
 use sb_core::documents::ApprovalKind;
 use sb_core::git::{CORE_EMAIL, PUBLISHED_REF, SETTLED_REF, trailers};
 use sb_core::lock::WriterLock;
+use sb_core::proposals::{ProposeOutcome, approve_proposal, propose_manual};
 use sb_core::storage::Db;
 use sb_core::turn::{
     Approval, ApprovedVia, Change, Core, Outcome, RefusalCode, TRAILER_KEYS, WriteRequest,
@@ -391,6 +392,114 @@ fn judged_changes_are_refused_with_problems() {
             .any(|p| p.code.as_str() == "size_exceeded")
     );
     assert!(!fx.exists("Notes/huge.md"));
+}
+
+fn sized_note(chars: usize) -> String {
+    let mut text = note("Measurements", "");
+    text.push_str(&"\u{b5}".repeat(chars - text.chars().count()));
+    text
+}
+
+#[test]
+fn existing_document_appends_share_a_fixed_grace_ceiling() {
+    let path = "Notes/measurements.md";
+    let fx = Fixture::corpus(&[(path, &sized_note(15_500))]);
+    let append = |id, size| request(id, vec![put(path, Some(fx.rev(path)), &sized_note(size))]);
+    let out = fx.write(&append("first-append", 16_300));
+    let receipt = committed(&out);
+    assert!(receipt.pending.is_empty());
+    assert_eq!(receipt.advisories.len(), 1);
+    let notice = &receipt.advisories[0];
+    assert_eq!(notice.code, "doc_soft_limit");
+    for part in [
+        "16300",
+        "max_doc_chars (16000)",
+        "grace band (up to 20000)",
+        "organize",
+        "audit",
+    ] {
+        assert!(notice.detail.contains(part), "{}", notice.detail);
+    }
+    assert_eq!(followup(&fx, path), None);
+    let health =
+        sb_core::health::health_read_only(&fx.options(), &Default::default(), None, 0.).unwrap();
+    assert!(health.errors.iter().all(|f| f.paths != [path]));
+    let advisory = health
+        .advisories
+        .iter()
+        .find(|f| f.paths == [path] && f.kind == "doc_soft_limit")
+        .unwrap();
+    assert_eq!(
+        format!("{} {}", advisory.detail, advisory.next_step),
+        notice.detail
+    );
+
+    // Both proposal evaluation and the approved write judge the whole resulting document.
+    let core = fx.core();
+    let next = append("reviewed-append", 18_000);
+    let proposal = propose_manual(&core, &next, &fx.ctx().session).unwrap();
+    assert!(
+        matches!(proposal, ProposeOutcome::Proposed(_)),
+        "{proposal:?}"
+    );
+    let out = approve_proposal(&core, &next.request_id, ApprovedVia::Tty).unwrap();
+    assert!(committed(&out).pending.is_empty());
+    committed(&fx.write(&append("at-ceiling", 20_000)));
+    assert_eq!(
+        followup(&fx, path),
+        Some(("closed".into(), "approval_required".into()))
+    );
+    let out = fx.write(&append("past-ceiling", 20_001));
+    let problems = &refusal(&out).problems;
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].code.as_str(), "size_exceeded");
+    assert_eq!(problems[0].detail, "20,001 characters, over 20,000");
+    assert_eq!(fx.read(path).chars().count(), 20_000);
+    let blank = fx.write(&request(
+        "blank-past-ceiling",
+        vec![put(path, Some(fx.rev(path)), &" ".repeat(20_001))],
+    ));
+    assert!(
+        refusal(&blank)
+            .problems
+            .iter()
+            .any(|p| p.code.as_str() == "size_exceeded")
+    );
+}
+
+#[test]
+fn a_new_document_is_capped_and_an_oversized_document_can_shrink() {
+    let path = "Notes/oversized.md";
+    let fx = Fixture::corpus(&[(path, &sized_note(21_000))]);
+    let fresh = "Notes/new-measurements.md";
+    let out = fx.write(&request(
+        "new-measurements",
+        vec![put(fresh, None, &sized_note(16_300))],
+    ));
+    let problems = &refusal(&out).problems;
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].code.as_str(), "size_exceeded");
+    assert_eq!(problems[0].detail, "16,300 characters, over 16,000");
+    assert!(!fx.exists(fresh));
+
+    let out = fx.write(&request(
+        "shrink",
+        vec![put(path, Some(fx.rev(path)), &sized_note(20_500))],
+    ));
+    assert!(committed(&out).pending.is_empty());
+    assert_eq!(fx.read(path).chars().count(), 20_500);
+    assert_eq!(followup(&fx, path), None);
+    let moved = "Notes/repaired.md";
+    let out = fx.write(&request(
+        "move-repaired",
+        vec![Change::Move {
+            path: path.into(),
+            to: moved.into(),
+            revision: fx.rev(path),
+        }],
+    ));
+    assert!(committed(&out).pending.is_empty());
+    assert_eq!(fx.read(moved).chars().count(), 20_500);
 }
 
 #[test]
@@ -905,4 +1014,121 @@ fn a_name_that_differs_only_by_unicode_form_is_refused() {
     assert_eq!(found.len(), 1, "{:?}", r.problems);
     assert!(found[0].contains("ignores Unicode form"), "{}", found[0]);
     assert_eq!(fx.head(), head);
+}
+
+fn byte_sized_note(title: &str, body: &str, bytes: usize) -> String {
+    let prefix =
+        format!("# {title}\n\nA short lead for {title}.\n\n[[PRINCIPAL]]\n\n## Details\n\n{body}");
+    let suffix = "\n";
+    assert!(prefix.len() + suffix.len() <= bytes);
+    let filler = bytes - prefix.len() - suffix.len();
+    format!("{prefix}{}{suffix}", "x".repeat(filler))
+}
+
+fn large_limit_core(fx: &Fixture) -> Core {
+    let mut opts = fx.options();
+    opts.rules = Arc::new(sb_core::documents::JudgeRules {
+        max_doc_chars: 1_000_000,
+        grace_doc_chars: Some(100_000),
+        ..sb_core::documents::JudgeRules::default()
+    });
+    Core::open(opts).unwrap()
+}
+
+#[test]
+fn writes_over_one_mib_are_refused_before_commit() {
+    let path = "Notes/large-ascii.md";
+    let fx = Fixture::corpus(&[(path, &note("Large Ascii", "small"))]);
+    let core = large_limit_core(&fx);
+    let text = byte_sized_note("Large Ascii", "", 1_050_000);
+    assert_eq!(text.len(), 1_050_000);
+    let out = core
+        .write(
+            &request(
+                "req-large-ascii",
+                vec![put(path, Some(fx.rev(path)), &text)],
+            ),
+            &fx.ctx(),
+        )
+        .unwrap();
+    let refusal = refusal(&out);
+    assert_eq!(refusal.code, RefusalCode::Judged);
+    assert_eq!(refusal.problems.len(), 1);
+    assert_eq!(refusal.problems[0].code.as_str(), "size_exceeded");
+    assert_eq!(
+        refusal.problems[0].detail,
+        "1,050,000 bytes, over 1,048,576 bytes"
+    );
+    assert!(fx.read(path).len() < 1_000);
+}
+
+#[test]
+fn multibyte_text_over_one_mib_is_refused_before_commit() {
+    let path = "Notes/large-multibyte.md";
+    let fx = Fixture::corpus(&[(path, &note("Large Multibyte", "small"))]);
+    let core = large_limit_core(&fx);
+    let body = "\u{20ac}".repeat(600_000);
+    let text = byte_sized_note("Large Multibyte", &body, 1_800_150);
+    assert!(text.chars().count() < 1_000_000);
+    assert!(text.len() > sb_core::vault::MAX_FILE_BYTES as usize);
+    let out = core
+        .write(
+            &request(
+                "req-large-multibyte",
+                vec![put(path, Some(fx.rev(path)), &text)],
+            ),
+            &fx.ctx(),
+        )
+        .unwrap();
+    let refusal = refusal(&out);
+    assert_eq!(refusal.code, RefusalCode::Judged);
+    assert!(
+        refusal
+            .problems
+            .iter()
+            .any(|p| p.code.as_str() == "size_exceeded" && p.detail.contains("1,048,576 bytes")),
+        "{:?}",
+        refusal.problems
+    );
+    assert!(fx.read(path).len() < 1_000);
+}
+
+#[test]
+fn an_inbound_rewrite_over_one_mib_is_refused_before_commit() {
+    let linker = "Notes/references-short-name.md";
+    let from = "Notes/a.md";
+    let to = "Notes/a-much-longer-target.md";
+    let link_note = byte_sized_note(
+        "References Short Name",
+        "[[Notes/a]]\n\n",
+        sb_core::vault::MAX_FILE_BYTES as usize - 2,
+    );
+    assert!(link_note.len() <= sb_core::vault::MAX_FILE_BYTES as usize);
+    let fx = Fixture::corpus(&[(linker, &link_note), (from, &note("A", "The linked note."))]);
+    let core = large_limit_core(&fx);
+    let out = core
+        .write(
+            &request(
+                "req-large-rewrite",
+                vec![Change::Move {
+                    path: from.into(),
+                    to: to.into(),
+                    revision: fx.rev(from),
+                }],
+            ),
+            &fx.ctx(),
+        )
+        .unwrap();
+    let refusal = refusal(&out);
+    assert_eq!(refusal.code, RefusalCode::Judged);
+    assert!(
+        refusal.problems.iter().any(|p| p.path == linker
+            && p.code.as_str() == "size_exceeded"
+            && p.detail.contains("1,048,576 bytes")),
+        "{:?}",
+        refusal.problems
+    );
+    assert!(fx.exists(from));
+    assert!(!fx.exists(to));
+    assert_eq!(fx.read(linker), link_note);
 }

@@ -1181,7 +1181,7 @@ fn sweep_tmp(dirs: &PinnedDirs) -> Result<(), AuditError> {
             Ok(()) => {}
             Err(error) if dirs_not_found(&error) => {}
             Err(AuditError::Io { ref source, .. })
-                if source.raw_os_error() == Some(libc::EISDIR) =>
+                if matches!(source.raw_os_error(), Some(libc::EISDIR | libc::EPERM)) =>
             {
                 match unlinkat_flags(dirs.tmp.as_raw_fd(), &name, &path, libc::AT_REMOVEDIR) {
                     Ok(()) => {}

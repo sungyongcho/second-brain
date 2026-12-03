@@ -1242,11 +1242,21 @@ fn create_model_probe_dir(dirs: &PinnedDirs) -> Result<AuditProbeDir, AuditError
     ))
 }
 
-/// A held audit lock. Dropping it releases the flock and its pinned directory descriptors.
+/// A held audit lock. Dropping it unlocks and releases the flock and its pinned directory
+/// descriptors.
 #[derive(Debug)]
 pub struct AuditLock {
     _file: File,
     _dirs: PinnedDirs,
+}
+
+impl Drop for AuditLock {
+    fn drop(&mut self) {
+        // Explicit LOCK_UN releases the flock immediately even if another thread is mid-fork
+        // before execve closes O_CLOEXEC descriptors.
+        // SAFETY: `_file` is an open descriptor owned exclusively by this lock guard.
+        unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) };
+    }
 }
 
 /// Takes `<state_path>/audit/audit.lock` when it is free, creating it privately when needed.
@@ -5632,8 +5642,17 @@ mod tests {
         );
         let captured = fs::read_to_string(&capture).unwrap();
         let (pwd, rest) = captured.split_once('|').unwrap();
-        assert!(pwd.starts_with(&config.state_path.join("audit/tmp").display().to_string()));
-        assert!(!pwd.starts_with(&config.vault_path.display().to_string()));
+        let resolved_pwd = crate::config::resolved(Path::new(pwd));
+        let resolved_tmp = crate::config::resolved(&config.state_path.join("audit/tmp"));
+        let resolved_vault = crate::config::resolved(&config.vault_path);
+        assert!(
+            resolved_pwd.starts_with(&resolved_tmp),
+            "pwd={resolved_pwd:?} tmp={resolved_tmp:?}"
+        );
+        assert!(
+            !resolved_pwd.starts_with(&resolved_vault),
+            "pwd={resolved_pwd:?} vault={resolved_vault:?}"
+        );
         assert_eq!(rest.trim_end(), "models --standalone|{}");
         let tmp_entries: Vec<_> = fs::read_dir(config.state_path.join("audit/tmp"))
             .unwrap()

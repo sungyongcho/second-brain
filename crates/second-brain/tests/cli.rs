@@ -610,7 +610,7 @@ fn version_needs_no_configuration() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).lines().next(),
-        Some("second-brain release 8")
+        Some("second-brain release 9")
     );
 }
 

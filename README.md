@@ -23,7 +23,7 @@ rule changes and deletions wait for a human to approve the exact diff.
   <img src="assets/ui-proposal-light.png" alt="Proposal 1 of 3 in the viewer, with the project rule diff and the Approve and Reject buttons.">
 </picture>
 
-> Status: Release 8. Interfaces may change between releases, and there is no in-place schema
+> Status: Release 9. Interfaces may change between releases, and there is no in-place schema
 > upgrade from one release to the next (see [SECURITY.md](SECURITY.md#schema-changes)).
 
 ## Why agent memory rots
@@ -36,7 +36,7 @@ ways every time:
 | **Junk-drawer drift.** Every session appends another `notes-final-2.md`. Duplicates, stale facts and 40 KB walls of text pile up until nothing can be trusted. | Every write checks the Vault schema, frontmatter and wikilinks. The default size limits are 8,000 characters for review, 16,000 for new documents and 20,000 for growth of existing documents. `health` reports stale verification, stale slices, orphans and broken anchors, while deterministic graph-aware analysis suggests splits, subfolder clusters and fragment consolidation. |
 | **Concurrent write collisions.** Two agents and an Obsidian window save the same file; one edit silently wins. | One **writer lock**, revision-checked change sets and atomic file exchange (`renameat2(RENAME_EXCHANGE)` / `renamex_np(RENAME_SWAP)`). If a person saves while Core is publishing, the person's bytes stay and Core's are kept as a held save. Every turn is one Git commit; `recover` finishes an interrupted turn. |
 | **Tool silos.** Claude Code, Codex, Cursor, Devin, Antigravity and OpenCode each keep a private memory that the others never see. | **One Vault, one stdio MCP server** with ten tools, plus a CLI and a session-start hook. Any MCP client reads and writes the same Markdown and Git history. |
-| **Context bloat.** "Just load the whole memory" burns the context window on irrelevant notes. | **Two-stage retrieval**: `search_vault` returns compact previews (path, revision, best section, route), `pull_note` reads one section or line span. Search fuses three axes: BM25 lanes, structural graph Personalized PageRank over wikilinks, and optional pure-Rust cosine over local embeddings. |
+| **Context bloat.** "Just load the whole memory" burns the context window on irrelevant notes. | **Two-stage retrieval**: `search_vault` returns compact previews with bounded winning-chunk excerpts, and `pull_note` reads one or several notes, sections or line spans in one call (optionally with their rules). Search fuses three axes: BM25 lanes, structural graph Personalized PageRank over wikilinks, and optional pure-Rust cosine over local embeddings. |
 | **Silent, black-box neglect.** Nobody notices that an agent rewrote the rules, or that half the notes were never read. | **Human-gated governance**: rule edits, log edits and deletions become proposals with a full unified diff, approved only at an interactive terminal or in the loopback viewer, and committed with `Approved:` and `Proposal-Id:` trailers. **Local observability** (`metrics.sqlite`, `status`, `/status`) shows activity per client and tool, top-read and never-read notes, without storing queries or note text. |
 
 All of it ships as a **single ~14 MB binary** with bundled SQLite. The default build itself makes
@@ -227,7 +227,7 @@ first attempt through the owner's approval and the resulting Vault commit.
 - [docs/install.md](docs/install.md): checking a download, a browser download on macOS, building
   from source and removing Second Brain.
 - [assets/](assets/): the mark, the architecture picture, the viewer screenshots and the terminal demo.
-- [docs/releases/r8.md](docs/releases/r8.md): what Release 8 contains and its known limits; the earlier releases are in [docs/releases/](docs/releases/).
+- [docs/releases/r9.md](docs/releases/r9.md): what Release 9 contains and its known limits; the earlier releases are in [docs/releases/](docs/releases/).
 - [SECURITY.md](SECURITY.md): trust model, approval guard, viewer hardening and network use.
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 

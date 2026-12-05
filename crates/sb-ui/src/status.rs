@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension};
 use sb_core::config::Config;
+use sb_core::documents::size::SizeLimits;
 use sb_core::git::{CORE_EMAIL, SETTLED_REF, trailers};
 use sb_core::health::{self, Finding};
 use sb_core::metrics::{self, Metrics, UsageSummary};
@@ -104,6 +105,32 @@ pub struct HealthCounts {
     pub unavailable_reason: Option<String>,
 }
 
+/// The document size limits the configuration sets, in Unicode characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DocLimits {
+    /// The size over which `health` advises a responsibility review.
+    pub soft: usize,
+    /// The most a new document may hold (`max_doc_chars`).
+    pub max: usize,
+    /// The most an existing document may grow to: `max` plus the grace band.
+    pub existing_max: usize,
+}
+
+impl DocLimits {
+    pub fn from_config(config: &Config) -> Self {
+        let limits = SizeLimits::new(
+            config.soft_doc_chars,
+            config.max_doc_chars,
+            config.grace_doc_chars,
+        );
+        Self {
+            soft: limits.soft,
+            max: limits.max,
+            existing_max: limits.existing_max,
+        }
+    }
+}
+
 /// The whole report.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StatusReport {
@@ -124,6 +151,7 @@ pub struct StatusReport {
     /// line instead of a record. From the cache, so as settled as the last write or recovery.
     pub recent_reasons: Vec<ReasonLine>,
     pub health: HealthCounts,
+    pub doc_limits: DocLimits,
 }
 
 fn recent_commits(core: &Core, limit: usize) -> Result<Vec<CommitLine>, QueryError> {
@@ -345,6 +373,7 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
         approval_anomalies,
         recent_reasons,
         health,
+        doc_limits: DocLimits::from_config(config),
     })
 }
 

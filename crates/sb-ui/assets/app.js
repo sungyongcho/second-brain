@@ -495,3 +495,110 @@ document.addEventListener("DOMContentLoaded", function () {
     maybeShowToast();
   }
 });
+
+// Status dashboard: a tooltip for marks that carry data-v/data-l, and the UTC times shown in
+// the reader's time zone (day headers and the strip's hour ticks follow the local day).
+document.addEventListener("DOMContentLoaded", function () {
+  var root = document.querySelector(".sb");
+  if (!root) { return; }
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
+  function hm(d) { return pad(d.getHours()) + ":" + pad(d.getMinutes()); }
+  function dayOf(d) { return d.getDate() + " " + MONTHS[d.getMonth()]; }
+
+  var tip = document.createElement("div");
+  tip.className = "sb-tip";
+  tip.setAttribute("role", "tooltip");
+  tip.hidden = true;
+  var value = document.createElement("strong");
+  var label = document.createElement("span");
+  tip.appendChild(value);
+  tip.appendChild(label);
+  root.appendChild(tip);
+  function place(x, y) {
+    var r = tip.getBoundingClientRect();
+    var left = Math.min(window.innerWidth - r.width - 8, Math.max(8, x + 12));
+    var top = y - r.height - 12;
+    if (top < 8) { top = y + 18; }
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+  }
+  root.addEventListener("pointerover", function (ev) {
+    var el = ev.target.closest("[data-v]");
+    if (!el) { return; }
+    value.textContent = el.getAttribute("data-v");
+    label.textContent = el.getAttribute("data-l") || "";
+    tip.hidden = false;
+    place(ev.clientX, ev.clientY);
+  });
+  root.addEventListener("pointermove", function (ev) {
+    if (!tip.hidden && ev.target.closest("[data-v]")) { place(ev.clientX, ev.clientY); }
+  });
+  root.addEventListener("pointerout", function (ev) {
+    var el = ev.target.closest("[data-v]");
+    if (el && !(ev.relatedTarget && el.contains(ev.relatedTarget))) { tip.hidden = true; }
+  });
+
+  root.querySelectorAll("time[datetime][data-fmt]").forEach(function (el) {
+    var d = new Date(el.getAttribute("datetime"));
+    if (isNaN(d.getTime())) { return; }
+    var fmt = el.getAttribute("data-fmt");
+    el.textContent = fmt === "hm" ? hm(d) : fmt === "d" ? dayOf(d) : dayOf(d) + " " + hm(d);
+    el.title = el.getAttribute("datetime");
+  });
+  var zone = "";
+  try { zone = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { zone = ""; }
+  var zoneLabel = /^(Etc\/)?(UTC|GMT)$/.test(zone) ? "UTC" :
+    zone ? zone.split("/").pop().replace(/_/g, " ") + " time" : "local time";
+  root.querySelectorAll("[data-tz]").forEach(function (el) { el.textContent = zoneLabel; });
+
+  var lastDay = null;
+  root.querySelectorAll(".jr").forEach(function (list) {
+    Array.prototype.slice.call(list.querySelectorAll("li.day")).forEach(function (h) { list.removeChild(h); });
+    Array.prototype.slice.call(list.querySelectorAll("li.je")).forEach(function (li) {
+      var t = li.querySelector("time[datetime]");
+      if (!t) { return; }
+      var key = dayOf(new Date(t.getAttribute("datetime")));
+      if (key !== lastDay) {
+        var h = document.createElement("li");
+        h.className = "day";
+        h.textContent = key;
+        list.insertBefore(h, li);
+        lastDay = key;
+      }
+    });
+  });
+
+  var NS = "http://www.w3.org/2000/svg";
+  root.querySelectorAll("svg.strip[data-t0]").forEach(function (svg) {
+    var t0 = Number(svg.getAttribute("data-t0")) * 1000;
+    var t1 = Number(svg.getAttribute("data-t1")) * 1000;
+    var ticks = svg.querySelector("g.ticks");
+    if (!ticks || !(t1 > t0)) { return; }
+    while (ticks.firstChild) { ticks.removeChild(ticks.firstChild); }
+    var bottom = String((Number(svg.getAttribute("height")) || 34) - 2);
+    var d = new Date(t0);
+    d.setMinutes(0, 0, 0);
+    d.setHours(d.getHours() - (d.getHours() % 4) + 4);
+    for (; d.getTime() <= t1; d.setHours(d.getHours() + 4)) {
+      var x = ((d.getTime() - t0) / (t1 - t0) * 100).toFixed(2) + "%";
+      var line = document.createElementNS(NS, "line");
+      line.setAttribute("class", "grid");
+      line.setAttribute("x1", x);
+      line.setAttribute("x2", x);
+      line.setAttribute("y1", "0");
+      line.setAttribute("y2", "20");
+      ticks.appendChild(line);
+      var text = document.createElementNS(NS, "text");
+      text.setAttribute("x", x);
+      text.setAttribute("y", bottom);
+      text.setAttribute("text-anchor", "middle");
+      text.textContent = d.getHours() === 0 ? "00:00 · " + dayOf(d) : hm(d);
+      ticks.appendChild(text);
+    }
+    svg.querySelectorAll(".m[data-t]").forEach(function (mark) {
+      var at = new Date(Number(mark.getAttribute("data-t")) * 1000);
+      mark.setAttribute("data-v", hm(at) + " · " + mark.getAttribute("data-k"));
+    });
+  });
+});

@@ -472,12 +472,14 @@ fn unauthenticated_requests_are_forbidden_and_the_bootstrap_works_once() {
         assert_hardened(&response);
         let page = text(response).await;
         for needle in [
-            "Recent commits",
-            "Activity",
+            "Needs a decision",
+            "Usage",
             "Graph",
-            "Orphan notes",
-            "Broken links",
+            "orphans",
+            "broken links",
             "Health",
+            "Governance",
+            "Change journal",
         ] {
             assert!(page.contains(needle), "{needle}");
         }

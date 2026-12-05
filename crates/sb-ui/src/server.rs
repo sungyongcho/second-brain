@@ -540,15 +540,19 @@ async fn status_page(State(ui): State<Arc<Ui>>, headers: HeaderMap) -> Response 
     }
     let began = Instant::now();
     let worker = ui.clone();
+    let now = sb_core::session::now();
     let report = blocking(move || -> Result<status::StatusReport, String> {
         let opts = worker.options()?;
-        status::collect(&worker.config, &opts, sb_core::session::now()).map_err(|e| e.to_string())
+        status::collect(&worker.config, &opts, now).map_err(|e| e.to_string())
     })
     .await;
     match report {
         Some(Ok(report)) => {
             ui.record("status", true, began);
-            html(StatusCode::OK, html::status_page(&report, ui.countdown()))
+            html(
+                StatusCode::OK,
+                html::status_page(&report, now, ui.countdown()),
+            )
         }
         Some(Err(e)) => {
             ui.record("status", false, began);

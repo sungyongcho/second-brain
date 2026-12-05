@@ -8,14 +8,19 @@ use super::{Role, SliceState};
 pub(crate) const MAX_GRACE_DOC_CHARS: usize = 1_000_000;
 
 /// Limits on the whole source, including frontmatter, in Unicode characters.
-#[derive(Clone, Copy)]
-pub(crate) struct SizeLimits {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SizeLimits {
+    /// The size over which a document merits a responsibility review.
     pub soft: usize,
+    /// The most a new document may hold (`max_doc_chars`).
     pub max: usize,
+    /// The most an existing document may grow to: `max` plus the grace band.
     pub existing_max: usize,
 }
 
 impl SizeLimits {
+    /// The limits of a configuration. Without `grace_doc_chars` the band is a quarter of
+    /// `max`, at most 4,000 characters.
     pub fn new(soft: usize, max: usize, grace: Option<usize>) -> Self {
         let grace = grace.unwrap_or_else(|| (max / 4).min(4_000));
         Self {

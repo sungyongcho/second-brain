@@ -130,7 +130,8 @@ rebuilds an index that an earlier release projected. Until then `index_stale` is
 
 `status` reports the Vault head, index state, recent commits, usage, graph counts, health
 findings, pending proposals and open followups. It lists the reasons given in the last 7 days
-with `record skip` (`recent_reasons`). `status`, `health` and `context` exclude followups closed
+with `record skip` (`recent_reasons`), and `doc_limits` gives the configured soft limit, the
+new-document cap and the most an existing document may grow to. `status`, `health` and `context` exclude followups closed
 by a final proposal decision, including a refused approval. They count open followups by one
 rule: a refusal whose session or process is gone, or that outlived `followup_ttl_days`, is not
 open work. Where a process cannot be inspected (macOS has no `/proc`), a refusal without a

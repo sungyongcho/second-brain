@@ -298,157 +298,14 @@ fn table(head: &[&str], rows: Vec<Vec<String>>) -> String {
     out
 }
 
-/// `/status`.
-pub fn status_page(r: &StatusReport, countdown: Countdown) -> String {
-    let mut body = String::from("<h1>Status</h1>");
-    body.push_str(&format!(
-        "<section class=\"card\"><p class=\"mono\">{}</p><p class=\"meta\">Branch {} at {} \
-         &middot; index generation {}{} &middot; SQLite {} &middot; Git {}</p></section>",
-        escape(&r.vault.path),
-        escape(&r.vault.branch),
-        escape(&r.vault.head.chars().take(12).collect::<String>()),
-        r.index.index_generation,
-        if r.index.index_stale { " (stale)" } else { "" },
-        escape(&r.versions.sqlite),
-        escape(&r.versions.git),
-    ));
-    body.push_str("<h2>Recent commits</h2>");
-    body.push_str(&table(
-        &["Commit", "Author", "Subject", "Approved"],
-        r.recent_commits
-            .iter()
-            .map(|c| {
-                vec![
-                    c.short.clone(),
-                    c.author.clone(),
-                    c.subject.clone(),
-                    c.approved.clone().unwrap_or_default(),
-                ]
-            })
-            .collect(),
-    ));
-    if !r.approval_anomalies.is_empty() {
-        body.push_str(&format!(
-            "<p class=\"error\">Approval anomalies: {}</p>",
-            escape(&r.approval_anomalies.join(", "))
-        ));
-    }
-    if !r.recent_reasons.is_empty() {
-        body.push_str(&format!(
-            "<h2>Reasons given instead of a record ({} days)</h2>",
-            crate::status::REASON_DAYS
-        ));
-        body.push_str(&table(
-            &["When", "Repository", "Reason", "Commit"],
-            r.recent_reasons
-                .iter()
-                .map(|reason| {
-                    vec![
-                        reason.when.clone(),
-                        reason.repository.clone(),
-                        reason.reason.clone(),
-                        reason.commit.chars().take(12).collect(),
-                    ]
-                })
-                .collect(),
-        ));
-    }
-    body.push_str(&format!(
-        "<h2>Activity</h2><p class=\"meta\">{} calls in the last 7 days, {} in the last 30 days{}</p>",
-        r.usage.calls_7d,
-        r.usage.calls_30d,
-        if r.usage.dropped_events > 0 {
-            format!(", {} dropped events", r.usage.dropped_events)
-        } else {
-            String::new()
-        }
-    ));
-    for (label, rows) in [
-        ("Last 7 days", &r.usage.last_7d),
-        ("Last 30 days", &r.usage.last_30d),
-    ] {
-        body.push_str(&format!("<h3>{label}</h3>"));
-        body.push_str(&table(
-            &["Client", "Transport", "Tool", "OK", "Errors"],
-            rows.iter()
-                .map(|u| {
-                    vec![
-                        u.client.clone(),
-                        u.transport.clone(),
-                        u.tool.clone(),
-                        u.ok.to_string(),
-                        u.errors.to_string(),
-                    ]
-                })
-                .collect(),
-        ));
-    }
-    body.push_str("<h2>Notes</h2><h3>Top read</h3>");
-    body.push_str(&table(
-        &["Path", "Reads"],
-        r.usage
-            .top_read
-            .iter()
-            .map(|n| vec![n.path.clone(), n.reads.to_string()])
-            .collect(),
-    ));
-    body.push_str("<h3>Never read</h3>");
-    body.push_str(&table(
-        &["Path"],
-        r.coldest_notes
-            .iter()
-            .map(|n| vec![n.path.clone()])
-            .collect(),
-    ));
-    body.push_str("<h2>Graph</h2>");
-    match &r.graph {
-        Some(g) => body.push_str(&table(
-            &["Nodes", "Edges", "Orphan notes", "Broken links"],
-            vec![vec![
-                g.nodes.to_string(),
-                g.edges.to_string(),
-                g.orphan_notes.to_string(),
-                g.broken_links.to_string(),
-            ]],
-        )),
-        None => body.push_str("<p class=\"meta\">The index has not been built.</p>"),
-    }
-    body.push_str("<h2>Health</h2>");
-    if r.health.available {
-        body.push_str(&format!(
-            "<p class=\"meta\">{} errors, {} advisories, {} informational</p>",
-            r.health.errors, r.health.advisories, r.health.information
-        ));
-        for (label, findings) in [
-            ("Errors", &r.health.top_errors),
-            ("Advisories", &r.health.top_advisories),
-        ] {
-            body.push_str(&format!("<h3>{label}</h3>"));
-            body.push_str(&table(
-                &["Kind", "Paths", "Detail"],
-                findings
-                    .iter()
-                    .map(|f| vec![f.kind.clone(), f.paths.join(", "), f.detail.clone()])
-                    .collect(),
-            ));
-        }
-    } else {
-        body.push_str(&format!(
-            "<p class=\"error\">{}</p>",
-            escape(
-                r.health
-                    .unavailable_reason
-                    .as_deref()
-                    .unwrap_or("unavailable")
-            )
-        ));
-    }
-    body.push_str(&format!(
-        "<h2>Governance</h2><p class=\"meta\">{} pending proposals, {} open followups</p>",
-        r.pending_proposals.len(),
-        r.open_followups
-    ));
-    page("Status", "/status", &body, countdown)
+/// `/status`: the dashboard of [`crate::dashboard`], rendered at `now` (UNIX seconds).
+pub fn status_page(r: &StatusReport, now: f64, countdown: Countdown) -> String {
+    page(
+        "Status",
+        "/status",
+        &crate::dashboard::render(r, now),
+        countdown,
+    )
 }
 
 /// Everything `/audit` needs for one rendering. Settings and run history are data loaded from
@@ -1583,9 +1440,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn status_page_shows_approval_anomalies_only_when_present() {
-        let mut report = StatusReport {
+    /// 2026-12-03T15:41:24Z.
+    const NOW: f64 = 1_796_312_484.0;
+
+    fn status_report() -> StatusReport {
+        StatusReport {
             status: "ok",
             versions: crate::status::Versions {
                 release: env!("CARGO_PKG_VERSION_MAJOR").into(),
@@ -1596,9 +1455,9 @@ mod tests {
             vault: crate::status::VaultState {
                 path: "/vault".into(),
                 state_path: "/state".into(),
-                branch: "main".into(),
-                head: "abcdef123456".into(),
-                settled: Some("abcdef123456".into()),
+                branch: "refs/heads/main".into(),
+                head: "abcdef1234567890".into(),
+                settled: Some("abcdef1234567890".into()),
                 settled_at_head: true,
             },
             index: sb_core::view::IndexStatus::default(),
@@ -1612,33 +1471,161 @@ mod tests {
             approval_anomalies: Vec::new(),
             recent_reasons: Vec::new(),
             health: Default::default(),
-        };
+            doc_limits: crate::status::DocLimits {
+                soft: 8_000,
+                max: 16_000,
+                existing_max: 20_000,
+            },
+        }
+    }
+
+    #[test]
+    fn status_page_escapes_the_journal_and_flags_anomalies_only_when_present() {
+        let mut report = status_report();
+        let rendered = status_page(&report, NOW, Countdown::Disabled);
         assert!(
-            !status_page(&report, Countdown::Disabled)
-                .contains("Reasons given instead of a record")
+            rendered.contains("No vault commits or record skips yet."),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("Usage metrics are unavailable"),
+            "{rendered}"
         );
         report.recent_reasons = vec![crate::status::ReasonLine {
-            when: "2026-01-01T00:00:00Z".into(),
+            when: "2026-12-03T09:00:00Z".into(),
             repository: "/srv/my projects/app".into(),
             reason: "Formatting <only>".into(),
             commit: "0123456789abcdef0123".into(),
             vault_commit: "f".repeat(40),
         }];
-        let rendered = status_page(&report, Countdown::Disabled);
+        let rendered = status_page(&report, NOW, Countdown::Disabled);
+        assert!(rendered.contains("Formatting &lt;only&gt;"), "{rendered}");
+        assert!(!rendered.contains("Formatting <only>"), "{rendered}");
+        assert!(rendered.contains("app · 0123456<") && !rendered.contains("01234567"));
         assert!(
-            rendered.contains("<h2>Reasons given instead of a record (7 days)</h2>"),
+            rendered.contains("1 entry: 0 vault commits and 1 record skip"),
             "{rendered}"
         );
-        assert!(rendered.contains("Formatting &lt;only&gt;"), "{rendered}");
-        assert!(rendered.contains("0123456789ab") && !rendered.contains("0123456789abc"));
         report.recent_reasons.clear();
-        assert!(!status_page(&report, Countdown::Disabled).contains("Approval anomalies"));
+        assert!(!status_page(&report, NOW, Countdown::Disabled).contains("Approval anomalies"));
         report.approval_anomalies = vec!["deadbeef<1>".into()];
-        let rendered = status_page(&report, Countdown::Disabled);
+        let rendered = status_page(&report, NOW, Countdown::Disabled);
         assert!(
             rendered.contains("Approval anomalies: deadbeef&lt;1&gt;"),
             "{rendered}"
         );
+        assert!(rendered.contains("1 approval anomaly"), "{rendered}");
+    }
+
+    #[test]
+    fn status_page_renders_every_section_without_inline_style() {
+        use sb_core::health::Finding;
+        use sb_core::metrics::{NoteCount, UsageRow, UsageSummary};
+
+        let mut report = status_report();
+        let row = |client: &str, tool: &str, ok: i64, errors: i64| UsageRow {
+            client: client.into(),
+            tool: tool.into(),
+            transport: "cli".into(),
+            ok,
+            errors,
+            total_ms: (ok + errors) * 30,
+        };
+        let rows = vec![
+            row("cli", "pull", 2_610, 56),
+            row("codex", "pull_note", 909, 0),
+            row("<b>x</b>", "search", 10, 3),
+        ];
+        report.usage = UsageSummary {
+            available: true,
+            calls_7d: 3_588,
+            calls_30d: 3_588,
+            last_7d: rows.clone(),
+            last_30d: rows,
+            dropped_events: 0,
+            top_read: vec![NoteCount {
+                path: "Notes/services.md".into(),
+                reads: 52,
+                writes: 17,
+            }],
+        };
+        report.graph = Some(sb_search::GraphSummary {
+            nodes: 5_676,
+            edges: 8_573,
+            orphan_notes: 0,
+            broken_links: 0,
+        });
+        let mut pending = proposal(3, 0);
+        pending.request_reason = "Group <services>".into();
+        pending.created_at = NOW - 17.0 * 3_600.0;
+        report.pending_proposals = vec![pending];
+        report.health = crate::status::HealthCounts {
+            available: true,
+            errors: 1,
+            advisories: 1,
+            information: 15,
+            top_errors: vec![Finding {
+                kind: "broken_anchor".into(),
+                paths: vec!["Notes/a.md".into()],
+                detail: "The link points at #gone.".into(),
+                next_step: "Fix the anchor.".into(),
+                code: None,
+            }],
+            top_advisories: vec![Finding {
+                kind: "doc_soft_limit".into(),
+                paths: vec!["Notes/services.md".into()],
+                detail: "The document has 8809 characters, over the soft limit of 8000.".into(),
+                next_step: "Review whether this document holds more than one responsibility."
+                    .into(),
+                code: None,
+            }],
+            unavailable_reason: None,
+        };
+        report.recent_commits = vec![crate::status::CommitLine {
+            commit: "c".repeat(40),
+            short: "cccccccccccc".into(),
+            time: 1_796_312_109,
+            author: "core".into(),
+            subject: "WIP: Record <release>".into(),
+            approved: None,
+            proposal_id: None,
+        }];
+        report.coldest_notes = vec![crate::status::ColdNote {
+            path: "Archive/old-note.md".into(),
+            committed_at: Some(1_794_999_394.0),
+        }];
+        let page = status_page(&report, NOW, Countdown::Disabled);
+        for needle in [
+            "Needs a decision",
+            "oldest waiting 17 h",
+            "Traffic",
+            "Tools",
+            "Governance",
+            "Health",
+            "Notes",
+            "Change journal",
+            "0 orphans &middot; 0 broken links",
+            "+809",
+            r#"class="meter""#,
+            r#"class="ar err""#,
+            r#"<a class="chip" href="/proposals/req-1">abc123</a>"#,
+            "The 30-day window currently matches the 7-day one.",
+            r#"<span class="tag">WIP</span>Record &lt;release&gt;"#,
+            r#"<time datetime="2026-12-03T15:35:09Z" data-fmt="hm">15:35</time>"#,
+            "15 d",
+        ] {
+            assert!(page.contains(needle), "{needle}\n{page}");
+        }
+        // Dynamic strings are escaped wherever they land: tables, tooltips and labels.
+        assert!(
+            !page.contains("<b>x</b>") && page.contains("&lt;b&gt;x&lt;/b&gt;"),
+            "{page}"
+        );
+        assert!(page.contains("Group &lt;services&gt;"), "{page}");
+        // The viewer's CSP has style-src 'self' and script-src 'self': nothing inline.
+        assert!(!page.contains(" style="), "{page}");
+        assert!(!page.contains("<style"), "{page}");
+        assert_eq!(page.matches("<script").count(), 1, "only app.js");
     }
 
     fn detected_provider(id: &str, selectable: bool, available: bool) -> DetectedProvider {

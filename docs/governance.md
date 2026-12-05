@@ -144,8 +144,15 @@ reason for a refusal. When the queue is empty, the redirect opens the overview a
 `--until-empty` starts its five-second countdown. A running audit pauses that countdown; when the
 audit finishes, the empty queue's countdown starts or resumes from a fresh check.
 
-`/status` shows recent commits, 7- and
-30-day activity, top-read and never-read notes, graph counts and health findings.
+`/status` is a dashboard of the Vault. Its first row says what waits for a decision, the health
+counts, the graph and whether the settled ref and the index are at `HEAD`. A 7- or 30-day window
+then shows who calls Second Brain (calls, failures and latency by client and transport) and a
+tool-by-client heat map that can also rank tools by latency. Pending proposals, health findings
+(documents over the soft limit drawn against the new-document cap and the grace ceiling), the
+most-read and never-read notes, and a change journal follow. The journal merges recent vault
+commits with the reasons given by `record skip` over the last day. The markup carries no inline
+style, so it works under the viewer's `style-src 'self'`, and the viewer shows times in the
+reader's time zone.
 
 `/audit` shows semantic-drift provider discovery, the resolved provider, model, effort,
 fast-mode and ultracode state, scope, organization toggle and timeout, the last completed audit

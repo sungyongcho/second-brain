@@ -35,6 +35,7 @@
 //! The server lives behind the `server` feature (on by default). Without it the crate offers only
 //! [`status`] and [`html`], which the CLI's `status` command uses, and pulls in no HTTP stack.
 
+mod dashboard;
 pub mod html;
 pub mod status;
 

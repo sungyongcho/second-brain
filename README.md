@@ -23,7 +23,7 @@ rule changes and deletions wait for a human to approve the exact diff.
   <img src="assets/ui-proposal-light.png" alt="Proposal 1 of 3 in the viewer, with the project rule diff and the Approve and Reject buttons.">
 </picture>
 
-> Status: Release 9. Interfaces may change between releases, and there is no in-place schema
+> Status: Release 10. Interfaces may change between releases, and there is no in-place schema
 > upgrade from one release to the next (see [SECURITY.md](SECURITY.md#schema-changes)).
 
 ## Why agent memory rots
@@ -198,9 +198,10 @@ These pages use the synthetic [starter Vault](examples/starter-vault/).
 
 ![Pending proposals in the viewer, with a link to review the oldest first](assets/ui-proposals-light.png)
 
-The Status page shows the Vault's current commit and recent activity.
+The Status page is a dashboard: what waits for a decision, health, the graph and sync, usage by
+client and tool, and the latest changes.
 
-![Vault head, recent commits and viewer activity on the Status page](assets/ui-status-dark.png)
+![The Status dashboard with decision, health, graph and sync tiles, usage by client and tool, and the governance and health cards](assets/ui-status-dark.png)
 
 ## At a terminal
 
@@ -227,7 +228,7 @@ first attempt through the owner's approval and the resulting Vault commit.
 - [docs/install.md](docs/install.md): checking a download, a browser download on macOS, building
   from source and removing Second Brain.
 - [assets/](assets/): the mark, the architecture picture, the viewer screenshots and the terminal demo.
-- [docs/releases/r9.md](docs/releases/r9.md): what Release 9 contains and its known limits; the earlier releases are in [docs/releases/](docs/releases/).
+- [docs/releases/r10.md](docs/releases/r10.md): what Release 10 contains and its known limits; the earlier releases are in [docs/releases/](docs/releases/).
 - [SECURITY.md](SECURITY.md): trust model, approval guard, viewer hardening and network use.
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 

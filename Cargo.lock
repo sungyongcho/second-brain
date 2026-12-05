@@ -1862,7 +1862,7 @@ dependencies = [
 
 [[package]]
 name = "sb-core"
-version = "9.0.0"
+version = "10.0.0"
 dependencies = [
  "fancy-regex",
  "indexmap",
@@ -1884,7 +1884,7 @@ dependencies = [
 
 [[package]]
 name = "sb-search"
-version = "9.0.0"
+version = "10.0.0"
 dependencies = [
  "fastembed",
  "rusqlite",
@@ -1898,7 +1898,7 @@ dependencies = [
 
 [[package]]
 name = "sb-testkit"
-version = "9.0.0"
+version = "10.0.0"
 dependencies = [
  "regex",
  "rusqlite",
@@ -1910,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "sb-ui"
-version = "9.0.0"
+version = "10.0.0"
 dependencies = [
  "axum",
  "libc",
@@ -1928,7 +1928,7 @@ dependencies = [
 
 [[package]]
 name = "second-brain"
-version = "9.0.0"
+version = "10.0.0"
 dependencies = [
  "clap",
  "include_dir",

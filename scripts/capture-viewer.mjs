@@ -164,10 +164,10 @@ try {
     await evaluate('document.fonts.ready.then(() => true)');
     await evaluate('(' + framePage.toString() + ')()');
     if (path === '/status') {
+      // The dashboard down to its governance and health row.
       const height = await evaluate(`(() => {
-        const notes = [...document.querySelectorAll('h2')].find(h => h.textContent === 'Notes');
-        const before = notes?.previousElementSibling;
-        return before ? Math.ceil(before.getBoundingClientRect().bottom + 44) : 960;
+        const row = document.querySelector('.sb .two');
+        return row ? Math.ceil(row.getBoundingClientRect().bottom + 44) : 960;
       })()`);
       await call('Emulation.setDeviceMetricsOverride',
         { width: 1256, height, deviceScaleFactor: 2, mobile: false });

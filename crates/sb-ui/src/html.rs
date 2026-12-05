@@ -10,6 +10,7 @@ use sb_core::config::AuditProviderConfig;
 use sb_core::organize::{GroupKind, OrganizeReport, SplitStrategy};
 use sb_core::proposals::{Proposal, Tag};
 
+use crate::dashboard::{badge, parse_utc, time_tag};
 use crate::status::StatusReport;
 
 /// Escapes text for HTML element content and quoted attribute values.
@@ -281,23 +282,6 @@ pub fn result_page(title: &str, ok: bool, detail: &str, countdown: Countdown) ->
     )
 }
 
-fn table(head: &[&str], rows: Vec<Vec<String>>) -> String {
-    let mut out = String::from("<table><thead><tr>");
-    for h in head {
-        out.push_str(&format!("<th>{}</th>", escape(h)));
-    }
-    out.push_str("</tr></thead><tbody>");
-    for row in rows {
-        out.push_str("<tr>");
-        for cell in row {
-            out.push_str(&format!("<td>{}</td>", escape(&cell)));
-        }
-        out.push_str("</tr>");
-    }
-    out.push_str("</tbody></table>");
-    out
-}
-
 /// `/status`: the dashboard of [`crate::dashboard`], rendered at `now` (UNIX seconds).
 pub fn status_page(r: &StatusReport, now: f64, countdown: Countdown) -> String {
     page(
@@ -398,81 +382,88 @@ fn joined_preview(items: impl Iterator<Item = String>, limit: usize) -> String {
 
 fn organize_section(report: Option<&OrganizeReport>) -> String {
     let mut out = String::from(
-        "<section id=\"audit-organize\" class=\"card candidates\"><h2>Structural organization candidates</h2>",
+        "<section id=\"audit-organize\" class=\"card candidates\"><div class=\"ch\">\
+         <h2>Structural organization candidates</h2>\
+         <span class=\"muted\">what an organizing audit may propose, read live</span></div>",
     );
     let Some(report) = report else {
-        out.push_str("<p class=\"meta\">Structural candidates are unavailable until the index is built.</p></section>");
+        out.push_str("<p class=\"empty\">Structural candidates are unavailable until the index is built.</p></section>");
         return out;
     };
     if report.split_plans.is_empty() && report.group_suggestions.is_empty() {
-        out.push_str("<p class=\"meta\">No split or grouping candidates found.</p></section>");
+        out.push_str("<p class=\"empty\">No split or grouping candidates found.</p></section>");
         return out;
     }
     if !report.split_plans.is_empty() {
-        out.push_str("<h3>Split candidates</h3>");
-        out.push_str(&table(
-            &[
-                "Document",
-                "Size",
-                "Strategy",
-                "Suggested groups",
-                "Anchor callers",
-            ],
-            report
-                .split_plans
-                .iter()
-                .map(|plan| {
-                    vec![
-                        plan.path.clone(),
-                        format!("{} chars", plan.chars),
-                        split_strategy_name(plan.strategy).to_owned(),
-                        joined_preview(
-                            plan.proposed_groups.iter().map(|group| {
-                                format!(
-                                    "{} -> {} ({} chars; headings: {})",
-                                    group.label,
-                                    group.suggested_path,
-                                    group.chars,
-                                    group.headings.join(", ")
-                                )
-                            }),
-                            4,
-                        ),
-                        joined_preview(
-                            plan.proposed_groups.iter().flat_map(|group| {
-                                group.inbound_anchor_callers.iter().map(|caller| {
-                                    format!("{}:{} #{}", caller.source, caller.line, caller.anchor)
-                                })
-                            }),
-                            6,
-                        ),
-                    ]
-                })
-                .collect(),
+        out.push_str(&format!(
+            "<h3>Split candidates <span class=\"muted\">{}</span></h3><ol class=\"cands\">",
+            report.split_plans.len()
         ));
+        for plan in &report.split_plans {
+            let mut groups: String = plan
+                .proposed_groups
+                .iter()
+                .take(4)
+                .map(|group| {
+                    format!(
+                        "<li><b>{}</b> &rarr; <span class=\"mono\">{}</span> \
+                         <span class=\"muted\">{} chars &middot; headings: {}</span></li>",
+                        escape(&group.label),
+                        escape(&group.suggested_path),
+                        group.chars,
+                        escape(&group.headings.join(", "))
+                    )
+                })
+                .collect();
+            if plan.proposed_groups.len() > 4 {
+                groups.push_str(&format!(
+                    "<li class=\"muted\">+{} more</li>",
+                    plan.proposed_groups.len() - 4
+                ));
+            }
+            let callers = joined_preview(
+                plan.proposed_groups.iter().flat_map(|group| {
+                    group.inbound_anchor_callers.iter().map(|caller| {
+                        format!("{}:{} #{}", caller.source, caller.line, caller.anchor)
+                    })
+                }),
+                6,
+            );
+            out.push_str(&format!(
+                "<li><div class=\"l1\"><span class=\"fn\">{}</span><span class=\"chip\">{} chars</span>\
+                 <span class=\"tag\">{}</span></div><ul class=\"groups\">{groups}</ul>\
+                 <p class=\"cap\">Anchor callers: {}</p></li>",
+                escape(&plan.path),
+                plan.chars,
+                split_strategy_name(plan.strategy),
+                escape(&callers),
+            ));
+        }
+        out.push_str("</ol>");
     }
     if !report.group_suggestions.is_empty() {
-        out.push_str("<h3>Grouping candidates</h3>");
-        out.push_str(&table(
-            &["Folder", "Kind", "Target", "Members", "Rationale"],
-            report
-                .group_suggestions
-                .iter()
-                .map(|group| {
-                    vec![
-                        group.folder.clone(),
-                        group_kind_name(group.kind).to_owned(),
-                        group
-                            .suggested_folder
-                            .clone()
-                            .or_else(|| group.successor.clone())
-                            .unwrap_or_else(|| "—".to_owned()),
-                        group.members.join("; "),
-                        group.rationale.clone(),
-                    ]
-                })
-                .collect(),
+        out.push_str(&format!(
+            "<h3>Grouping candidates <span class=\"muted\">{}</span></h3><ol class=\"cands\">",
+            report.group_suggestions.len()
         ));
+        for group in &report.group_suggestions {
+            let target = group
+                .suggested_folder
+                .clone()
+                .or_else(|| group.successor.clone())
+                .unwrap_or_else(|| "—".to_owned());
+            out.push_str(&format!(
+                "<li><div class=\"l1\"><span class=\"fn\">{}</span><span class=\"tag\">{}</span>\
+                 <span class=\"muted\">&rarr; <span class=\"mono\">{}</span></span></div>\
+                 <p class=\"reason\">{}</p><p class=\"cap mono\">{}</p></li>",
+                escape(&group.folder),
+                group_kind_name(group.kind),
+                escape(&target),
+                escape(&group.rationale),
+                escape(&group.members.join("; ")),
+            ));
+        }
+        out.push_str("</ol>");
     }
     out.push_str("</section>");
     out
@@ -950,22 +941,25 @@ fn audit_settings_section(view: &AuditView<'_>) -> String {
     };
     let help = provider_options_help(view, &provider_value, initial_target, catalog, saved);
     format!(
-        "<section id=\"audit-settings\" class=\"card\"><h2>Audit settings</h2>\
-         <form id=\"audit-settings-form\" method=\"post\" action=\"/audit/settings\" class=\"form-grid\" data-catalog=\"{}\">\
+        "<section id=\"audit-settings\" class=\"card\"><div class=\"ch\"><h2>Audit settings</h2>\
+         <span class=\"muted\">saved for the next run</span></div>\
+         <form id=\"audit-settings-form\" method=\"post\" action=\"/audit/settings\" class=\"settings\" data-catalog=\"{}\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
          <input type=\"hidden\" name=\"displayed\" value=\"{}\">\
+         <fieldset class=\"fs\"><legend>Provider and model</legend>\
          <label>Provider <select name=\"provider\" id=\"audit-provider\">{}</select></label>\
          <label>Model <select name=\"model\" id=\"audit-model\">{}</select></label>\
          <label id=\"audit-custom-model-row\" hidden>Custom model ID <input type=\"text\" name=\"custom_model\" id=\"audit-custom-model\" value=\"\" placeholder=\"Enter model ID\" maxlength=\"128\" disabled></label>\
          <label id=\"audit-effort-row\"{}>Effort <select name=\"effort\" id=\"audit-effort\"{}>{}</select></label>\
          <label id=\"audit-fast-row\"{}><span id=\"audit-fast-label\">Fast mode</span> <select name=\"fast\" id=\"audit-fast\"{}>{}</select></label>\
          <label id=\"audit-ultracode-row\"{}>Ultracode <select name=\"ultracode\" id=\"audit-ultracode\"{}>{}</select></label>\
-         <p id=\"audit-options-help\" class=\"meta field-help\">{}</p>\
+         <p id=\"audit-options-help\" class=\"meta field-help\">{}</p></fieldset>\
+         <fieldset class=\"fs\"><legend>Coverage</legend>\
          <label>Scope <select name=\"scope\">{}</select></label>\
-         <label>Organize (split &amp; grouping) <select name=\"organize\">{}</select></label>\
-         <div class=\"button-row\"><button type=\"submit\">Save settings</button></div>\
+         <label>Organize (split &amp; grouping) <select name=\"organize\">{}</select></label></fieldset>\
+         <div class=\"button-row\"><button type=\"submit\" class=\"primary\">Save settings</button></div>\
          </form>\
-         <p class=\"meta\">Custom commands (<span class=\"mono\">[audit] command</span>), extra arguments \
+         <p class=\"cap\">Custom commands (<span class=\"mono\">[audit] command</span>), extra arguments \
          (<span class=\"mono\">extra_args</span>), and timeouts are configured in \
          <span class=\"mono\">config.toml</span> only.</p></section>",
         escape(&ui_catalog_json(view)),
@@ -1057,7 +1051,8 @@ fn audit_providers_section(view: &AuditView<'_>) -> String {
         String::new()
     };
     let mut out = format!(
-        "<section id=\"audit-providers\" class=\"card\"><h2>Audit providers</h2>\
+        "<section id=\"audit-providers\" class=\"card\"><div class=\"ch\"><h2>Audit providers</h2>\
+         <span class=\"muted\">tried in priority order</span></div>\
          <div class=\"provider-toolbar\">\
          <span class=\"meta\">{}</span><span class=\"meta\">{}</span>\
          <form method=\"post\" action=\"/audit/providers/refresh\" class=\"inline-form\">\
@@ -1074,7 +1069,7 @@ fn audit_providers_section(view: &AuditView<'_>) -> String {
             "<p class=\"notice\">No active providers. Add a provider below to run audits.</p>",
         );
     } else {
-        out.push_str("<table><thead><tr><th>Priority</th><th>Provider</th><th>Status</th><th>Models</th><th>Saved options</th><th>Actions</th></tr></thead><tbody>");
+        out.push_str("<table class=\"pt\"><thead><tr><th>Priority</th><th>Provider</th><th>Status</th><th>Models</th><th>Saved options</th><th>Actions</th></tr></thead><tbody>");
         for (index, id) in view.active_providers.iter().enumerate() {
             let detected = detected_by_id(view.detected, id);
             let (status, badge) = provider_status(detected);
@@ -1107,7 +1102,7 @@ fn audit_providers_section(view: &AuditView<'_>) -> String {
                  <button type=\"submit\" class=\"reject\">Remove</button></form></div>"
             );
             out.push_str(&format!(
-                "<tr><td>#{}</td><td>{}</td><td><span class=\"badge {}\">{}</span></td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                "<tr><td><span class=\"prio\">#{}</span></td><td class=\"pn\">{}</td><td><span class=\"badge {}\">{}</span></td><td>{}</td><td class=\"po\">{}</td><td>{}</td></tr>",
                 index + 1,
                 escape(&provider_display_name(view.detected, id)),
                 badge,
@@ -1131,7 +1126,7 @@ fn audit_providers_section(view: &AuditView<'_>) -> String {
         })
         .collect();
     if addable.is_empty() {
-        out.push_str("<p class=\"meta\">All known providers are currently active.</p>");
+        out.push_str("<p class=\"cap\">All known providers are currently active.</p>");
     } else {
         let mut options = String::new();
         for provider in &addable {
@@ -1153,7 +1148,7 @@ fn audit_providers_section(view: &AuditView<'_>) -> String {
         ));
     }
 
-    out.push_str("<details class=\"provider-details\"><summary>Detected providers</summary><table><thead><tr><th>Provider</th><th>Binary</th><th>CLI Found</th><th>Client Config</th><th>Status</th><th>Models</th></tr></thead><tbody>");
+    out.push_str("<details class=\"provider-details\"><summary>Detected providers</summary><table class=\"dt\"><thead><tr><th>Provider</th><th>Binary</th><th>CLI Found</th><th>Client Config</th><th>Status</th><th>Models</th></tr></thead><tbody>");
     for provider in view.detected {
         let (status, badge) = provider_status(Some(provider));
         let models = view.catalogs.get(&provider.id).map_or_else(
@@ -1186,9 +1181,142 @@ fn audit_providers_section(view: &AuditView<'_>) -> String {
     out
 }
 
+/// A UTC timestamp as a `<time>` the viewer shows in the reader's time zone, or the text itself
+/// when it does not parse.
+fn utc_time(text: &str, fmt: &str) -> String {
+    parse_utc(text).map_or_else(|| escape(text), |at| time_tag(at, fmt))
+}
+
+fn run_badge(status: AuditStatus) -> String {
+    let (kind, text) = match status {
+        AuditStatus::Running => ("warn", "running"),
+        AuditStatus::SkippedUnchanged => ("off", "skipped: unchanged"),
+        AuditStatus::Clean => ("ok", "clean"),
+        AuditStatus::Proposed => ("acc", "proposed"),
+        AuditStatus::Failed => ("bad", "failed"),
+    };
+    badge(kind, text)
+}
+
+fn run_duration(run: &AuditRun) -> Option<String> {
+    let secs = parse_utc(run.finished_at.as_deref()?)? - parse_utc(&run.started_at)?;
+    Some(match secs {
+        ..0 => return None,
+        0..60 => format!("{secs} s"),
+        60..3_600 => format!("{} min {} s", secs / 60, secs % 60),
+        _ => format!("{} h {} min", secs / 3_600, secs % 3_600 / 60),
+    })
+}
+
+fn run_proposals(view: &AuditView<'_>, run: &AuditRun) -> String {
+    if run.proposals_created.is_empty() {
+        return String::new();
+    }
+    let links: Vec<String> = run
+        .proposals_created
+        .iter()
+        // The whole id: audit ids are descriptive, and their 12-character short ids collide
+        // (`audit-2026-12-05-…` twice in one run).
+        .map(
+            |id| match view.proposal_states.get(id).map(String::as_str) {
+                Some("pending") => format!(
+                    r#"<a href="/proposals/{}">{}</a>"#,
+                    encode_segment(id),
+                    escape(id)
+                ),
+                Some(state) if matches!(state, "committed" | "withdrawn" | "refused") => format!(
+                    r#"<span class="meta mono">{} ({})</span>"#,
+                    escape(id),
+                    escape(state)
+                ),
+                _ => format!(r#"<span class="meta mono">{}</span>"#, escape(id)),
+            },
+        )
+        .collect();
+    format!(
+        r#"<span class="props">{}: {}</span>"#,
+        if links.len() == 1 {
+            "Proposal"
+        } else {
+            "Proposals"
+        },
+        links.join(" &middot; ")
+    )
+}
+
+fn runs_section(view: &AuditView<'_>) -> String {
+    let mut out = format!(
+        "<section id=\"audit-runs\" class=\"card\"><div class=\"ch\"><h2>Recent audit runs</h2>\
+         <span class=\"muted\">{} &middot; times in <span data-tz>UTC</span></span></div>",
+        count(view.runs.len(), "run", "runs")
+    );
+    if !view.unreadable_runs.is_empty() {
+        out.push_str(&format!(
+            "<p class=\"error\" role=\"alert\">Unreadable run files skipped: {}</p>",
+            escape(&view.unreadable_runs.join(", "))
+        ));
+    }
+    if view.runs.is_empty() {
+        out.push_str("<p class=\"empty\">No audit runs recorded.</p></section>");
+        return out;
+    }
+    out.push_str("<ol class=\"runs\">");
+    for run in view.runs {
+        let detail = if run.status == AuditStatus::Failed {
+            run.error.as_deref().unwrap_or(&run.summary)
+        } else {
+            &run.summary
+        };
+        let mut changes = format!(
+            "{} · {}",
+            count(run.changed_vault_files, "file", "files"),
+            count(run.changed_repos, "repository", "repositories")
+        );
+        if run.split_candidates > 0 {
+            changes.push_str(&format!(
+                " · {}",
+                count(run.split_candidates, "split", "splits")
+            ));
+        }
+        if run.group_candidates > 0 {
+            changes.push_str(&format!(
+                " · {}",
+                count(run.group_candidates, "group", "groups")
+            ));
+        }
+        let engine: Vec<&str> = [
+            Some(run.provider.as_str()),
+            run.model.as_deref(),
+            run.effort.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let duration = run_duration(run)
+            .map(|d| format!(" &middot; {d}"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "<li class=\"run\"><div class=\"r1\">{}{}<span class=\"muted\">{}{}{} &middot; {} scope</span>\
+             <span class=\"engine\">{}</span></div><div class=\"r2\"><span class=\"muted\">{}</span>{}</div>\
+             <p class=\"reason\">{}</p></li>",
+            run_badge(run.status),
+            utc_time(&run.started_at, "dhm"),
+            escape(&run.trigger),
+            if run.forced { " (forced)" } else { "" },
+            duration,
+            escape(&run.scope),
+            escape(&engine.join(" · ")),
+            escape(&changes),
+            run_proposals(view, run),
+            escape(&truncate_chars(detail, 240)),
+        ));
+    }
+    out.push_str("</ol></section>");
+    out
+}
+
 /// `/audit`: provider discovery, safe audit settings, a manual run trigger and run history.
 pub fn audit_page(view: AuditView<'_>) -> String {
-    let mut body = format!("<h1>Audit</h1>{}", render_notice(view.notice));
     let effective = view.effective;
     let provider = if effective.provider == "auto"
         && let Some(target) = view.auto_target
@@ -1199,47 +1327,32 @@ pub fn audit_page(view: AuditView<'_>) -> String {
     };
     let model = effective.model.as_deref().unwrap_or("provider default");
     let effort = effective.effort.as_deref().unwrap_or("provider default");
-    let fast = match effective.fast {
+    let tristate = |value: Option<bool>| match value {
         Some(true) => "enabled",
         Some(false) => "disabled",
         None => "provider default",
     };
-    let ultracode = match effective.ultracode {
-        Some(true) => "enabled",
-        Some(false) => "disabled",
-        None => "provider default",
+    let last_run = view.runs.first();
+    let pill = if view.running {
+        r#"<span class="pill p-warn"><span class="dot"></span>Audit running</span>"#
+    } else if last_run.is_some_and(|run| run.status == AuditStatus::Failed) {
+        r#"<span class="pill p-warn"><span class="dot"></span>Last run failed</span>"#
+    } else {
+        r#"<span class="pill p-ok"><span class="dot"></span>Ready</span>"#
     };
-    body.push_str(&format!(
-        "<section id=\"audit-summary\" class=\"card\"><h2>Status summary</h2>\
-         <dl class=\"facts\">\
-         <dt>Provider</dt><dd>{}</dd>\
-         <dt>Model</dt><dd>{}</dd>\
-         <dt>Effort</dt><dd>{}</dd>\
-         <dt>Fast mode</dt><dd>{}</dd>\
-         <dt>Ultracode</dt><dd>{}</dd>\
-         <dt>Scope</dt><dd>{}</dd>\
-         <dt>Organize</dt><dd>{}</dd>\
-         <dt>Timeout</dt><dd>{} seconds</dd>\
-         <dt>Custom command</dt><dd>{}</dd>\
-         </dl>",
-        escape(&provider),
-        escape(model),
-        escape(effort),
-        fast,
-        ultracode,
-        escape(&effective.scope),
-        if effective.organize {
-            "enabled"
-        } else {
-            "disabled"
-        },
-        effective.timeout_secs,
-        if effective.custom_command_configured {
-            "configured in config.toml"
-        } else {
-            "not configured"
-        }
-    ));
+    let completed = view.watermark.last_completed_at.as_deref();
+    let when = completed
+        .map(|at| {
+            format!(
+                r#"<span class="when">Last completed {}</span>"#,
+                utc_time(at, "dhm")
+            )
+        })
+        .unwrap_or_default();
+    let mut body = format!(
+        "<div class=\"sb audit\"><header class=\"hd\"><h1>Audit</h1>{pill}{when}</header>{}",
+        render_notice(view.notice)
+    );
     if let Some(error) = &view.last_error {
         body.push_str(&format!(
             r#"<p class="error" role="alert">The last manual audit could not start: {}</p>"#,
@@ -1251,25 +1364,51 @@ pub fn audit_page(view: AuditView<'_>) -> String {
             r#"<p class="notice" role="status">An audit is currently running in the background. Refresh to see the result.</p>"#,
         );
     }
-    match (
-        &view.watermark.last_completed_at,
-        &view.watermark.last_vault_head,
-    ) {
-        (Some(at), Some(head)) => {
-            let short: String = head.chars().take(12).collect();
-            body.push_str(&format!(
-                "<p class=\"meta\">Last completed audit: {} &middot; Vault HEAD <span class=\"mono\">{}</span></p>",
-                escape(at),
-                escape(&short)
-            ));
-        }
-        (Some(at), None) => body.push_str(&format!(
-            "<p class=\"meta\">Last completed audit: {}</p>",
-            escape(at)
-        )),
-        _ => body.push_str("<p class=\"meta\">No completed audit baseline.</p>"),
-    }
-    body.push_str("</section>");
+
+    let facts: String = [
+        ("Provider", escape(&provider)),
+        ("Model", escape(model)),
+        ("Effort", escape(effort)),
+        ("Fast mode", tristate(effective.fast).to_owned()),
+        ("Ultracode", tristate(effective.ultracode).to_owned()),
+        ("Scope", escape(&effective.scope)),
+        (
+            "Organize",
+            if effective.organize {
+                "enabled"
+            } else {
+                "disabled"
+            }
+            .to_owned(),
+        ),
+        ("Timeout", format!("{} seconds", effective.timeout_secs)),
+        (
+            "Custom command",
+            if effective.custom_command_configured {
+                "configured in config.toml"
+            } else {
+                "not configured"
+            }
+            .to_owned(),
+        ),
+    ]
+    .iter()
+    .map(|(term, value)| format!("<div><dt>{term}</dt><dd>{value}</dd></div>"))
+    .collect();
+    let baseline = match (completed, &view.watermark.last_vault_head) {
+        (Some(at), Some(head)) => format!(
+            "Last completed audit: {} &middot; Vault HEAD <span class=\"mono\">{}</span>",
+            utc_time(at, "dhm"),
+            escape(&head.chars().take(12).collect::<String>())
+        ),
+        (Some(at), None) => format!("Last completed audit: {}", utc_time(at, "dhm")),
+        _ => "No completed audit baseline.".to_owned(),
+    };
+    body.push_str(&format!(
+        "<div class=\"two\"><section id=\"audit-summary\" class=\"card\"><div class=\"ch\"><h2>Status summary</h2>\
+         <span class=\"muted\">what the next run uses</span></div><dl class=\"facts spec\">{facts}</dl>\
+         <p class=\"cap\">{baseline}</p></section>"
+    ));
 
     let disabled = if view.running { " disabled" } else { "" };
     let full_scope = effective.scope == "full";
@@ -1280,106 +1419,39 @@ pub fn audit_page(view: AuditView<'_>) -> String {
     };
     let run_buttons = if full_scope {
         format!(
-            r#"<button type="submit" name="force" value="true"{}>Run full audit</button>"#,
-            disabled
+            r#"<button type="submit" name="force" value="true" class="primary"{disabled}>Run full audit</button>"#
         )
     } else {
         format!(
-            r#"<button type="submit" name="force" value=""{}>Run incremental audit</button><button type="submit" name="force" value="true"{}>Force run</button>"#,
-            disabled, disabled
+            r#"<button type="submit" name="force" value="" class="primary"{disabled}>Run incremental audit</button><button type="submit" name="force" value="true"{disabled}>Force run</button>"#
         )
     };
+    let last = last_run
+        .map(|run| {
+            format!(
+                "<div class=\"lastrun\"><span class=\"lbl\">Last run</span>{}{}<span class=\"muted\">{} &middot; {}</span></div>",
+                run_badge(run.status),
+                utc_time(&run.started_at, "dhm"),
+                escape(&run.trigger),
+                count(run.proposals_created.len(), "proposal", "proposals"),
+            )
+        })
+        .unwrap_or_default();
     body.push_str(&format!(
-        "<section id=\"audit-run\" class=\"card\"><h2>Run audit</h2>\
-         <p class=\"meta\">{}</p>\
+        "<section id=\"audit-run\" class=\"card\"><div class=\"ch\"><h2>Run audit</h2>\
+         <span class=\"muted\">{} scope</span></div>\
          <form method=\"post\" action=\"/audit/run\" class=\"button-row\">\
-         <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
-         {}\
-         </form></section>",
-        run_help,
+         <input type=\"hidden\" name=\"csrf\" value=\"{}\">{run_buttons}</form>\
+         <p class=\"cap\">{run_help}</p>{last}</section></div>",
+        escape(&effective.scope),
         escape(view.csrf),
-        run_buttons
     ));
 
     body.push_str(&audit_settings_section(&view));
     body.push_str(&audit_providers_section(&view));
-
     body.push_str(&organize_section(view.organize_report.as_ref()));
-
-    body.push_str("<section id=\"audit-runs\" class=\"card\"><h2>Recent audit runs</h2>");
-    if !view.unreadable_runs.is_empty() {
-        body.push_str(&format!(
-            "<p class=\"error\" role=\"alert\">Unreadable run files skipped: {}</p>",
-            escape(&view.unreadable_runs.join(", "))
-        ));
-    }
-    if view.runs.is_empty() {
-        body.push_str("<p class=\"meta\">No audit runs recorded.</p>");
-    } else {
-        body.push_str("<table><thead><tr><th>Started (UTC)</th><th>Status</th><th>Provider</th><th>Scope</th><th>Changes</th><th>Proposals</th><th>Summary</th></tr></thead><tbody>");
-        for run in view.runs {
-            let proposals = if run.proposals_created.is_empty() {
-                "—".to_owned()
-            } else {
-                run.proposals_created
-                    .iter()
-                    .map(|id| {
-                        let short: String = id.chars().take(12).collect();
-                        match view.proposal_states.get(id).map(String::as_str) {
-                            Some("pending") => format!(
-                                r#"<a href="/proposals/{}">{}</a>"#,
-                                encode_segment(id),
-                                escape(&short)
-                            ),
-                            Some(state)
-                                if matches!(state, "committed" | "withdrawn" | "refused") =>
-                            {
-                                format!(
-                                    r#"<span class="meta mono">{} ({})</span>"#,
-                                    escape(&short),
-                                    escape(state)
-                                )
-                            }
-                            _ => format!(r#"<span class="meta mono">{}</span>"#, escape(&short)),
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            };
-            let detail = if run.status == AuditStatus::Failed {
-                run.error.as_deref().unwrap_or(&run.summary)
-            } else {
-                &run.summary
-            };
-            let detail = truncate_chars(detail, 160);
-            body.push_str(&format!(
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                escape(&run.started_at),
-                escape(run.status.as_str()),
-                escape(&run.provider),
-                escape(&run.scope),
-                escape(&{
-                    let mut changes = format!(
-                        "{} · {}",
-                        count(run.changed_vault_files, "file", "files"),
-                        count(run.changed_repos, "repository", "repositories")
-                    );
-                    if run.split_candidates > 0 {
-                        changes.push_str(&format!(" · {}", count(run.split_candidates, "split", "splits")));
-                    }
-                    if run.group_candidates > 0 {
-                        changes.push_str(&format!(" · {}", count(run.group_candidates, "group", "groups")));
-                    }
-                    changes
-                }),
-                proposals,
-                escape(&detail)
-            ));
-        }
-        body.push_str("</tbody></table>");
-    }
-    body.push_str("</section>");
-
+    body.push_str(&runs_section(&view));
+    body.push_str("</div>");
     page("Audit", "/audit", &body, view.countdown)
 }
 
@@ -1867,7 +1939,7 @@ mod tests {
         );
         assert!(
             page.contains(
-                r#"<button type="submit" name="force" value="true">Run full audit</button>"#
+                r#"<button type="submit" name="force" value="true" class="primary">Run full audit</button>"#
             ),
             "{page}"
         );

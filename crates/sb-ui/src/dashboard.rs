@@ -35,12 +35,13 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-const IC_OK: &str = r#"<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4l2.9 2.9 6.1-6.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
-const IC_WARN: &str = r#"<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2l6.3 11.3H1.7z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.4v3.3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.7" r=".9" fill="currentColor"/></svg>"#;
-const IC_OFF: &str = r#"<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.6 8h4.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#;
+pub(crate) const IC_OK: &str = r#"<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4l2.9 2.9 6.1-6.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+pub(crate) const IC_WARN: &str = r#"<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2l6.3 11.3H1.7z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.4v3.3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.7" r=".9" fill="currentColor"/></svg>"#;
+pub(crate) const IC_OFF: &str = r#"<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.6 8h4.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#;
 const IC_COMMIT: &str = r#"<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="7" y="1.5" width="2.2" height="13" rx="1.1" fill="currentColor"/></svg>"#;
 const IC_SKIP: &str = r#"<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect x="7" y="7.5" width="2.2" height="7" rx="1.1" fill="currentColor"/></svg>"#;
-const IC_CARET: &str = r#"<svg class="ic caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+pub(crate) const IC_DOT: &str = r#"<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3.6" fill="currentColor"/></svg>"#;
+pub(crate) const IC_CARET: &str = r#"<svg class="ic caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 
 /// The dashboard, without the page frame.
 pub(crate) fn render(r: &StatusReport, now: f64) -> String {
@@ -92,7 +93,7 @@ fn share(part: i64, whole: i64) -> String {
 }
 
 /// A waiting time in minutes, hours or days.
-fn waited(secs: f64) -> String {
+pub(crate) fn waited(secs: f64) -> String {
     let secs = secs.max(0.0);
     if secs < 3_600.0 {
         format!("{} min", (secs / 60.0).round() as i64)
@@ -104,7 +105,7 @@ fn waited(secs: f64) -> String {
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` as UNIX seconds.
-fn parse_utc(text: &str) -> Option<i64> {
+pub(crate) fn parse_utc(text: &str) -> Option<i64> {
     let days = sb_core::view::day_of(text)?;
     let mut parts = text.get(11..19)?.split(':');
     let mut next = || parts.next().and_then(|p| p.parse::<i64>().ok());
@@ -127,7 +128,7 @@ fn utc_parts(at: i64) -> (String, String) {
 
 /// A `<time>` that `app.js` rewrites in the reader's time zone. `fmt` is `hm` (clock time),
 /// `d` (day) or `dhm` (both).
-fn time_tag(at: i64, fmt: &str) -> String {
+pub(crate) fn time_tag(at: i64, fmt: &str) -> String {
     let (day, hm) = utc_parts(at);
     let text = match fmt {
         "hm" => hm,
@@ -145,10 +146,11 @@ fn tip(value: &str, label: &str) -> String {
     format!(r#" data-v="{}" data-l="{}""#, escape(value), escape(label))
 }
 
-fn badge(kind: &str, text: &str) -> String {
+pub(crate) fn badge(kind: &str, text: &str) -> String {
     let icon = match kind {
         "ok" => IC_OK,
         "warn" | "bad" => IC_WARN,
+        "acc" => IC_DOT,
         _ => IC_OFF,
     };
     format!(

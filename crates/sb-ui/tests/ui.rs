@@ -1246,7 +1246,7 @@ fn audit_run_executes_a_custom_provider_records_history_links_proposals_and_esca
             page.contains(r#"href="/proposals/ui-audit-proposal""#),
             "{page}"
         );
-        assert!(page.contains(">ui-audit-pro</a>"), "{page}");
+        assert!(page.contains(">ui-audit-proposal</a>"), "{page}");
     });
 
     let runs = sb_core::audit::load_runs(&fx.state_path(), 20).unwrap();
@@ -1300,11 +1300,11 @@ fn audit_history_links_pending_proposals_and_labels_settled_or_missing_ones() {
         assert_eq!(response.status(), StatusCode::OK);
         let page = text(response).await;
         assert!(
-            page.contains(r#"<a href="/proposals/pending-proposal">pending-prop</a>"#),
+            page.contains(r#"<a href="/proposals/pending-proposal">pending-proposal</a>"#),
             "{page}"
         );
         assert!(
-            page.contains(r#"<span class="meta mono">settled-prop (withdrawn)</span>"#),
+            page.contains(r#"<span class="meta mono">settled-proposal (withdrawn)</span>"#),
             "{page}"
         );
         assert!(
@@ -1312,7 +1312,7 @@ fn audit_history_links_pending_proposals_and_labels_settled_or_missing_ones() {
             "{page}"
         );
         assert!(
-            page.contains(r#"<span class="meta mono">missing-prop</span>"#),
+            page.contains(r#"<span class="meta mono">missing-proposal</span>"#),
             "{page}"
         );
     });

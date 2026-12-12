@@ -696,14 +696,35 @@ fn the_proposals_page_escapes_the_diff_and_posts_need_origin_and_csrf() {
         assert!(message.contains("Proposal-Id: ui-approve"));
         assert!(!fx.root().join(XSS).exists());
 
-        // A rejection needs a reason, then settles the proposal as the owner's.
-        let response = send(
-            &ui,
-            post("/proposals/ui-reject/reject", Some(&cookie), Some("http://localhost:47123"), &form),
-        )
-        .await;
-        assert!(redirected(&ui,response,&cookie,"/proposals/ui-reject").await.contains("Could not reject"));
-        assert_eq!(fx.state_of("ui-reject"), "pending");
+        // Approval is a complete form even when the rejection panel stays closed.
+        let (approve, panel) = page.split_once(r#"<details class="rejection">"#).unwrap();
+        assert!(approve.contains(r#"action="/proposals/ui-reject/approve""#));
+        assert!(approve.contains(">Approve</button></form>") && !approve.contains(r#"name="reason""#));
+        let (toggle, panel) = panel.split_once("</summary>").unwrap();
+        assert!(toggle.contains("Reject&hellip;") && toggle.contains("Cancel"));
+        let (reject, _) = panel.split_once("</details>").unwrap();
+        assert!(reject.contains(r#"action="/proposals/ui-reject/reject""#));
+        assert_eq!(csrf_of(reject), csrf);
+        assert!(reject.contains(r#"type="button">Needs evidence</button>"#));
+        assert!(reject.contains(r#"name="reason" required"#) && reject.contains(r#"maxlength="500""#));
+        assert_eq!(reject.matches(r#"type="submit""#).count(), 1);
+        assert!(reject.contains(">Confirm rejection</button>"));
+
+        // Bypassing the browser's checks must not settle the proposal.
+        for invalid in [
+            form.clone(),
+            format!("{form}&reason=+++"),
+            format!("{form}&reason=two%0Alines"),
+            format!("{form}&reason={}", "x".repeat(501)),
+        ] {
+            let response = send(
+                &ui,
+                post("/proposals/ui-reject/reject", Some(&cookie), Some("http://localhost:47123"), &invalid),
+            )
+            .await;
+            assert!(redirected(&ui,response,&cookie,"/proposals/ui-reject").await.contains("Could not reject"));
+            assert_eq!(fx.state_of("ui-reject"), "pending");
+        }
         let response = send(
             &ui,
             post(

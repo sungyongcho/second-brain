@@ -48,7 +48,8 @@ allow_non_exchange_rename = false
 # services = ['\bExample\b']     # the provider's own services
 
 [governance]
-# Every write needs the owner's approval and flows through propose.
+# Set true to require approval for every write, including routine scheduled audit fixes.
+# By default only timer runs can apply ungated fixes; manual audits always require review.
 gate_all_writes = false
 # Optional notification program and arguments. Defaults to an empty list.
 # on_proposal = ["systemctl", "--user", "start", "second-brain-approvals.service"]

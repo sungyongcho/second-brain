@@ -328,10 +328,15 @@ the split and grouping candidates to the prompt and fingerprint; `--no-organize`
 to factual semantic drift, while `--organize` explicitly re-enables the structural review for that
 run.
 
-When factual drift and structural fixes both exist, the prompt asks for two separate manual-review
-proposals: one atomic factual proposal and one atomic structural proposal. The terminal marker
-lists every submitted proposal id, and Core attributes both ids to the same audit run. Structural
-fixes must preserve every fact, update listed inbound `#anchor` callers in the same proposal, use
+Manual runs (including the viewer) send all fixes for human review. `--trigger timer` selects
+scheduled behavior even if you type the command yourself: Core can commit routine changes after
+the provider finishes. A rule change, edit to a committed log, deletion or blanking keeps the
+entire request in review. `--manual-review` on a submission or `gate_all_writes = true` also
+requires review. See [governance.md](governance.md) for the exact gates.
+
+When factual drift and structural fixes both exist, the prompt asks for two separate atomic
+requests, one of each kind. Structural fixes must preserve every fact, update listed inbound
+`#anchor` callers in the same request, use
 `move` for subfolder clustering and `delete` with `successor` for fragment consolidation.
 
 The built-in provider ids are `codex`, `claude-code`, `devin`, `antigravity` and `opencode`.
@@ -344,8 +349,8 @@ private prompt file and a bounded timeout.
 `provider = "custom"` uses `[audit] command` as the argv array; custom commands, `extra_args`,
 `timeout_secs` and `max_history` live in `config.toml` only. The audit subprocess receives
 `SECOND_BRAIN_AUDIT=1` and `SECOND_BRAIN_AUDIT_RUN_ID`; under that marker `write` is mechanically
-gated, `record skip` refuses, and `propose` is forced through manual review even without the flag,
-so a proposed fix always waits for the owner. The exact exported `SECOND_BRAIN_VAULT` and
+gated, `record skip` refuses, and `propose` submits a fix without committing it. The exact
+exported `SECOND_BRAIN_VAULT` and
 `SECOND_BRAIN_STATE` paths are used in audit context unless the corresponding command-line flag
 was passed explicitly.
 
@@ -369,11 +374,20 @@ Provider isolation is provider-specific:
   `SECOND_BRAIN_AUDIT_ULTRACODE` when those values are set, in addition to the audit variables
   above.
 
-The provider must end with an explicit terminal marker, for example
-`SECOND_BRAIN_AUDIT_RESULT: {"outcome":"clean","summary":"..."}` or the `proposed` form listing
-the proposal ids it created. A run with attributed proposals succeeds only when its final marker
-reports `proposed` and lists exactly those ids. A missing or mismatched result records a failed
-run with its attributed ids and leaves the previous watermark in place.
+The provider must exit successfully and end with one `SECOND_BRAIN_AUDIT_RESULT: ` line.
+Use the receipt status to choose the JSON after the prefix:
+
+- No fixes: `{"outcome":"clean","summary":"No drift found."}`.
+- Staged fixes only: `{"outcome":"staged","staged":["fix-1"]}`.
+- Proposals only: `{"outcome":"proposed","proposals":["review-1"]}`.
+- Both: `{"outcome":"proposed","proposals":["review-1"],"staged":["fix-1"]}`.
+
+List each request id exactly once in the matching array. A missing, repeated or mismatched report
+applies nothing, leaves any proposals for review and does not advance the watermark. After verification,
+the timer revalidates each staged request through the normal writer. The final status is
+`applied` for automatic fixes alone or `proposed` if there are proposals. A refused write fails
+the run without advancing the watermark. Earlier independent commits remain recorded in the
+run's `applied` map.
 
 Incremental coverage is bounded so one run cannot fall permanently behind: each run covers at
 most 30 Vault commits and, for each registered repository, at most 15 commits. When more commits
@@ -386,7 +400,7 @@ omissions. A full audit uses the same per-run bounds over its larger selected ba
 `--dry-run` is strictly read-only for audit state and telemetry: it invokes no provider and
 writes neither `<state_path>/audit/` nor `metrics.sqlite`. Its output contains the prompt and
 display-safe effective settings, never `command` or `extra_args`. `--trigger timer` prints the
-minimal non-sensitive result object (`status`, `run_id`, `proposals_count` and `would_skip`),
+minimal non-sensitive result object (`status`, `run_id`, `applied_count`, `proposals_count` and `would_skip`),
 with command lines, extra arguments and raw provider transcripts omitted.
 
 `audit providers` shows CLI and client-configuration detection, the active priority pool,
@@ -423,6 +437,11 @@ with each role and H1 title followed by the total. Supply a folder such as
 matches has total zero. The global `--json` returns the documents and total. Listing reads the
 live Vault, including readable documents with validation findings. A missing H1 gives an empty
 title.
+
+By default `search` omits `System`. A positive `unsearched.System` count means omitted
+matches: repeat the search with `--area System` or `--scope System/...`. The independent
+`--include-finished` switch adds finished records, not `System`. Check the current document
+with `pull` before citing it; a preview alone is not evidence.
 
 `search` returns compact previews (`path`, `revision`, `best_section`, a bounded `excerpt`
 from the winning chunk on the top five hits, `score`, `route`, `outbound_links`, plus

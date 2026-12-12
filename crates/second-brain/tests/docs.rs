@@ -210,6 +210,10 @@ fn the_mcp_reference_matches_the_live_binary() {
         "propose",
         "every target path in paths",
         "body wikilink in either direction",
+        "unsearched.System",
+        "include_finished",
+        "A preview is not evidence",
+        "report each claim with its path and date",
     ] {
         assert!(
             instructions.contains(needle),

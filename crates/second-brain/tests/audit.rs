@@ -1,4 +1,4 @@
-//! Semantic drift audits, forced manual review, and the audit subprocess guardrails.
+//! Semantic drift audits, scheduled fixes, manual review and the audit subprocess guardrails.
 
 mod support;
 
@@ -563,6 +563,8 @@ fn audit_mcp_profile_exposes_exact_tools_and_forces_attribution() {
             call(3, "propose", req),
         ],
     );
+    let instructions = responses[0]["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("never write") && instructions.contains("staged ids"));
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
     let mut names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort_unstable();
@@ -623,6 +625,303 @@ fn configure_audit_command(sb: &Sandbox, stub: &std::path::Path, extra: &str) {
         extra
     )
     .unwrap();
+}
+
+fn timer_sandbox() -> Sandbox {
+    let sb = Sandbox::new();
+    sb.init();
+    ok(&sb.run(&["index"]));
+    sb
+}
+
+fn routine_fix() -> Value {
+    request(
+        "routine-fix",
+        "Notes/routine.md",
+        Value::Null,
+        &note_text("Routine", "Verified by the scheduled inspection."),
+    )
+}
+
+#[test]
+fn timer_stages_through_mcp_then_writes_once_without_a_proposal_or_approval() {
+    let sb = timer_sandbox();
+    let path = "Notes/current.md";
+    let seed = request(
+        "seed",
+        path,
+        Value::Null,
+        &note_text("Current", "Old detail."),
+    );
+    ok(&sb.run_stdin(&["write", "-"], &seed.to_string()));
+    let mut fix = routine_fix();
+    let updated = note_text("Current", "Verified detail.");
+    fix["changes"].as_array_mut().unwrap().push(json!({
+        "kind":"put", "path":path, "revision":revision_of(&sb.vault().join(path)), "text":updated,
+    }));
+    let body = format!(
+        r#"set -e
+cat > {prompt}
+printf '%s\n' {init} {call} | {bin} mcp --profile audit > {rpc_log}
+printf '%s' {request} | {bin} --json propose - > {receipt}
+test ! -e Notes/routine.md
+printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"staged","staged":["routine-fix"],"summary":"Verified the notes."}}'"#,
+        prompt = shell_quote(&sb.root().join("prompt")),
+        init = shell_quote_str(&rpc(
+            1,
+            "initialize",
+            json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}})
+        )),
+        call = shell_quote_str(&call(2, "propose", fix.clone())),
+        bin = shell_quote(&sb.bin),
+        rpc_log = shell_quote(&sb.root().join("rpc")),
+        receipt = shell_quote(&sb.root().join("receipt")),
+        request = shell_quote_str(&fix.to_string()),
+    );
+    let stub = write_shell_stub(&sb, "scheduled.sh", &body);
+    configure_audit_command(&sb, &stub, "[governance]\non_proposal = [\"/bin/true\"]");
+    let before = sb.git(&sb.vault(), &["rev-parse", "HEAD"]);
+    let out = ok(&sb.run(&["audit", "run", "--trigger", "timer"]));
+    assert_eq!(out["status"], "applied", "{out}");
+    assert_eq!(out["applied_count"], 1);
+    assert_eq!(out["proposals_count"], 0);
+    let prompt = fs::read_to_string(sb.root().join("prompt")).unwrap();
+    assert!(prompt.contains("omit manual_review") && !prompt.contains("--manual-review"));
+    let rpc_log = fs::read_to_string(sb.root().join("rpc")).unwrap();
+    let (staged, err) = payload(&serde_json::from_str(rpc_log.lines().last().unwrap()).unwrap());
+    assert!(
+        !err && staged["status"] == "staged" && staged["replayed"] == false,
+        "{staged}"
+    );
+    assert!(staged.get("on_proposal").is_none());
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(sb.root().join("receipt")).unwrap()).unwrap();
+    assert_eq!(receipt["replayed"], true);
+    assert!(
+        proposals::list_proposals(&core(&sb), false)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(sb.vault().join("Notes/routine.md").is_file());
+    assert_eq!(fs::read_to_string(sb.vault().join(path)).unwrap(), updated);
+    assert_eq!(sb.git(&sb.vault(), &["rev-parse", "HEAD^"]), before);
+    let message = sb.git(&sb.vault(), &["log", "-1", "--format=%B"]);
+    assert!(message.contains(&format!(
+        "Audit-Run-Id: {}",
+        out["run_id"].as_str().unwrap()
+    )));
+    assert!(!message.contains("Approved:") && !message.contains("Proposal-Id:"));
+    let run = audit::load_runs(&sb.state(), 1).unwrap().remove(0);
+    assert_eq!(
+        run.applied["routine-fix"],
+        sb.git(&sb.vault(), &["rev-parse", "HEAD"]).trim()
+    );
+    assert_eq!(
+        audit::load_watermark(&sb.state()).unwrap().last_run_id,
+        Some(run.id)
+    );
+    assert_eq!(
+        fs::read_dir(sb.state().join("audit/tmp")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn timer_keeps_a_mixed_request_together_and_attributes_separate_fixes() {
+    let sb = timer_sandbox();
+    let retired = "Notes/retired.md";
+    // A standalone Life entry can be blanked without breaking any inbound links.
+    let retained = "Life/retained.md";
+    let mut seed = request(
+        "seed",
+        retired,
+        Value::Null,
+        &note_text("Retired", "Old note."),
+    );
+    seed["changes"].as_array_mut().unwrap().push(
+        json!({"kind":"put","path":retained,"revision":null,"text":note_text("Retained", "Keep this text.")}),
+    );
+    ok(&sb.run_stdin(&["write", "-"], &seed.to_string()));
+    let rule = "Projects/acme-api/RULES.md";
+    let log = "Projects/acme-api/logs/2026-03-12-slow-search-queries.md";
+    let revise = |path: &str| {
+        let file = sb.vault().join(path);
+        let text = fs::read_to_string(&file).unwrap();
+        json!({"kind":"put","path":path,"revision":revision_of(&file),"text":format!("{text}\nAdditional detail.\n")})
+    };
+    let mixed = json!({
+        "request_id":"critical", "reason":"Update the rule, its supporting record and related notes",
+        "changes":[revise(rule), revise(log),
+            {"kind":"delete","path":retired,"revision":revision_of(&sb.vault().join(retired))},
+            {"kind":"put","path":retained,"revision":revision_of(&sb.vault().join(retained)),"text":"  \n"},
+            {"kind":"put","path":"Notes/related.md","revision":null,"text":note_text("Related", "Related note.")}
+        ],
+    });
+    let body = format!(
+        r#"set -e
+cat >/dev/null
+printf '%s' {routine} | {bin} --json propose - >/dev/null
+printf '%s' {mixed} | {bin} --json propose - > {receipt}
+printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"proposed","proposals":["critical"],"staged":["routine-fix"],"summary":"One independent fix and one review."}}'"#,
+        routine = shell_quote_str(&routine_fix().to_string()),
+        mixed = shell_quote_str(&mixed.to_string()),
+        bin = shell_quote(&sb.bin),
+        receipt = shell_quote(&sb.root().join("receipt")),
+    );
+    let stub = write_shell_stub(&sb, "mixed.sh", &body);
+    configure_audit_command(&sb, &stub, "[governance]\non_proposal = [\"/bin/true\"]");
+    let output = sb.run(&["audit", "--trigger", "timer"]);
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(sb.root().join("receipt")).unwrap()).unwrap();
+    assert_eq!(receipt["status"], "proposed", "{receipt}");
+    let result = ok(&output);
+    assert_eq!(result["status"], "proposed");
+    assert_eq!(result["applied_count"], 1);
+    assert_eq!(result["proposals_count"], 1);
+    assert_eq!(receipt["on_proposal"], "started");
+    let proposal = proposals::get_proposal(&core(&sb), "critical")
+        .unwrap()
+        .unwrap();
+    assert_eq!(proposal.state, "pending");
+    let manifest = proposal.manifest.unwrap();
+    assert_eq!(manifest.audit_run_id.as_deref(), result["run_id"].as_str());
+    assert!(!manifest.manual_review);
+    assert_eq!(manifest.approvals[rule], ["rule_change"]);
+    assert_eq!(manifest.approvals[log], ["log_change"]);
+    assert_eq!(manifest.approvals[retired], ["deletion"]);
+    assert_eq!(manifest.approvals[retained], ["deletion"]);
+    assert_eq!(manifest.changes.len(), 5);
+    assert!(sb.vault().join("Notes/routine.md").is_file());
+    assert!(!sb.vault().join("Notes/related.md").exists());
+    assert!(sb.vault().join(retired).is_file());
+    assert!(
+        fs::read_to_string(sb.vault().join(retained))
+            .unwrap()
+            .contains("Keep this text.")
+    );
+}
+
+#[test]
+fn explicit_review_and_gate_all_still_require_a_proposal_on_the_timer() {
+    for (flag, config) in [
+        ("--manual-review", ""),
+        ("", "[governance]\ngate_all_writes = true"),
+    ] {
+        let sb = timer_sandbox();
+        let body = format!(
+            r#"set -e
+cat >/dev/null
+printf '%s' {request} | {bin} --json propose {flag} - >/dev/null
+printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"proposed","proposals":["routine-fix"]}}'"#,
+            request = shell_quote_str(&routine_fix().to_string()),
+            bin = shell_quote(&sb.bin),
+        );
+        let stub = write_shell_stub(&sb, "manual.sh", &body);
+        configure_audit_command(&sb, &stub, config);
+        let result = ok(&sb.run(&["audit", "--trigger", "timer"]));
+        assert_eq!(result["status"], "proposed");
+        assert_eq!(result["applied_count"], 0);
+        let shown = ok(&sb.run(&["proposals", "show", "routine-fix"]));
+        assert_eq!(shown["manifest"]["manual_review"], true);
+        assert!(!sb.vault().join("Notes/routine.md").exists());
+    }
+}
+
+#[test]
+fn a_failed_or_misreported_timer_and_a_concurrent_edit_never_publish_staged_bytes() {
+    for (before_report, report, after_report) in [
+        ("", r#"{"outcome":"clean","summary":"No changes."}"#, ""),
+        ("", r#"{"outcome":"staged","staged":["unrelated"]}"#, ""),
+        (
+            "",
+            r#"{"outcome":"staged","staged":["routine-fix","routine-fix"]}"#,
+            "",
+        ),
+        (
+            "",
+            r#"{"outcome":"staged","staged":["routine-fix"]}"#,
+            "exit 42",
+        ),
+        (
+            "printf '{' >> \"$SECOND_BRAIN_STATE/audit/tmp/$SECOND_BRAIN_AUDIT_RUN_ID-fixes.jsonl\"",
+            r#"{"outcome":"staged","staged":["routine-fix"]}"#,
+            "",
+        ),
+        (
+            "mkdir -p Notes; printf manual > Notes/routine.md",
+            r#"{"outcome":"staged","staged":["routine-fix"]}"#,
+            "",
+        ),
+    ] {
+        let sb = timer_sandbox();
+        let body = format!(
+            r#"set -e
+cat >/dev/null
+printf '%s' {request} | {bin} --json propose - > {receipt}
+{before_report}
+printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {report}'
+{after_report}"#,
+            request = shell_quote_str(&routine_fix().to_string()),
+            bin = shell_quote(&sb.bin),
+            receipt = shell_quote(&sb.root().join("receipt")),
+        );
+        let stub = write_shell_stub(&sb, "failed.sh", &body);
+        configure_stub(&sb, &stub);
+        let head = sb.git(&sb.vault(), &["rev-parse", "HEAD"]);
+        let result = refused(&sb.run(&["audit", "--trigger", "timer"]));
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(sb.root().join("receipt")).unwrap()).unwrap();
+        assert_eq!(receipt["status"], "staged");
+        assert_eq!(result["applied_count"], 0);
+        assert_eq!(result["proposals_count"], 0);
+        assert_eq!(sb.git(&sb.vault(), &["rev-parse", "HEAD"]), head);
+        assert!(!sb.state().join("audit/state.json").exists());
+        assert_eq!(
+            fs::read_dir(sb.state().join("audit/tmp")).unwrap().count(),
+            0
+        );
+        let path = sb.vault().join("Notes/routine.md");
+        if before_report.starts_with("mkdir") {
+            assert_eq!(fs::read_to_string(path).unwrap(), "manual");
+        } else {
+            assert!(!path.exists());
+        }
+    }
+}
+
+#[test]
+fn a_staged_request_cannot_grant_itself_approval() {
+    let sb = timer_sandbox();
+    let rule = "Projects/acme-api/RULES.md";
+    let before = sb.read(rule);
+    let revision = revision_of(&sb.vault().join(rule));
+    let gated = request(
+        "rule-edit",
+        rule,
+        json!(revision),
+        &format!("{before}\nNew policy.\n"),
+    );
+    // Even a well-formed record injected by a custom provider must pass the normal writer.
+    let body = format!(
+        r#"set -e
+cat >/dev/null
+printf '%s\n' {} >> "$SECOND_BRAIN_STATE/audit/tmp/$SECOND_BRAIN_AUDIT_RUN_ID-fixes.jsonl"
+printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"staged","staged":["rule-edit"]}}'"#,
+        shell_quote_str(&gated.to_string()),
+    );
+    let stub = write_shell_stub(&sb, "gated.sh", &body);
+    configure_stub(&sb, &stub);
+    let result = refused(&sb.run(&["audit", "--trigger", "timer"]));
+    assert_eq!(result["applied_count"], 0);
+    assert_eq!(sb.read(rule), before);
+    let run = audit::load_runs(&sb.state(), 1).unwrap().remove(0);
+    assert!(run.error.unwrap().contains("approval_required"));
+    assert!(
+        audit::load_watermark(&sb.state())
+            .unwrap()
+            .last_run_id
+            .is_none()
+    );
 }
 
 #[test]
@@ -870,6 +1169,14 @@ fn proposals_for_audit_run_is_exact_and_survives_settlement() {
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].request_id, "audit-attributed");
     assert_eq!(after[0].state, "committed");
+    let message = sb.git(&sb.vault(), &["log", "-1", "--format=%B"]);
+    for trailer in [
+        "Audit-Run-Id: run-attribution",
+        "Approved: tty",
+        "Proposal-Id: audit-attributed",
+    ] {
+        assert!(message.contains(trailer), "{message}");
+    }
 }
 
 #[test]
@@ -1144,7 +1451,7 @@ fn audit_records_separate_factual_and_structural_proposals_and_candidate_fingerp
     let prompt = fs::read_to_string(sb.root().join("two-proposal-prompt.txt")).unwrap();
     assert!(prompt.contains("## Structural organization candidates"));
     assert!(prompt.contains("zero information loss"));
-    assert!(prompt.contains("up to 2 proposals total"));
+    assert!(prompt.contains("up to 2 requests total"));
 
     let dry = |flag| ok(&sb.run(&["audit", "--dry-run", "--force", flag]));
     let before = dry("--organize");
@@ -1213,8 +1520,10 @@ fn audit_configure_persists_and_merges_the_organize_override() {
 fn audit_requires_a_final_proposed_marker_naming_every_attributed_proposal() {
     for terminal in [
         r#"SECOND_BRAIN_AUDIT_RESULT: {"outcome":"proposed","proposals":["audit-factual-fix"]}"#,
+        r#"SECOND_BRAIN_AUDIT_RESULT: {"outcome":"proposed","proposals":["audit-factual-fix","audit-structural-fix","audit-factual-fix"]}"#,
         "Submitted the proposals.",
         r#"SECOND_BRAIN_AUDIT_RESULT: {"outcome":"clean","proposals":["audit-factual-fix","audit-structural-fix"],"summary":"Clean."}"#,
+        &format!("{TWO_PROPOSALS}\n{TWO_PROPOSALS}"),
         &format!("{TWO_PROPOSALS}\nUnverified follow-up."),
     ] {
         let sb = Sandbox::new();

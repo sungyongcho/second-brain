@@ -1,14 +1,14 @@
 //! Semantic drift audits.
 //!
-//! An audit is a bounded, read-only inspection delegated to a coding-agent subprocess. The core
+//! An audit is a bounded inspection delegated to a coding-agent subprocess. The core
 //! owns validated configuration, private descriptor-pinned run state, exact change coverage,
-//! provider invocation, terminal-result verification, and the proposal watermark. Audit
-//! subprocesses receive `SECOND_BRAIN_AUDIT=1`; the CLI and MCP server mechanically force every
-//! write through a manual-review proposal attributed to the audit run.
+//! provider invocation, terminal-result verification, and the audit watermark. Audit
+//! subprocesses cannot write directly. Only a timer run stages ungated fixes for the parent
+//! to submit through the normal write turn after checking the provider's final result.
 //!
 //! State lives under `<state_path>/audit/`: `settings.json` for safe overrides, `state.json` for
 //! the incremental watermark, `runs/<run-id>.json` for bounded history, `tmp/` for per-run
-//! provider configuration, and `audit.lock` for a non-blocking exclusive `flock`.
+//! provider configuration and staged requests, and `audit.lock` for a non-blocking exclusive `flock`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::CString;
@@ -32,10 +32,13 @@ use crate::config::{Config, ConfigError};
 use crate::documents::time::Date;
 use crate::git::Hooks;
 use crate::health::HealthReport;
+use crate::proposals::{self, ProposeOutcome};
 use crate::record::registry;
 use crate::session;
 use crate::storage::{self, Db, StorageError};
-use crate::turn::{Core, CoreError, CoreOptions};
+use crate::turn::{
+    Core, CoreError, CoreOptions, Outcome, Refusal, RefusalCode, TurnContext, WriteRequest,
+};
 use crate::view::{self, Settings};
 
 pub use crate::config::{
@@ -103,6 +106,7 @@ pub fn provider_capabilities(provider: &str) -> Option<ProviderCapabilities> {
 const DIR_MODE: libc::mode_t = 0o700;
 const FILE_MODE: libc::mode_t = 0o600;
 const OUTPUT_CAP: usize = 1024 * 1024;
+const MAX_STAGED_FIXES: usize = 2;
 const MODEL_FILE_CAP: usize = 8 * 1024 * 1024;
 const MODEL_CATALOG_CAP: usize = 250;
 const SUMMARY_CHARS: usize = 4000;
@@ -396,7 +400,11 @@ fn openat_read(dirfd: RawFd, name: &str, path: &Path) -> Result<Option<Vec<u8>>,
         Err(error) if dirs_not_found(&error) => return Ok(None),
         Err(error) => return Err(error),
     };
-    let stat = verify_file(&file).map_err(|e| io_error(path, e))?;
+    read_state_file(&file, path).map(Some)
+}
+
+fn read_state_file(file: &File, path: &Path) -> Result<Vec<u8>, AuditError> {
+    let stat = verify_file(file).map_err(|e| io_error(path, e))?;
     if stat.st_size > OUTPUT_CAP as i64 {
         return Err(AuditError::Invalid(format!(
             "{} exceeds the audit state size limit",
@@ -404,8 +412,7 @@ fn openat_read(dirfd: RawFd, name: &str, path: &Path) -> Result<Option<Vec<u8>>,
         )));
     }
     let mut bytes = Vec::new();
-    (&file)
-        .take(OUTPUT_CAP as u64 + 1)
+    file.take(OUTPUT_CAP as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| io_error(path, e))?;
     if bytes.len() > OUTPUT_CAP {
@@ -414,7 +421,7 @@ fn openat_read(dirfd: RawFd, name: &str, path: &Path) -> Result<Option<Vec<u8>>,
             path.display()
         )));
     }
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
 fn atomic_write_at(dirfd: RawFd, name: &str, bytes: &[u8], path: &Path) -> Result<(), AuditError> {
@@ -979,6 +986,7 @@ pub enum AuditStatus {
     Running,
     SkippedUnchanged,
     Clean,
+    Applied,
     Proposed,
     Failed,
 }
@@ -989,6 +997,7 @@ impl AuditStatus {
             AuditStatus::Running => "running",
             AuditStatus::SkippedUnchanged => "skipped_unchanged",
             AuditStatus::Clean => "clean",
+            AuditStatus::Applied => "applied",
             AuditStatus::Proposed => "proposed",
             AuditStatus::Failed => "failed",
         }
@@ -1027,6 +1036,9 @@ pub struct AuditRun {
     pub health_errors: usize,
     pub health_advisories: usize,
     pub proposals_created: Vec<String>,
+    /// Automatically applied request ids and their Vault commits, never approval receipts.
+    #[serde(default)]
+    pub applied: BTreeMap<String, String>,
     pub summary: String,
     pub error: Option<String>,
 }
@@ -2733,6 +2745,8 @@ fn audit_mcp_spec(
         let config_path = path_text(&exact_path(path)?)?;
         args.extend(["--config".to_owned(), config_path.clone()]);
         env.insert("SECOND_BRAIN_CONFIG".to_owned(), config_path);
+    } else {
+        env.insert("SECOND_BRAIN_CONFIG".to_owned(), String::new());
     }
     args.extend([
         "mcp".to_owned(),
@@ -3724,11 +3738,12 @@ fn build_prompt(
     watermark: &AuditWatermark,
     scope: &str,
     config: &Config,
+    stage_routine: bool,
 ) -> String {
     let structural = !scan.organize_report.split_plans.is_empty()
         || !scan.organize_report.group_suggestions.is_empty();
     let mut prompt = String::from(
-        "You are running a read-only Second Brain semantic drift audit. The environment variable \
+        "You are running a Second Brain semantic drift audit. The environment variable \
          SECOND_BRAIN_AUDIT=1 is set, and the write tool is mechanically gated.\n\n",
     );
     prompt.push_str(&format!(
@@ -3746,30 +3761,43 @@ fn build_prompt(
          it is mechanically gated.\n\
          3. Before proposing any Vault fix, call rules for every target path and pull_note for the current revisions.\n",
     );
-    if structural {
+    prompt.push_str(
+        "4. Submit only verified fixes. Keep all related changes in the same atomic request, \
+         even when some need approval. Use one request for concrete factual drift or contradictions.\n",
+    );
+    if stage_routine {
         prompt.push_str(
-            "4. If you find genuine, concrete factual semantic drift or contradictions, submit exactly one clean \
-             atomic factual proposal containing only verified fixes. In MCP call propose with manual_review set to true; \
-             in the CLI pipe the request to `second-brain propose --manual-review -`. The human owner will review the unified diff.\n\
-             5. If the structural organization candidates below justify a split or grouping fix, submit exactly one separate \
-             atomic structural proposal with manual_review set to true. When splitting or grouping, preserve every fact \
-             (zero information loss), update all listed inbound #anchor callers in the same atomic proposal, use `move` \
-             for subfolder clustering and `delete` with `successor` for fragment consolidation (Core rewrites inbound \
-             wikilinks automatically), and never split logs, finished slices, Life/ records, or kept_whole notes. When \
-             both factual and structural fixes exist, submit up to 2 proposals total, keeping them separate.\n\
-             6. End your final reply with exactly one terminal marker line, with no text after it. For a clean result use \
-             `SECOND_BRAIN_AUDIT_RESULT: {\"outcome\":\"clean\",\"summary\":\"1-3 sentence summary\"}`. For proposals use \
-             `SECOND_BRAIN_AUDIT_RESULT: {\"outcome\":\"proposed\",\"proposals\":[\"<request_id>\"],\"summary\":\"1-3 sentence summary\"}`, \
-             listing every submitted proposal id in `proposals`.\n",
+            "This is a scheduled audit. Submit each request with MCP propose (omit manual_review) \
+             or `second-brain propose -`. Core decides whether it needs approval. A staged receipt \
+             is NOT a proposal: the timer will revalidate and apply it after a successful report. \
+             A proposed receipt awaits the human owner. Never claim that a staged fix is already committed.\n",
         );
     } else {
         prompt.push_str(
-            "4. If you find genuine, concrete semantic drift or contradictions, submit exactly one clean atomic \
-             proposal containing only verified fixes. In MCP call propose with manual_review set to true; in the \
-             CLI pipe the request to `second-brain propose --manual-review -`. The human owner will review the unified diff.\n\
-             5. End your final reply with exactly one terminal marker line, with no text after it. For a clean result use \
-             `SECOND_BRAIN_AUDIT_RESULT: {\"outcome\":\"clean\",\"summary\":\"1-3 sentence summary\"}`. For a proposal use \
-             `SECOND_BRAIN_AUDIT_RESULT: {\"outcome\":\"proposed\",\"proposals\":[\"<request_id>\"],\"summary\":\"1-3 sentence summary\"}`.\n",
+            "For each request use MCP propose with manual_review set to true, or \
+             `second-brain propose --manual-review -`. The human owner will review the unified diff.\n",
+        );
+    }
+    if structural {
+        prompt.push_str(
+            "5. If the structural organization candidates below justify a split or grouping fix, submit exactly one separate \
+             atomic structural request. When splitting or grouping, preserve every fact \
+             (zero information loss), update all listed inbound #anchor callers in the same atomic request, use `move` \
+             for subfolder clustering and `delete` with `successor` for fragment consolidation (Core rewrites inbound \
+             wikilinks automatically), and never split logs, finished slices, Life/ records, or kept_whole notes. When \
+             both factual and structural fixes exist, submit up to 2 requests total, keeping them separate.\n",
+        );
+    }
+    prompt.push_str(
+        "End your final reply with exactly one terminal marker line, with no text after it. For a clean result use \
+         `SECOND_BRAIN_AUDIT_RESULT: {\"outcome\":\"clean\",\"summary\":\"1-3 sentence summary\"}`. For proposals use \
+         `SECOND_BRAIN_AUDIT_RESULT: {\"outcome\":\"proposed\",\"proposals\":[\"<request_id>\"],\"summary\":\"1-3 sentence summary\"}`, \
+             listing each proposed receipt id exactly once in `proposals`.\n",
+    );
+    if stage_routine {
+        prompt.push_str(
+            "For staged fixes only use `SECOND_BRAIN_AUDIT_RESULT: {\"outcome\":\"staged\",\"staged\":[\"<request_id>\"],\"summary\":\"1-3 sentence summary\"}`. \
+             If both kinds were returned, use outcome proposed with both arrays. List each id exactly once in its receipt's array.\n",
         );
     }
     prompt.push_str(&format!(
@@ -4048,22 +4076,141 @@ fn create_temp_file(
     })
 }
 
+// Only the timer parent creates this file. Appending under flock serializes independent CLI
+// and MCP submissions; a partial record makes the whole batch unreadable, never executable.
+struct TimerBatch {
+    file: File,
+    path: PathBuf,
+    bytes: usize,
+    fixes: Vec<WriteRequest>,
+}
+
+impl TimerBatch {
+    fn name(run_id: &str) -> String {
+        format!("{run_id}-fixes.jsonl")
+    }
+
+    fn open(dirs: &PinnedDirs, run_id: &str) -> Result<Option<Self>, AuditError> {
+        let name = Self::name(run_id);
+        let path = dirs.root.join("tmp").join(&name);
+        let file = match openat(
+            dirs.tmp.as_raw_fd(),
+            &name,
+            libc::O_RDWR | libc::O_APPEND | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            0,
+            &path,
+        ) {
+            Ok(file) => file,
+            Err(error) if dirs_not_found(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !flock(&file, false).map_err(|e| io_error(&path, e))? {
+            return Err(AuditError::Busy);
+        }
+        let data = read_state_file(&file, &path)?;
+        let mut fixes = Vec::new();
+        for line in data.split_inclusive(|b| *b == b'\n') {
+            if !line.ends_with(b"\n") || fixes.len() >= MAX_STAGED_FIXES {
+                return Err(AuditError::Invalid("invalid staged audit batch".into()));
+            }
+            let fix: WriteRequest = serde_json::from_slice(line)
+                .map_err(|_| AuditError::Invalid("incomplete staged audit request".into()))?;
+            fix.validate().map_err(CoreError::from)?;
+            fixes.push(fix);
+        }
+        Ok(Some(Self {
+            file,
+            path,
+            bytes: data.len(),
+            fixes,
+        }))
+    }
+
+    fn stage(&mut self, request: &WriteRequest) -> Result<(), AuditError> {
+        let mut line = serde_json::to_vec(request).expect("a write request serializes");
+        line.push(b'\n');
+        if self.fixes.len() >= MAX_STAGED_FIXES || self.bytes + line.len() > OUTPUT_CAP {
+            return Err(AuditError::Invalid(
+                "too many or oversized staged audit fixes".into(),
+            ));
+        }
+        self.file
+            .write_all(&line)
+            .map_err(|e| io_error(&self.path, e))
+    }
+}
+
+/// Audit agents only submit. The usual proposal judge sees the whole change set, so a gated
+/// path keeps the entire request in review. Only `approval_not_needed` can reach staging.
+pub fn submit_fix(
+    core: &Core,
+    request: &WriteRequest,
+    who: &session::SessionIdentity,
+    run_id: Option<&str>,
+    manual_review: bool,
+) -> Result<ProposeOutcome, AuditError> {
+    let state = &core.options().state_path;
+    let batch = match run_id {
+        Some(id) if valid_run_id(id) && is_running(state) => {
+            TimerBatch::open(&open_dirs(state, false)?, id)?
+        }
+        _ => None,
+    };
+    let Some(mut batch) = batch else {
+        return Ok(proposals::propose_audit(core, request, who, run_id)?);
+    };
+    let staged = |replayed| ProposeOutcome::Staged {
+        request_id: request.request_id.clone(),
+        replayed,
+    };
+    if let Some(prior) = batch
+        .fixes
+        .iter()
+        .find(|r| r.request_id == request.request_id)
+    {
+        if !manual_review && prior == request {
+            return Ok(staged(true));
+        }
+        return Ok(ProposeOutcome::Refused(Refusal::new(
+            RefusalCode::RequestConflict,
+            "request id already names a staged audit fix",
+        )));
+    }
+    let judged = proposals::propose_with_audit(core, request, who, manual_review, run_id)?;
+    if judged
+        .refused()
+        .is_some_and(|r| r.code == RefusalCode::ApprovalNotNeeded)
+    {
+        batch.stage(request)?;
+        return Ok(staged(false));
+    }
+    Ok(judged)
+}
+
 #[derive(Debug, Deserialize)]
 struct TerminalResult {
     outcome: String,
     #[serde(default)]
-    proposals: BTreeSet<String>,
+    proposals: Vec<String>,
+    #[serde(default)]
+    staged: Vec<String>,
     #[serde(default)]
     summary: String,
 }
 
 fn parse_terminal_result(text: &str) -> Option<TerminalResult> {
-    let line = text
-        .trim_end()
-        .lines()
-        .next_back()?
-        .strip_prefix(TERMINAL_MARKER)?;
+    let mut lines = text.trim_end().lines();
+    let line = lines.next_back()?.strip_prefix(TERMINAL_MARKER)?;
+    if lines.any(|earlier| earlier.starts_with(TERMINAL_MARKER)) {
+        return None;
+    }
     serde_json::from_str(line.trim()).ok()
+}
+
+fn reported_exactly(ids: &[String], expected: &BTreeSet<&str>) -> bool {
+    // Check the count before collecting a set, which would silently merge duplicate ids.
+    ids.len() == expected.len()
+        && ids.iter().map(String::as_str).collect::<BTreeSet<_>>() == *expected
 }
 
 fn json_text(value: &Json) -> String {
@@ -4267,6 +4414,7 @@ fn outcome_run(
         health_errors: scan.health.error_count,
         health_advisories: scan.health.advisory_count,
         proposals_created: Vec::new(),
+        applied: BTreeMap::new(),
         summary: String::new(),
         error: None,
     }
@@ -4288,14 +4436,12 @@ fn unresolved_provider(effective: &EffectiveAuditSettings) -> DetectedProvider {
 
 fn finish_from_child(
     run: &mut AuditRun,
-    provider: &str,
     output: ChildOutput,
-    proposals_created: Vec<String>,
+    fixes: &[WriteRequest],
     timeout: Duration,
     effective: &EffectiveAuditSettings,
 ) {
-    run.proposals_created = proposals_created;
-    let (stdout_text, stream_failed) = provider_stdout(provider, &output.stdout);
+    let (stdout_text, stream_failed) = provider_stdout(&run.provider, &output.stdout);
     let terminal = parse_terminal_result(&stdout_text);
     let stderr = clean_text(
         &redact_sensitive(&String::from_utf8_lossy(&output.stderr), effective),
@@ -4329,55 +4475,83 @@ fn finish_from_child(
         run.summary = reason;
         return;
     }
-    let attributed: BTreeSet<_> = run.proposals_created.iter().cloned().collect();
-    if let Some(result) = &terminal
-        && let Some(missing) = result.proposals.difference(&attributed).next()
-    {
-        run.status = AuditStatus::Failed;
-        run.error = Some(format!(
-            "provider claimed proposal {missing}, but no such audited proposal exists"
-        ));
-        run.summary =
-            "The provider terminal result did not match the audited proposals.".to_owned();
-        return;
-    }
-    if !attributed.is_empty() {
-        let Some(result) =
-            terminal.filter(|t| t.outcome == "proposed" && t.proposals == attributed)
-        else {
-            run.status = AuditStatus::Failed;
-            run.error = Some("the final SECOND_BRAIN_AUDIT_RESULT must report proposed and list every attributed proposal id".into());
-            run.summary =
-                "The provider terminal result did not match the audited proposals.".into();
-            return;
-        };
-        run.status = AuditStatus::Proposed;
-        run.summary = if result.summary.trim().is_empty() {
-            format!("Submitted {} proposal(s) for review.", attributed.len())
-        } else {
-            clean_text(&redact_sensitive(&result.summary, effective), SUMMARY_CHARS)
-        };
-        return;
-    }
     if stream_failed {
         run.status = AuditStatus::Failed;
         run.error = Some("provider stream-json reported an error or tool denial".to_owned());
         run.summary = "The provider reported an error or a denied tool.".to_owned();
         return;
     }
-    match terminal {
-        Some(result) if result.outcome == "clean" && !result.summary.trim().is_empty() => {
-            run.status = AuditStatus::Clean;
-            run.summary = clean_text(&redact_sensitive(&result.summary, effective), SUMMARY_CHARS);
-        }
-        _ => {
-            run.status = AuditStatus::Failed;
-            run.error = Some(
-                "provider exited 0 without a terminal SECOND_BRAIN_AUDIT_RESULT marker".to_owned(),
-            );
-            run.summary = "The provider exited without a verifiable audit result.".to_owned();
+    let Some(result) = terminal else {
+        run.status = AuditStatus::Failed;
+        run.error = Some(
+            "provider exited 0 without a terminal SECOND_BRAIN_AUDIT_RESULT marker".to_owned(),
+        );
+        run.summary = "The provider exited without a verifiable audit result.".to_owned();
+        return;
+    };
+    let attributed: BTreeSet<_> = run.proposals_created.iter().map(String::as_str).collect();
+    let staged: BTreeSet<_> = fixes.iter().map(|r| r.request_id.as_str()).collect();
+    let (expected, status) = if !attributed.is_empty() {
+        ("proposed", AuditStatus::Proposed)
+    } else if !staged.is_empty() {
+        ("staged", AuditStatus::Applied)
+    } else {
+        ("clean", AuditStatus::Clean)
+    };
+    if result.outcome != expected
+        || !reported_exactly(&result.proposals, &attributed)
+        || !reported_exactly(&result.staged, &staged)
+        || !staged.is_disjoint(&attributed)
+        || staged.len() != fixes.len()
+        || (status == AuditStatus::Clean && result.summary.trim().is_empty())
+    {
+        run.status = AuditStatus::Failed;
+        run.error = Some("the final SECOND_BRAIN_AUDIT_RESULT must match all proposed and staged request ids and summarize a clean run".into());
+        run.summary = "The provider result did not match the audited requests.".into();
+        return;
+    }
+    run.status = status;
+    run.summary = if result.summary.trim().is_empty() {
+        format!(
+            "{} routine fix(es), {} proposal(s) for review.",
+            fixes.len(),
+            attributed.len()
+        )
+    } else {
+        clean_text(&redact_sensitive(&result.summary, effective), SUMMARY_CHARS)
+    };
+}
+
+fn apply_fixes(core: &Core, run: &mut AuditRun, fixes: &[WriteRequest]) -> Result<(), AuditError> {
+    let mut ctx = TurnContext::new(session::current(None));
+    ctx.audit_run_id = Some(run.id.clone());
+    for request in fixes {
+        // Never approve a proposal. This ordinary turn rechecks revisions, governance and the
+        // entire composed change (including inbound rewrites) under the writer lock.
+        match core.write(request, &ctx)? {
+            Outcome::Committed(receipt) if !receipt.replayed => {
+                run.applied.insert(receipt.request_id, receipt.commit_sha);
+                if !receipt.pending.is_empty() || !receipt.held_saves.is_empty() {
+                    return Err(AuditError::Process(
+                        "audit commit needs recovery or has held saves".into(),
+                    ));
+                }
+            }
+            Outcome::Committed(_) => {
+                return Err(AuditError::Process(
+                    "a staged audit request was already committed outside this run".into(),
+                ));
+            }
+            Outcome::Refused(refusal) => {
+                return Err(AuditError::Process(format!(
+                    "staged request {} was refused: {}",
+                    request.request_id,
+                    refusal.code.as_str(),
+                )));
+            }
         }
     }
+    Ok(())
 }
 
 fn effective_for_request(
@@ -4512,7 +4686,15 @@ fn run_impl(
     let effective = effective_for_provider_request(&effective, &provider.id, &request);
     let public = effective.public();
     let delta = collect_delta(config, &core, &scan, &watermark, &effective.scope)?;
-    let prompt = build_prompt(&scan, &delta, &watermark, &effective.scope, config);
+    let stage_routine = request.trigger == "timer" && !config.governance.gate_all_writes;
+    let prompt = build_prompt(
+        &scan,
+        &delta,
+        &watermark,
+        &effective.scope,
+        config,
+        stage_routine,
+    );
     let paths = InvocationPaths::new(&config.state_path, &run_id);
     let invocation = build_invocation(&provider.id, &effective, config, &request, &run_id, &paths)?;
     let mut run = outcome_run(
@@ -4552,6 +4734,9 @@ fn run_impl(
 
     let dirs = open_dirs(&config.state_path, true)?;
     let mut guards = Vec::new();
+    if stage_routine {
+        guards.push(create_temp_file(&dirs, &TimerBatch::name(&run_id), b"")?);
+    }
     for (name, bytes) in &invocation.temp_files {
         let bytes = if name
             == &paths
@@ -4574,34 +4759,42 @@ fn run_impl(
             .max(1),
     );
 
-    let execution = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let child = run_child(&invocation, &prompt, config, timeout);
-        match child {
-            Ok(output) => match crate::proposals::proposals_for_audit_run(&core, &run_id) {
-                Ok(proposals) => {
-                    let ids = proposals.into_iter().map(|p| p.request_id).collect();
-                    finish_from_child(&mut run, &provider.id, output, ids, timeout, &effective);
-                }
-                Err(error) => {
-                    run.status = AuditStatus::Failed;
-                    run.error = Some(clean_text(&error.to_string(), ERROR_CHARS));
-                    run.summary = "The audit proposals could not be attributed.".to_owned();
-                }
-            },
-            Err(error) => {
-                run.status = AuditStatus::Failed;
-                run.error = Some(clean_text(
-                    &redact_sensitive(&error.to_string(), &effective),
-                    ERROR_CHARS,
-                ));
-                run.summary = "The audit provider could not be executed.".to_owned();
+    let execution = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || -> Result<(), AuditError> {
+            let output = run_child(&invocation, &prompt, config, timeout)?;
+            // Hold the batch lock across attribution and finalization. Still record pending
+            // proposals when the provider left an unreadable or incomplete batch.
+            let batch = stage_routine.then(|| {
+                TimerBatch::open(&dirs, &run_id)?
+                    .ok_or_else(|| AuditError::Invalid("missing staged audit requests".into()))
+            });
+            run.proposals_created = proposals::proposals_for_audit_run(&core, &run_id)?
+                .into_iter()
+                .map(|p| p.request_id)
+                .collect();
+            let batch = batch.transpose()?;
+            let fixes = batch
+                .as_ref()
+                .map_or(&[][..], |batch| batch.fixes.as_slice());
+            finish_from_child(&mut run, output, fixes, timeout, &effective);
+            if run.status != AuditStatus::Failed && !fixes.is_empty() {
+                apply_fixes(&core, &mut run, fixes)?;
             }
+            Ok(())
+        },
+    ));
+    match execution {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            run.status = AuditStatus::Failed;
+            run.error = Some(error.to_string());
+            run.summary = "The audit could not finish.".to_owned();
         }
-    }));
-    if execution.is_err() {
-        run.status = AuditStatus::Failed;
-        run.error = Some("the audit finalizer failed unexpectedly".to_owned());
-        run.summary = "The audit failed unexpectedly.".to_owned();
+        Err(_) => {
+            run.status = AuditStatus::Failed;
+            run.error = Some("the audit finalizer failed unexpectedly".to_owned());
+            run.summary = "The audit failed unexpectedly.".to_owned();
+        }
     }
     drop(guards);
     run.finished_at = Some(now_parts().0);
@@ -4613,7 +4806,10 @@ fn run_impl(
     // Terminal state first, watermark second, pruning last: a crash can never leave a watermark
     // pointing at a run whose terminal record was not durable yet.
     write_run_in(&dirs, &run)?;
-    if matches!(run.status, AuditStatus::Clean | AuditStatus::Proposed) {
+    if matches!(
+        run.status,
+        AuditStatus::Clean | AuditStatus::Applied | AuditStatus::Proposed
+    ) {
         save_watermark_in(
             &dirs,
             &AuditWatermark {
@@ -4707,6 +4903,7 @@ mod tests {
             health_errors: 0,
             health_advisories: 0,
             proposals_created: Vec::new(),
+            applied: BTreeMap::new(),
             summary: "clean".to_owned(),
             error: None,
         }

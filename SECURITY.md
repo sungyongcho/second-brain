@@ -121,9 +121,14 @@ and refuses any other address; do not publish its port from a container or throu
 `second-brain audit` reviews Vault and repository drift through a provider subprocess. Built-in
 providers connect to `second-brain mcp --profile audit`, which serves the read-only tools plus
 `propose` only: `write` and `withdraw` are not in the profile. The child receives
-`SECOND_BRAIN_AUDIT=1`; under that marker `write` is mechanically gated, `record skip` refuses,
-and `propose` is forced to `manual_review`, so the provider cannot approve or directly commit the
-fixes it writes. The marker and the provider-specific launch restrictions are guardrails for a
+`SECOND_BRAIN_AUDIT=1`; under that marker `write` is mechanically gated and `record skip` refuses.
+The provider cannot approve or directly commit a fix through the audit tools. A manual run forces
+`manual_review`. The `--trigger timer` option enables automatic application of ungated changes;
+it is an explicit choice of policy, not proof that systemd launched the command. The timer parent
+checks a successful provider exit and the reported proposal and staged ids before passing each
+staged request to the ordinary writer without approval. The writer rechecks current revisions,
+document rules and all approval gates under its lock. `gate_all_writes` disables automatic
+application. The marker and the provider-specific launch restrictions are guardrails for a
 cooperative audit agent, not a sandbox: the configured provider is a process of the same OS user
 and therefore has the same filesystem powers as its launcher. A custom command receives no
 provider-specific sandbox beyond what its operator configured.
@@ -135,8 +140,9 @@ Provider-specific options are validated against that provider's capabilities. It
 `[audit] command` or `extra_args`; those, the timeout and the history bound live in `config.toml`
 only. Neither the effective command nor its extra arguments are rendered on the page or printed in
 CLI, dry-run or timer output. Timer output is deliberately minimal (`status`, `run_id`,
-`proposals_count` and `would_skip`). Run history stores bounded status, counts, ids, summaries and
-redacted errors, never argv arrays, `extra_args` or raw provider transcripts.
+`applied_count`, `proposals_count` and `would_skip`). Run history stores bounded status, counts,
+request and commit ids, summaries and redacted errors, never argv arrays, `extra_args` or raw
+provider transcripts. The temporary batch can contain note text and is private like the prompt.
 
 `GET /audit` is read-only for audit state, SQLite databases and telemetry. Its provider catalog is
 assembled in memory from configuration, safe local provider files and the existing model cache.

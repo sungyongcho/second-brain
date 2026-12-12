@@ -64,8 +64,15 @@ MCP `propose` argument `manual_review: true`; the manifest then carries `manual_
 a routine change waits for the owner.
 
 `second-brain mcp --profile audit` serves the read tools plus `propose`, never `write` or
-`withdraw`, and forces every proposal through `manual_review`. A proposal made for an audit run
-carries that run's id as `audit_run_id` in its diff manifest. Replaying the same request id and
+`withdraw`. A manual audit, a standalone audit profile or strict mode forces `manual_review`.
+During `audit run --trigger timer`, the same gates as `write` apply to the whole request,
+including computed rewrites. One gated change keeps the entire request in review. A routine
+request returns `staged`, not a proposal. It does not start `on_proposal`. Only after the
+provider exits successfully and reports exactly the submitted ids does the timer recheck and
+commit routine requests through the normal writer. It never approves a proposal.
+
+A proposal made for an audit run carries that run's id as `audit_run_id` in its diff manifest.
+Replaying the same request id and
 input digest is a replay only when the stored `manual_review` flag and `audit_run_id` also match;
 a mismatch refuses `request_conflict` instead of silently reusing a proposal routed differently.
 `approve` (terminal) and the viewer recompute the manifest under the writer lock and refuse
@@ -137,8 +144,17 @@ servers on `127.0.0.1`; on macOS it binds `127.0.0.1`, where cookies are shared 
 link's bootstrap token works once and is exchanged for an `HttpOnly; SameSite=Strict` session
 cookie and a `303` redirect to `/proposals`. Every private page needs that session; every route
 checks `Host`; every `POST` checks `Origin` and a per-session CSRF token. The overview at `/proposals` lists pending proposals oldest first. Select **Review oldest proposal**
-or open an individual request. At `/proposals/{id}`, review its position, paths and unified diff,
-move to a neighboring request, or approve or reject it. A decision redirects to the next pending
+or open an individual request. At `/proposals/{id}`, **What changes** lists the actions, paths,
+line counts and affected sections. Each row links to that file in the full diff. **Why review
+is needed** explains the approval kinds and paths. The same summary precedes the diff in
+`second-brain proposals show <id>`.
+
+**Approve** applies the reviewed changes. **Reject...** opens a form without making a decision.
+Choose a suggested reason and edit it if needed, or write your own (one line, up to 500
+characters). **Confirm rejection** records the reason and closes the proposal without applying
+the changes. **Cancel** or Escape returns to the review without sending the reason.
+
+A decision redirects to the next pending
 request, wrapping to the oldest when needed. The destination shows the outcome, including Core's
 reason for a refusal. When the queue is empty, the redirect opens the overview and
 `--until-empty` starts its five-second countdown. A running audit pauses that countdown; when the
@@ -157,7 +173,8 @@ reader's time zone.
 `/audit` shows semantic-drift provider discovery, the resolved provider, model, effort,
 fast-mode and ultracode state, scope, organization toggle and timeout, the last completed audit
 baseline, safe settings a browser may write, provider-pool and model-catalog controls, a live
-read-only preview of structural organization candidates, and up to twenty recent runs. `GET
+read-only preview of structural organization candidates, and five recent runs per page. Use
+**Older** and **Newer** to browse retained runs; the latest status stays at the top. `GET
 /audit` is read-only: it does not create or rewrite `settings.json`, `models-cache.json`, any
 SQLite database or telemetry. Unreadable run files are skipped with a warning instead of breaking
 the page, and a manual run that fails before its run record exists leaves a redacted error banner.
@@ -167,17 +184,19 @@ synchronously before its redirect and spawns no worker when the lock is already 
 is tracked while it runs, and viewer shutdown waits for it rather than abandoning the lock and
 run record.
 
-The settings form offers automatic or concrete provider selection, discovered or custom model
-identifiers, and only the effort, fast-mode and ultracode controls the selected provider can
-express. In automatic mode those options save as global overrides; with a concrete provider they
+Expand **Audit settings** to choose a provider, model and coverage. The short list keeps the
+saved model even if discovery no longer returns it. **Show all models** reveals older versions
+and aliases; a custom model id is also accepted. The form shows the effort, fast-mode and
+ultracode controls the provider supports, plus any unsupported saved values for clearing.
+In automatic mode those options save as global overrides; with a concrete provider they
 save under that provider. Concurrent writers are respected by merging only fields changed from
 the rendered snapshot under `settings.lock`. The provider card can refresh the model cache,
 add, remove, reprioritize or reset the automatic provider pool. Refresh is the only one of those
 actions that writes `models-cache.json`; all writes use owner-only files. The organize selector
 inherits its configured default until an explicit override is saved. Custom commands,
-`extra_args` and timeouts remain in `config.toml` only. An audit that finds both factual drift and
-structural organization work submits them as separate manual-review proposals, so the owner can
-review each atomic diff on its own. When a run creates proposals, its row
+`extra_args` and timeouts remain in `config.toml` only. Expand split or grouping candidates to
+inspect the affected paths and link callers. Factual fixes and structural work use separate
+requests. Each run shows its automatically applied request and commit ids separately and
 links each pending proposal id to its review page. A settled proposal id is labeled with its
 final state (`committed`, `withdrawn` or `refused`) without a dead review link. The page never
 edits a provider command or reveals its arguments. A daily systemd user timer can run the same
@@ -186,8 +205,10 @@ audit outside the viewer; install
 [`deploy/second-brain-audit.timer`](../deploy/second-brain-audit.timer). On an unchanged day the
 timer exits after the fingerprint check without invoking a provider.
 
-Every page links the README mark as its icon. The viewer serves it without a session at
-`GET /static/logo.svg`, under the same host check and cache policy as its stylesheet.
+Every page uses the README mark in its header and as its icon. The viewer serves it without
+a session at `GET /static/logo.svg`, under the same host check and cache policy as its
+stylesheet. Next to **Theme**, use the zoom buttons to resize the content or select the
+percentage to reset to 100%. The browser remembers the zoom for that origin.
 
 Long diff lines wrap by default. Select **Scroll long lines** to scroll all diffs horizontally
 or **Wrap long lines** to restore wrapping.

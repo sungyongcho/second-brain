@@ -354,6 +354,7 @@ fn write_audit_run(fx: &Fixture, id: &str, proposals: &[&str], summary: &str) {
         health_errors: 0,
         health_advisories: 0,
         proposals_created: proposals.iter().map(|id| (*id).to_owned()).collect(),
+        applied: Default::default(),
         summary: summary.to_owned(),
         error: None,
     };
@@ -514,9 +515,20 @@ fn the_viewer_links_and_serves_the_readme_mark() {
             .to_str()
             .unwrap();
         assert!(csp.split(';').any(|rule| rule.trim() == "img-src 'self'"));
-        assert!(text(page).await.contains(&format!(
+        let page = text(page).await;
+        assert!(page.contains(&format!(
             "<link rel=\"icon\" type=\"image/svg+xml\" href=\"{path}\">"
         )));
+        assert!(page.contains(&format!(r#"<img src="{path}""#)));
+        let (header, _) = page.split_once("</header>").unwrap();
+        for label in [
+            "Zoom out",
+            "Reset zoom to 100%",
+            "Zoom in",
+            "Toggle light or dark theme",
+        ] {
+            assert!(header.contains(&format!("aria-label=\"{label}\"")));
+        }
     });
 }
 
@@ -1319,6 +1331,32 @@ fn audit_history_links_pending_proposals_and_labels_settled_or_missing_ones() {
 }
 
 #[test]
+fn audit_history_pages_reach_older_runs_and_keep_the_latest_status() {
+    let fx = Fixture::new();
+    fx.propose_delete("old-pending", XSS);
+    write_audit_run(&fx, "run-00", &["old-pending"], "oldest run");
+    for index in 1..=20 {
+        let id = format!("run-{index:02}");
+        write_audit_run(&fx, &id, &[], &format!("summary for {id}"));
+    }
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let (cookie, _) = audit_login(&ui, &token).await;
+        let first = text(send(&ui, get("/audit?page=0", HOST, Some(&cookie))).await).await;
+        assert!(first.contains("Page 1 of 5"));
+        assert!(first.contains(r#"href="/audit?page=2#audit-runs""#));
+        assert!(first.contains("summary for run-20") && first.contains("summary for run-16"));
+        assert!(!first.contains("summary for run-15"));
+        let last = text(send(&ui, get("/audit?page=999", HOST, Some(&cookie))).await).await;
+        assert!(last.contains("Page 5 of 5"));
+        assert!(last.contains(r#"href="/audit?page=4#audit-runs""#));
+        assert!(last.contains("oldest run") && !last.contains("summary for run-01"));
+        assert!(last.contains(r#"href="/proposals/old-pending""#));
+        assert!(last.contains("0 proposals"), "Last run must stay on run-20");
+    });
+}
+
+#[test]
 fn a_corrupt_run_file_does_not_break_the_audit_page() {
     let fx = Fixture::new();
     write_audit_run(&fx, "readable-run", &[], "the readable run survives");
@@ -1625,7 +1663,7 @@ fn audit_page_renders_live_structural_candidates_with_escaping() {
             "Notes/oversized-&lt;img&gt;.md",
             "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;",
             "Notes/xss/beta-&lt;img&gt;.md",
-            "consolidate_fragments",
+            "Merge fragments",
         ] {
             assert!(page.contains(needle), "{needle}\n{page}");
         }

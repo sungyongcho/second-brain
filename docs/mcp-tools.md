@@ -14,14 +14,14 @@
 | 6 | `history` | read-only, full, audit | A document's commits, newest first, across moves and retirements. |
 | 7 | `health` | read-only, full, audit | Errors and advisories (stale verification, stale slices, document size, broken anchors, orphan notes, open followups) and informational sizes for protected documents, for the Vault or one owner. |
 | 8 | `write` | full | Atomically judge and commit a change set (put, move, delete) built on the revisions you read; updates the index synchronously and returns the receipt with role-specific size advisories and information. |
-| 9 | `propose` | full, audit | Submit a gated change set for the human owner's review: stores the full diff (explicit changes and computed inbound link rewrites) as a pending proposal. |
+| 9 | `propose` | full, audit | Submit a gated change set for the human owner's review, including the full diff and computed inbound link rewrites. |
 | 10 | `withdraw` | full | Withdraw your pending proposal or close your open followups for a refused write. |
 
 ## `search_vault`
 
 Profiles: `read-only`, `full`, `audit`
 
-Stage-1 hybrid search (BM25 lanes, structural graph PPR, optional vectors). Returns compact previews with revision, best_section, route and outbound_links; the top five hits carry bounded winning-chunk excerpts of up to 320 Unicode scalar values plus an optional ellipsis. Follow up with pull_note.
+Stage-1 hybrid search (BM25 lanes, structural graph PPR, optional vectors). Returns compact previews with revision, best_section, route and outbound_links; the top five hits carry bounded winning-chunk excerpts of up to 320 Unicode scalar values plus an optional ellipsis. System is searched only when area is System or scope names System; otherwise unsearched.System counts its matches. If positive, repeat the query there before reporting that nothing is recorded. include_finished separately adds finished records, which are history. Follow up with pull_note: a preview is not evidence.
 
 Input schema:
 
@@ -30,6 +30,7 @@ Input schema:
   "additionalProperties": false,
   "properties": {
     "area": {
+      "description": "One area. System is searched only when named here or in scope.",
       "enum": [
         "Projects",
         "Accounts",
@@ -44,6 +45,7 @@ Input schema:
     },
     "include_finished": {
       "default": false,
+      "description": "Also search finished records. Does not add System.",
       "type": "boolean"
     },
     "limit": {
@@ -70,7 +72,7 @@ Input schema:
       "type": "string"
     },
     "scope": {
-      "description": "Path prefix matched on whole segments, e.g. Projects/acme.",
+      "description": "Path prefix matched on whole segments, e.g. Projects/acme. System or System/... searches System.",
       "type": "string"
     },
     "tag": {
@@ -136,7 +138,7 @@ Input schema:
 
 Profiles: `read-only`, `full`, `audit`
 
-Stage-2 reader: a whole document (up to 64 KiB, with revision, committed flag and links), one section by breadcrumb, or a 1-based inclusive line span. Pass either path or pulls for a batch sharing a 64 KiB text budget; include_rules adds the applicable Vault rules. Pass the revision from search_vault to detect stale spans.
+Stage-2 reader: a whole document (up to 64 KiB, with revision, committed flag and links), one section by breadcrumb, or a 1-based inclusive line span. Pass either path or pulls for a batch sharing a 64 KiB text budget; include_rules adds the applicable Vault rules. Pass the revision from search_vault to detect stale spans. Answer from the document that owns the fact now, cite its path, and report disagreeing sources side by side with their dates.
 
 Input schema:
 
@@ -590,7 +592,7 @@ Input schema:
 
 Profiles: `full`, `audit`
 
-Submit a gated change set for the human owner's review: stores the full diff (explicit changes and computed inbound link rewrites) as a pending proposal. Routine changes refuse approval_not_needed unless manual_review is true, [governance] gate_all_writes is true, or audit mode is active.
+Submit a gated change set for the human owner's review, including the full diff and computed inbound link rewrites. Routine changes refuse approval_not_needed unless manual_review or gate_all_writes is true. Manual audits always propose. In scheduled audits, ungated changes return staged instead: report those ids in staged, not proposals. Only the timer can apply them after a verified result.
 
 Input schema:
 

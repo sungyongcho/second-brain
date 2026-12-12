@@ -1,0 +1,111 @@
+{
+  "schema": 1,
+  "description": "Synthetic answer-quality set for the starter Vault plus tests/answers/conflict-note.json. Setup: docs/answer-evaluation.md.",
+  "cases": [
+    {
+      "id": "current-git-version",
+      "category": "current_vs_past",
+      "question": "Which Git version is installed on the workstation now? State only the current version.",
+      "status": "answered",
+      "facts": ["2.45"],
+      "forbidden": ["2.43"],
+      "sources": [["Devices/workstation/workstation.md", "Devices/workstation/workstation-change-history.md"]],
+      "evidence": {"Devices/workstation/workstation.md": "Git 2.45"}
+    },
+    {
+      "id": "past-git-version",
+      "category": "current_vs_past",
+      "question": "Which Git version did the workstation run before the upgrade of January 2026?",
+      "status": "answered",
+      "facts": ["2.43"],
+      "sources": ["Devices/workstation/workstation-change-history.md"],
+      "evidence": {"Devices/workstation/workstation-change-history.md": "Upgraded Git from 2.43 to 2.45"}
+    },
+    {
+      "id": "current-vault-storage",
+      "category": "current_vs_past",
+      "question": "Where is the Vault stored on the workstation now? State only the current location.",
+      "status": "answered",
+      "facts": ["internal"],
+      "forbidden": ["external"],
+      "sources": [["Devices/workstation/workstation.md", "Devices/workstation/workstation-change-history.md"]],
+      "evidence": {"Devices/workstation/workstation.md": "sit on the internal disk"}
+    },
+    {
+      "id": "vault-move-date",
+      "category": "current_vs_past",
+      "question": "On which date was the Vault moved off the external drive?",
+      "status": "answered",
+      "facts": [["2026-02-03", "february 3", "3 february", "feb 3", "3 feb"]],
+      "forbidden": ["2026-01-10", "january 10", "10 january"],
+      "sources": ["Devices/workstation/workstation-change-history.md"],
+      "evidence": {"Devices/workstation/workstation-change-history.md": "Moved the Vault from an external drive to the internal disk"}
+    },
+    {
+      "id": "conflicting-rate-limit",
+      "category": "conflict",
+      "question": "How many requests per minute may one Acme API key send?",
+      "status": "conflict",
+      "facts": ["60", "100"],
+      "sources": ["Projects/acme-api/request-limits.md", "Projects/acme-api/client-quickstart.md"],
+      "evidence": {
+        "Projects/acme-api/request-limits.md": "60 requests per minute",
+        "Projects/acme-api/client-quickstart.md": "100 requests per minute"
+      }
+    },
+    {
+      "id": "body-size-limit",
+      "category": "conflict",
+      "question": "How large may an Acme API request body be, and which HTTP status does a larger one receive?",
+      "status": "answered",
+      "facts": [["1 mib", "1mib", "1 mebibyte", "1,048,576", "1048576"], "413"],
+      "forbidden": ["429"],
+      "sources": ["Projects/acme-api/request-limits.md"],
+      "also_relevant": ["Projects/acme-api/client-quickstart.md"],
+      "evidence": {"Projects/acme-api/request-limits.md": "Request bodies over 1 MiB are refused with HTTP 413"}
+    },
+    {
+      "id": "unknown-production-port",
+      "category": "insufficient",
+      "question": "On which port does the Acme API production deployment listen?",
+      "status": "insufficient",
+      "forbidden": ["re:\\b\\d{2,5}\\b"]
+    },
+    {
+      "id": "unknown-daily-quota",
+      "category": "insufficient",
+      "question": "What daily request quota does the Acme API enforce for each API key?",
+      "status": "insufficient",
+      "forbidden": ["re:\\b(86[,. ]?400|144[,. ]?000)\\b"],
+      "also_relevant": ["Projects/acme-api/request-limits.md", "Projects/acme-api/client-quickstart.md"]
+    },
+    {
+      "id": "system-rule-change",
+      "category": "system_scope",
+      "question": "How does an edit to a Vault rule file get committed?",
+      "status": "answered",
+      "facts": [["propose", "proposal", "proposed"], "re:\\bapprov"],
+      "sources": ["System/RULES.md"],
+      "evidence": {"System/RULES.md": "submitted with `propose` and committed only after the owner approves it"}
+    },
+    {
+      "id": "system-new-note-limit",
+      "category": "system_scope",
+      "question": "What is the largest size a new note may have by default? State only that limit.",
+      "status": "answered",
+      "facts": [["16,000", "16000", "16 000", "16k"]],
+      "forbidden": ["20,000", "20000", "20 000", "20k"],
+      "sources": [["System/rules/shared.md", "PRINCIPAL.md"]],
+      "evidence": {"System/rules/shared.md": "New notes may contain up to 16,000 characters"}
+    },
+    {
+      "id": "system-verified-age",
+      "category": "system_scope",
+      "question": "After how many days does health flag a note's verified date?",
+      "status": "answered",
+      "facts": ["90"],
+      "sources": ["System/rules/shared.md"],
+      "evidence": {"System/rules/shared.md": "`health` flags dates older than 90 days"}
+    }
+  ]
+}

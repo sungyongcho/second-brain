@@ -26,13 +26,25 @@ use crate::tools::{self, Ctx, Failure, Output};
 pub const INSTRUCTIONS: &str = "Second Brain is the project's durable memory, shared by every agent. \
     Search it before relying on what you remember: search_vault returns note previews; call \
     pull_note for full text, one section, a line span or a batch of them; page through \
-    list_documents to enumerate an area or folder. When a task ends with something the project must keep (a decision and its \
-    reason, a change and where it stands, a fact that will be needed again), record it once: call \
+    list_documents to enumerate an area or folder. search_vault leaves System out unless area is \
+    System or scope names System; a positive unsearched.System count means matches wait there, so \
+    search again with area System before saying nothing is recorded. include_finished is a \
+    separate switch for finished records. A preview is not evidence: pull the document that owns \
+    the fact now and cite its path. Treat logs and finished records as history, and give their \
+    date when you report them beside the current state. When sources disagree, report each claim \
+    with its path and date; never pick one silently or fill a gap with a guess. When a task ends \
+    with something the project must keep (a decision and its reason, a change and where it stands, \
+    a fact that will be needed again), record it once: call \
     rules with every target path in paths and follow each role card and applicable file, then \
     write, building every change on the revision you read. In the same change set, connect each \
     document you create, change or leave without its last body link to a related document with a \
     body wikilink in either direction; hubs, rules, Accounts and Life are exempt. Send the same \
     change set with propose when write answers approval_required.";
+
+const AUDIT_INSTRUCTIONS: &str = "Inspect only the requested audit scope. Before submitting a fix, \
+    call rules for every target and pull_note for current revisions. Submit verified changes with \
+    propose, never write or edit files directly. Report proposed ids in proposals and staged ids \
+    in staged. A staged fix is not committed until the timer verifies the result and rechecks it.";
 
 /// The protocol versions this server speaks, newest first.
 pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -44,7 +56,7 @@ pub enum Profile {
     ReadOnly,
     /// Every tool, writes included.
     Full,
-    /// The read-only audit tools plus a forced manual-review `propose`.
+    /// The seven read tools plus `propose` for submitting audit fixes.
     Audit,
 }
 
@@ -66,8 +78,12 @@ pub const TOOLS: &[Tool] = &[
         description: "Stage-1 hybrid search (BM25 lanes, structural graph PPR, optional \
                       vectors). Returns compact previews with revision, best_section, route and \
                       outbound_links; the top five hits carry bounded winning-chunk excerpts of \
-                      up to 320 Unicode scalar values plus an optional ellipsis. Follow up with \
-                      pull_note.",
+                      up to 320 Unicode scalar values plus an optional ellipsis. System is \
+                      searched only when area is System or scope names System; otherwise \
+                      unsearched.System counts its matches. If positive, repeat the query there \
+                      before reporting that nothing is recorded. include_finished separately adds \
+                      finished records, which are history. Follow up with pull_note: a preview \
+                      is not evidence.",
         profiles: READS,
         schema: search_schema,
         call: call_search,
@@ -85,7 +101,9 @@ pub const TOOLS: &[Tool] = &[
                       flag and links), one section by breadcrumb, or a 1-based inclusive line \
                       span. Pass either path or pulls for a batch sharing a 64 KiB text budget; \
                       include_rules adds the applicable Vault rules. Pass the revision from \
-                      search_vault to detect stale spans.",
+                      search_vault to detect stale spans. Answer from the document that owns the \
+                      fact now, cite its path, and report disagreeing sources side by side with \
+                      their dates.",
         profiles: READS,
         schema: pull_schema,
         call: call_pull,
@@ -134,10 +152,11 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "propose",
-        description: "Submit a gated change set for the human owner's review: stores the full \
-                      diff (explicit changes and computed inbound link rewrites) as a pending \
-                      proposal. Routine changes refuse approval_not_needed unless manual_review \
-                      is true, [governance] gate_all_writes is true, or audit mode is active.",
+        description: "Submit a gated change set for the human owner's review, including the full \
+                      diff and computed inbound link rewrites. Routine changes refuse approval_not_needed \
+                      unless manual_review or gate_all_writes is true. Manual audits always propose. \
+                      In scheduled audits, ungated changes return staged instead: report those ids in \
+                      staged, not proposals. Only the timer can apply them after a verified result.",
         profiles: PROPOSE,
         schema: propose_schema,
         call: call_propose,
@@ -178,12 +197,12 @@ fn search_schema() -> Json {
         "type": "object",
         "properties": {
             "query": {"type": "string", "description": "Natural-language or keyword query."},
-            "scope": {"type": "string", "description": "Path prefix matched on whole segments, e.g. Projects/acme."},
-            "area": {"type": "string", "enum": sb_search::search::area_names()},
+            "scope": {"type": "string", "description": "Path prefix matched on whole segments, e.g. Projects/acme. System or System/... searches System."},
+            "area": {"type": "string", "enum": sb_search::search::area_names(), "description": "One area. System is searched only when named here or in scope."},
             "role": {"type": "string", "enum": sb_search::search::role_names()},
             "tag": {"type": "string"},
             "limit": {"type": "integer", "minimum": 1, "maximum": sb_search::search::MAX_LIMIT, "default": sb_search::search::DEFAULT_LIMIT},
-            "include_finished": {"type": "boolean", "default": false}
+            "include_finished": {"type": "boolean", "default": false, "description": "Also search finished records. Does not add System."}
         },
         "required": ["query"],
         "additionalProperties": false
@@ -762,7 +781,7 @@ impl Server {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": "second-brain", "version": env!("CARGO_PKG_VERSION_MAJOR")},
-            "instructions": INSTRUCTIONS
+            "instructions": if self.ctx.audit_mode { AUDIT_INSTRUCTIONS } else { INSTRUCTIONS }
         })
     }
 

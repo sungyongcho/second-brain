@@ -39,7 +39,9 @@ cargo run -p second-brain -- mcp-docs --output docs/mcp-tools.md
 ```
 
 If you change `examples/starter-vault/`, the binary embeds it at build time, and
-`cargo test` checks that the embedded copy matches the checkout byte for byte.
+`cargo test` checks that the embedded copy matches the checkout byte for byte. Run
+`python3 -B -m unittest discover -s tests/answers -v` (Python 3.9+, standard library only)
+to check the [answer evaluation](docs/answer-evaluation.md) against the same starter documents.
 
 If you change the rows a document projects to in `search.sqlite` without changing the schema
 (chunks, edges, paragraph hashes: `project` in `crates/sb-core/src/index/sync.rs`), raise

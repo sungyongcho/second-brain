@@ -6,6 +6,13 @@
   session-start hook did not list the owner's running work and open plans. Before answering
   from memory, use `search_vault`, then `pull_note`. Read the revision before writing. To
   enumerate an area or folder, page through `list_documents`.
+- `search_vault` leaves `System` out unless `area` is `System` or `scope` names it. A positive
+  `unsearched.System` count means matches wait there: search again with `area: "System"` before
+  saying nothing is recorded. `include_finished` is a separate switch for finished records.
+- A preview is not evidence. Pull the document that owns the fact now and cite its path.
+  Treat logs and finished records as history: give their date when you report them beside
+  the current state. When sources disagree, report each claim with its path and date; never
+  pick one silently or fill a gap with a guess.
 - When a task ends, record once what the project must remember: a decision and its reason, a
   change and where it stands, a fact that will be needed again. Do not record what the
   repository itself says.

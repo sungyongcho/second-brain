@@ -19,6 +19,41 @@
   });
 })();
 
+// Zoom the content, keeping the controls within reach even on a narrow display.
+(function () {
+  var min = 80;
+  var max = 200;
+  var percent = 100;
+  try { percent = Number(window.localStorage.getItem("sb-zoom")); } catch (e) { /* ignore */ }
+  if (!(percent >= min && percent <= max && percent % 10 === 0)) { percent = 100; }
+  var style = document.documentElement.style;
+  style.setProperty("--viewer-zoom", String(percent / 100));
+  document.addEventListener("DOMContentLoaded", function () {
+    var controls = document.getElementById("viewer-zoom");
+    if (!controls || !CSS.supports("zoom", "1")) { return; }
+    var smaller = document.getElementById("zoom-out");
+    var reset = document.getElementById("zoom-reset");
+    var larger = document.getElementById("zoom-in");
+    function render() {
+      smaller.disabled = percent <= min;
+      larger.disabled = percent >= max;
+      reset.textContent = percent + "%";
+      reset.setAttribute("aria-label", "Zoom " + percent + "%. Reset to 100%.");
+    }
+    function setZoom(value) {
+      percent = Math.max(min, Math.min(max, value));
+      style.setProperty("--viewer-zoom", String(percent / 100));
+      try { window.localStorage.setItem("sb-zoom", String(percent)); } catch (e) { /* ignore */ }
+      render();
+    }
+    smaller.addEventListener("click", function () { setZoom(percent - 10); });
+    reset.addEventListener("click", function () { setZoom(100); });
+    larger.addEventListener("click", function () { setZoom(percent + 10); });
+    render();
+    controls.hidden = false;
+  });
+})();
+
 document.addEventListener("DOMContentLoaded", function () {
   var toggle = document.getElementById("diff-toggle");
   if (!toggle) { return; }
@@ -38,6 +73,46 @@ document.addEventListener("DOMContentLoaded", function () {
     try { window.sessionStorage.setItem("sb-diff-scroll", String(scroll)); } catch (e) { /* ignore */ }
   });
   toggle.hidden = false;
+});
+
+document.addEventListener("DOMContentLoaded", function () {
+  var panel = document.querySelector(".rejection");
+  if (!panel) { return; }
+  var reason = document.getElementById("reject-reason");
+  var confirm = panel.querySelector("button.reject");
+  var options = panel.querySelector(".reason-options");
+  var choices = options.querySelectorAll("button");
+  function update() {
+    confirm.disabled = !reason.validity.valid;
+    choices.forEach(function (button) {
+      button.setAttribute("aria-pressed", String(reason.value === button.textContent));
+    });
+  }
+  choices.forEach(function (button) {
+    button.addEventListener("click", function () {
+      reason.value = reason.value === button.textContent ? "" : button.textContent;
+      update();
+    });
+  });
+  reason.placeholder = "Choose a reason or type your own";
+  reason.addEventListener("input", update);
+  panel.addEventListener("keydown", function (event) {
+    if (event.isComposing) { return; }
+    if (event.key === "Escape") { panel.open = false; }
+    // Finishing the text is not a decision. Only activate the confirmation button to submit.
+    if (event.key === "Enter" && event.target === reason) { event.preventDefault(); }
+  });
+  panel.addEventListener("toggle", function () {
+    if (panel.open) {
+      panel.scrollIntoView({ block: "nearest" });
+    } else {
+      reason.value = "";
+      update();
+      panel.querySelector("summary").focus();
+    }
+  });
+  update();
+  options.hidden = false;
 });
 
 document.addEventListener("DOMContentLoaded", function () {
@@ -85,6 +160,7 @@ document.addEventListener("DOMContentLoaded", function () {
   var providers = catalog.providers && typeof catalog.providers === "object" ? catalog.providers : {};
   var providerSelect = document.getElementById("audit-provider");
   var modelSelect = document.getElementById("audit-model");
+  var modelToggle = document.getElementById("model-list-toggle");
   var customRow = document.getElementById("audit-custom-model-row");
   var customInput = document.getElementById("audit-custom-model");
   var effortRow = document.getElementById("audit-effort-row");
@@ -95,7 +171,7 @@ document.addEventListener("DOMContentLoaded", function () {
   var ultracodeRow = document.getElementById("audit-ultracode-row");
   var ultracodeSelect = document.getElementById("audit-ultracode");
   var help = document.getElementById("audit-options-help");
-  if (!providerSelect || !modelSelect || !customRow || !customInput || !effortRow ||
+  if (!providerSelect || !modelSelect || !modelToggle || !customRow || !customInput || !effortRow ||
       !effortSelect || !fastRow || !fastLabel || !fastSelect || !ultracodeRow ||
       !ultracodeSelect || !help) {
     return;
@@ -349,45 +425,58 @@ document.addEventListener("DOMContentLoaded", function () {
     syncHelp();
   }
 
-  function syncProvider(preserveCurrentValues) {
+  function modelOptions(current, expanded) {
     var provider = providerSelect.value;
     var target = targetFor(provider);
     var info = providerInfo(target);
     var saved = savedFor(provider);
     var defaults = configuredDefaults(provider, target);
-    var previous = {
-      model: modelSelect.value,
-      effort: effortSelect.value,
-      fast: fastSelect.value,
-      ultracode: ultracodeSelect.value
-    };
     var modelValues = [{
       value: "",
       label: defaults.model ? "Config default (" + defaults.model + ")" : "Provider default"
     }];
-    var seen = new Set();
-    modelsOf(info).forEach(function (model) {
-      if (!model || !model.id || seen.has(model.id)) { return; }
-      seen.add(model.id);
-      modelValues.push({ value: String(model.id), label: modelLabel(model) });
+    var models = modelsOf(info);
+    var featured = new Set(info && info.featured || []);
+    var hidden = 0;
+    models.forEach(function (model) {
+      var id = model.id;
+      if (!featured.has(id) && id !== saved.model && id !== current) {
+        hidden += 1;
+        if (!expanded) { return; }
+      }
+      var concise = target === "claude-code" && !expanded && models.every(function (other) {
+        return other.id === id || other.label !== model.label;
+      });
+      modelValues.push({ value: id, label: concise ? model.label : modelLabel(model) });
     });
-    if (saved.model && !seen.has(saved.model)) {
-      seen.add(saved.model);
+    if (saved.model && !models.some(function (model) { return model.id === saved.model; })) {
       modelValues.push({ value: String(saved.model), label: String(saved.model) + " (saved)" });
     }
     modelValues.push({ value: "__custom__", label: "Custom model ID…" });
     replaceOptions(modelSelect, modelValues);
-    selectValue(modelSelect, preserveCurrentValues ? previous.model : (saved.model || ""));
-    if (preserveCurrentValues) {
-      effortSelect.value = previous.effort;
-      fastSelect.value = previous.fast;
-    }
+    selectValue(modelSelect, current);
+    modelToggle.hidden = hidden === 0 && !expanded;
+    modelToggle.textContent = expanded ? "Show fewer" : "Show all models";
+    modelToggle.href = expanded ? "/audit#audit-settings-form" : "/audit?models=all#audit-settings";
+    modelToggle.setAttribute("aria-expanded", String(expanded));
+  }
+
+  function syncProvider(preserveCurrentValues) {
+    var provider = providerSelect.value;
+    var info = providerInfo(targetFor(provider));
+    var saved = savedFor(provider);
+    modelOptions(preserveCurrentValues ? modelSelect.value : (saved.model || ""),
+      preserveCurrentValues && modelToggle.getAttribute("aria-expanded") === "true");
     syncModel(preserveCurrentValues);
     var caps = capabilitiesOf(info);
-    syncUltracode(caps, saved, preserveCurrentValues ? previous.ultracode : booleanValue(saved.ultracode));
+    syncUltracode(caps, saved, preserveCurrentValues ? ultracodeSelect.value : booleanValue(saved.ultracode));
     syncHelp();
   }
 
+  modelToggle.addEventListener("click", function (event) {
+    event.preventDefault();
+    modelOptions(modelSelect.value, modelToggle.getAttribute("aria-expanded") !== "true");
+  });
   providerSelect.addEventListener("change", function () { syncProvider(false); });
   modelSelect.addEventListener("change", function () { syncModel(true); });
   syncProvider(true);
@@ -425,6 +514,9 @@ document.addEventListener("DOMContentLoaded", function () {
       y: window.scrollY || 0,
       anchorId: section ? section.id : null,
       anchorTop: section ? section.getBoundingClientRect().top : null,
+      openPanels: Array.from(document.querySelectorAll(".audit-panel[open]"), function (panel) {
+        return panel.parentElement.id;
+      }),
       detailsOpen: !!(details && details.open),
       ts: Date.now()
     };
@@ -445,6 +537,11 @@ document.addEventListener("DOMContentLoaded", function () {
     return;
   }
 
+  if (Array.isArray(saved.openPanels)) {
+    document.querySelectorAll(".audit-panel").forEach(function (panel) {
+      panel.open = saved.openPanels.includes(panel.parentElement.id);
+    });
+  }
   if (saved.detailsOpen) {
     var details = document.querySelector(".provider-details");
     if (details) { details.open = true; }

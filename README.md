@@ -20,11 +20,13 @@ rule changes and deletions wait for a human to approve the exact diff.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/ui-proposal-dark.png">
-  <img src="assets/ui-proposal-light.png" alt="Proposal 1 of 3 in the viewer, with the project rule diff and the Approve and Reject buttons.">
+  <img src="assets/ui-proposal-light.png" alt="Proposal 1 of 3: what changes, why the rule needs review, the exact diff and the Approve and Reject buttons.">
 </picture>
 
-> Status: Release 10. Interfaces may change between releases, and there is no in-place schema
+> Status: Release 11. Interfaces may change between releases, and there is no in-place schema
 > upgrade from one release to the next (see [SECURITY.md](SECURITY.md#schema-changes)).
+> **Upgrading a scheduled audit?** `--trigger timer` can now commit routine fixes without a
+> proposal. See [the upgrade notes](docs/releases/r11.md#moving-from-release-10) for review options.
 
 ## Why agent memory rots
 
@@ -39,7 +41,7 @@ ways every time:
 | **Context bloat.** "Just load the whole memory" burns the context window on irrelevant notes. | **Two-stage retrieval**: `search_vault` returns compact previews with bounded winning-chunk excerpts, and `pull_note` reads one or several notes, sections or line spans in one call (optionally with their rules). Search fuses three axes: BM25 lanes, structural graph Personalized PageRank over wikilinks, and optional pure-Rust cosine over local embeddings. |
 | **Silent, black-box neglect.** Nobody notices that an agent rewrote the rules, or that half the notes were never read. | **Human-gated governance**: rule edits, log edits and deletions become proposals with a full unified diff, approved only at an interactive terminal or in the loopback viewer, and committed with `Approved:` and `Proposal-Id:` trailers. **Local observability** (`metrics.sqlite`, `status`, `/status`) shows activity per client and tool, top-read and never-read notes, without storing queries or note text. |
 
-All of it ships as a **single ~14 MB binary** with bundled SQLite. The default build itself makes
+All of it ships as a **single binary** with bundled SQLite. The default build itself makes
 no direct network request and downloads no model; it needs only `git` 2.38 or newer. An audit's
 external provider CLI, when configured and invoked, uses that provider's own connection.
 
@@ -193,7 +195,8 @@ The image has no viewer and exposes no port; see [docs/cli.md](docs/cli.md#conta
 ## Screenshots
 
 The loopback viewer (`second-brain ui`) opens on the pending proposals, oldest first.
-Select a proposal to review its diff and decide whether to approve or reject it.
+Select a proposal to see which files and sections change, why it needs approval and the full
+diff before deciding whether to approve or reject it.
 These pages use the synthetic [starter Vault](examples/starter-vault/).
 
 ![Pending proposals in the viewer, with a link to review the oldest first](assets/ui-proposals-light.png)
@@ -221,6 +224,8 @@ first attempt through the owner's approval and the resulting Vault commit.
   Antigravity, OpenCode and other MCP clients.
 - [docs/mcp-tools.md](docs/mcp-tools.md): the ten MCP tools and their input schemas, generated
   from the live registry.
+- [docs/answer-evaluation.md](docs/answer-evaluation.md): check an agent's answers and citations
+  against a synthetic Vault with an offline scorer.
 - [docs/hooks.md](docs/hooks.md): the index-only session-start hook, and the record check
   with its stop and pre-push gates.
 - [docs/filesystem-support.md](docs/filesystem-support.md): atomic publication primitives and
@@ -228,7 +233,7 @@ first attempt through the owner's approval and the resulting Vault commit.
 - [docs/install.md](docs/install.md): checking a download, a browser download on macOS, building
   from source and removing Second Brain.
 - [assets/](assets/): the mark, the architecture picture, the viewer screenshots and the terminal demo.
-- [docs/releases/r10.md](docs/releases/r10.md): what Release 10 contains and its known limits; the earlier releases are in [docs/releases/](docs/releases/).
+- [docs/releases/r11.md](docs/releases/r11.md): what Release 11 contains and its known limits; the earlier releases are in [docs/releases/](docs/releases/).
 - [SECURITY.md](SECURITY.md): trust model, approval guard, viewer hardening and network use.
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
@@ -262,12 +267,13 @@ or `approve --all` to review the queue and confirm its count once. With `gate_al
 write needs approval. The kinds of change, the viewer and the presence guard are in
 [docs/governance.md](docs/governance.md) and [SECURITY.md](SECURITY.md).
 
-`second-brain audit` adds a periodic semantic-drift review. Incremental runs fingerprint the
-Vault, registered repositories and health findings and invoke no provider when nothing changed;
-when a configured coding-agent provider finds a fix, it can only create manual-review proposals.
+`second-brain audit` checks for semantic drift. Incremental runs skip the provider when the
+Vault, registered repositories and health findings are unchanged. Manual runs send every fix for
+review. With `--trigger timer`, Core applies routine fixes after verifying the provider's report
+and rechecking the changes. Only requests that need approval create proposals and notifications.
 `second-brain organize` and the viewer's `/audit` tab expose deterministic graph-aware split and
 grouping candidates. The tab starts a serialized run, edits only the safe provider, model, effort,
-scope and organize settings, and links each run to the proposals it created. See
+scope and organize settings, and shows each run's commits and proposals. See
 [docs/cli.md](docs/cli.md#audit) and [docs/governance.md](docs/governance.md#viewer).
 
 ## How this was built

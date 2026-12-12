@@ -72,7 +72,7 @@ pub struct RunArgs {
     /// Print the prompt and change counts without invoking a provider or exposing sensitive arguments.
     #[arg(long)]
     pub dry_run: bool,
-    /// What started this run.
+    /// Manual runs require review. Timer runs can apply ungated fixes after validation.
     #[arg(long, value_enum, default_value_t)]
     pub trigger: AuditTrigger,
 }
@@ -337,7 +337,7 @@ fn status(config: &Config, limit: usize, json_output: bool) -> Result<Printed, F
                 candidates.push_str(&format!(" group_candidates={}", run.group_candidates));
             }
             out.push_str(&format!(
-                "{}  {:<17}  {:<12}  provider={} changes={} repos={}{} proposals={}  {}\n",
+                "{}  {:<17}  {:<12}  provider={} changes={} repos={}{} applied={} proposals={}  {}\n",
                 run.started_at,
                 run.id,
                 run.status.as_str(),
@@ -345,6 +345,7 @@ fn status(config: &Config, limit: usize, json_output: bool) -> Result<Printed, F
                 run.changed_vault_files,
                 run.changed_repos,
                 candidates,
+                run.applied.len(),
                 run.proposals_created.len(),
                 run.summary.lines().next().unwrap_or("")
             ));
@@ -563,6 +564,7 @@ fn run(config: &Config, args: &RunArgs, cli: &Cli) -> Result<Printed, Failure> {
         let compact = json!({
             "status": outcome.run.status.as_str(),
             "run_id": outcome.run.id,
+            "applied_count": outcome.run.applied.len(),
             "proposals_count": outcome.run.proposals_created.len(),
             "would_skip": outcome.would_skip,
         });

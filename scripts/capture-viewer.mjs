@@ -100,10 +100,9 @@ function stripPngMetadata(input) {
   return Buffer.concat(chunks);
 }
 
-const demoRoot = '/tmp/second-brain-demo';
+const demoRoot = await mkdtemp(join('/tmp', 'second-brain-demo-'));
 const demoVault = join(demoRoot, 'vault');
-await rm(demoRoot, { recursive: true, force: true });
-const work = await mkdtemp(join('/tmp', 'viewer-'));
+const work = await mkdtemp(join(demoRoot, 'capture-'));
 let viewer, chrome;
 const exits = [];
 async function launch(command, args, options) {
@@ -163,26 +162,26 @@ try {
     assert.equal(await evaluate("document.documentElement.dataset.theme || 'light'"), theme);
     await evaluate('document.fonts.ready.then(() => true)');
     await evaluate('(' + framePage.toString() + ')()');
-    if (path === '/status') {
-      // The dashboard down to its governance and health row.
-      const height = await evaluate(`(() => {
-        const row = document.querySelector('.sb .two');
-        return row ? Math.ceil(row.getBoundingClientRect().bottom + 44) : 960;
-      })()`);
-      await call('Emulation.setDeviceMetricsOverride',
-        { width: 1256, height, deviceScaleFactor: 2, mobile: false });
-      await evaluate('document.fonts.ready.then(() => true)');
-      const visible = await evaluate('document.body.textContent');
-      assert.ok(visible.includes(demoVault), 'status shows the clean Vault path');
-      assert.ok(visible.includes('Initialize starter Vault'), 'status shows the starter commit');
-    }
+    // Include the entire review or queue, and the dashboard down to governance and health.
+    const last = path === '/status' ? '.sb .two' : 'main > :last-child';
+    const height = await evaluate(`Math.ceil(document.querySelector('${last}').getBoundingClientRect().bottom + 44)`);
+    await call('Emulation.setDeviceMetricsOverride',
+      { width: 1256, height, deviceScaleFactor: 2, mobile: false });
+    await evaluate('document.fonts.ready.then(() => true)');
     const visible = await evaluate('document.body.textContent');
     assert.ok(!visible.includes(work), 'capture contains no temporary capture path');
     assert.ok(!visible.includes(bootstrap), 'capture contains no bootstrap token');
+    if (path === '/status') {
+      assert.ok(visible.includes(demoVault), 'status shows the clean Vault path');
+      assert.ok(visible.includes('Initialize starter Vault'), 'status shows the starter commit');
+    }
     if (path === first) {
       assert.equal(await evaluate("document.querySelector('h1').textContent"), 'Proposal 1 of 3');
-      assert.ok(await evaluate(`['pre.diff .add', 'pre.diff .del', 'button.approve', 'button.reject']
-        .every(s => document.querySelector(s)?.getBoundingClientRect().bottom <= innerHeight - 28)`));
+      assert.ok(await evaluate(`['.summary a[href="#file-0"]', 'pre.diff .add', 'pre.diff .del', 'button.approve', '.rejection summary']
+        .every(s => {
+          const rect = document.querySelector(s)?.getBoundingClientRect();
+          return rect?.height > 0 && rect.bottom <= innerHeight - 28;
+        }) && !document.querySelector('.rejection').open`));
     }
     const { data } = await call('Page.captureScreenshot', { format: 'png' });
     const png = stripPngMetadata(Buffer.from(data, 'base64'));
@@ -199,5 +198,4 @@ try {
   viewer?.stdin.end();
   await Promise.allSettled(exits);
   await rm(demoRoot, { recursive: true, force: true });
-  await rm(work, { recursive: true, force: true });
 }

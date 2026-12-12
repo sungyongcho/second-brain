@@ -25,7 +25,7 @@ projection from the files.
 
 Audit state is plain JSON under `<state_path>/audit/`: `settings.json` for the UI-writable
 overrides, `state.json` for the watermark, `runs/<run-id>.json` for bounded run history, `tmp/`
-for per-run provider files, `audit.lock` for the advisory lock that serializes runs, and
+for per-run provider files and staged timer requests, `audit.lock` for the advisory lock that serializes runs, and
 `settings.lock` for settings updates. The audit directory and those children are opened through
 pinned directory descriptors with `O_NOFOLLOW` name lookups, so replacing a component with a
 symlink cannot redirect reads or writes. Audit state is outside the SQLite databases and does not
@@ -38,12 +38,20 @@ terminates the child's process group at the configured timeout. The executable i
 provider API key: a built-in provider uses the authentication already configured for its CLI or
 local client, and a custom command comes only from `config.toml`. Each built-in provider connects
 to `second-brain mcp --profile audit`, which serves the read tools plus `propose` and omits
-`write` and `withdraw`. The child receives `SECOND_BRAIN_AUDIT=1`, so the write tool is
-mechanically gated and proposed fixes enter the same approval workflow as every other change.
+`write` and `withdraw`. The child receives `SECOND_BRAIN_AUDIT=1` and cannot commit through
+the write tool. Manual audits and strict mode force human review.
 
-A proposal created by that audit MCP server carries the run id as `audit_run_id` in the JSON
-`DiffManifest` stored in the existing `state.sqlite` proposal row. Attribution therefore needs no
-SQLite schema bump and `schema_version` remains `"1"`.
+Only the timer parent in normal mode creates `tmp/<run-id>-fixes.jsonl`. Submissions use the
+ordinary proposal judge. A gated request becomes one proposal; only `approval_not_needed`
+allows the request to be staged under the batch lock. The parent verifies the provider's exit
+and final report against both the attributed proposals and the batch, then runs a fresh,
+unapproved write turn for each staged request. The batch holds at most two requests and 1 MiB
+in total. It is not a pending queue and is never replayed by another run.
+
+The run record maps automatically applied request ids to Vault commit ids in `applied`. A
+proposal carries `audit_run_id` in the JSON `DiffManifest` in `state.sqlite`. Both commit
+paths add `Audit-Run-Id`; only the approval path adds `Approved` and `Proposal-Id`. Attribution
+needs no SQLite schema bump and `schema_version` remains `"1"`.
 
 `sb_core::organize` is the deterministic graph- and causality-aware organization analyzer. It
 uses the lexical index to group related sections and sibling notes. The index stores source

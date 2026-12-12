@@ -34,6 +34,7 @@ fn kinds(r: &sb_core::turn::Refusal, path: &str) -> BTreeSet<ApprovalKind> {
 fn proposed(out: &ProposeOutcome) -> &proposals::Proposed {
     match out {
         ProposeOutcome::Proposed(p) => p,
+        ProposeOutcome::Staged { .. } => panic!("ordinary proposals must not stage audit fixes"),
         ProposeOutcome::Refused(r) => panic!("refused: {:?} {} {:?}", r.code, r.detail, r.problems),
     }
 }

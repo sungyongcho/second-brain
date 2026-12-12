@@ -1,6 +1,6 @@
 //! HTML rendering: every dynamic string passes through [`escape`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sb_core::audit::{
     AuditRun, AuditSettings, AuditStatus, AuditWatermark, DetectedProvider, EFFORT_LEVELS,
@@ -8,7 +8,8 @@ use sb_core::audit::{
 };
 use sb_core::config::AuditProviderConfig;
 use sb_core::organize::{GroupKind, OrganizeReport, SplitStrategy};
-use sb_core::proposals::{Proposal, Tag};
+use sb_core::proposals::diff::MAX_ROWS;
+use sb_core::proposals::{MAX_DECISION_REASON_CHARS, Proposal, Tag};
 
 use crate::dashboard::{badge, parse_utc, time_tag};
 use crate::status::StatusReport;
@@ -89,9 +90,14 @@ fn page(title: &str, current: &str, body: &str, countdown: Countdown) -> String 
          <link rel=\"icon\" type=\"image/svg+xml\" href=\"/static/logo.svg\">\n\
          <link rel=\"stylesheet\" href=\"/static/app.css\">\n\
          <script src=\"/static/app.js\"></script>\n</head>\n<body>\n\
-         <header class=\"bar\"><span class=\"name\">Second Brain</span><nav>{}{}{}</nav>\
-         <span class=\"spacer\"></span>\
-         <button type=\"button\" id=\"theme-toggle\" aria-label=\"Toggle light or dark theme\">Theme</button>\
+         <header class=\"bar\"><span class=\"brand\"><img src=\"/static/logo.svg\" width=\"34\" height=\"34\" alt=\"\">\
+         <span class=\"name\">Second Brain</span></span><nav>{}{}{}</nav>\
+         <div class=\"view-controls\">\
+         <div id=\"viewer-zoom\" role=\"group\" aria-label=\"Content zoom\" hidden>\
+         <button type=\"button\" id=\"zoom-out\" aria-label=\"Zoom out\" title=\"Zoom out\">&minus;</button>\
+         <button type=\"button\" id=\"zoom-reset\" aria-label=\"Reset zoom to 100%\" title=\"Reset zoom\">100%</button>\
+         <button type=\"button\" id=\"zoom-in\" aria-label=\"Zoom in\" title=\"Zoom in\">+</button></div>\
+         <button type=\"button\" id=\"theme-toggle\" aria-label=\"Toggle light or dark theme\">Theme</button></div>\
          </header>\n<main>\n{notice}{body}\n</main>\n</body>\n</html>\n",
         link("/proposals", "Proposals"),
         link("/status", "Status"),
@@ -116,14 +122,14 @@ fn diff_block(proposal: &Proposal) -> String {
         return String::new();
     };
     let mut out = String::new();
-    for file in manifest.files() {
+    for (n, file) in manifest.files().iter().enumerate() {
         let kinds: String = file
             .kinds
             .iter()
             .map(|k| format!("<span>{}</span>", escape(k)))
             .collect();
         out.push_str(&format!(
-            "<h3 class=\"mono\">{}</h3><div class=\"kinds\">{kinds}</div><pre class=\"diff diff-wrap\">",
+            "<h3 class=\"mono\" id=\"file-{n}\">{}</h3><div class=\"kinds\">{kinds}</div><pre class=\"diff diff-wrap\">",
             escape(&file.title)
         ));
         for line in &file.lines {
@@ -142,6 +148,61 @@ fn diff_block(proposal: &Proposal) -> String {
         }
         out.push_str("</pre>");
     }
+    out
+}
+
+/// The at-a-glance block above the diff: what changes, then why it waits for review. Each row
+/// links to its file in the diff below.
+fn summary_block(proposal: &Proposal) -> String {
+    let Some(manifest) = &proposal.manifest else {
+        return String::new();
+    };
+    let summary = manifest.summary();
+    let mut out = format!(
+        "<div class=\"summary\"><h3>What changes</h3><p class=\"summary-head\">{}</p>",
+        escape(&summary.headline)
+    );
+    for note in &summary.notes {
+        out.push_str(&format!("<p class=\"meta\">{}</p>", escape(note)));
+    }
+    out.push_str("<ul>");
+    for (n, item) in summary.items.iter().take(MAX_ROWS).enumerate() {
+        out.push_str(&format!(
+            "<li><span class=\"act act-{}\">{}</span>\
+             <a class=\"mono\" href=\"#file-{n}\">{}</a>\
+             <span class=\"meta\">{}</span></li>",
+            item.action.to_ascii_lowercase(),
+            item.action,
+            escape(&item.subject()),
+            escape(&item.detail())
+        ));
+    }
+    if summary.items.len() > MAX_ROWS {
+        out.push_str(&format!(
+            "<li class=\"meta\">and {} more in the diff below</li>",
+            summary.items.len() - MAX_ROWS
+        ));
+    }
+    out.push_str("</ul>");
+    if !summary.reasons.is_empty() {
+        out.push_str("<h3>Why review is needed</h3><p class=\"meta\">This change set</p><ul>");
+        for reason in &summary.reasons {
+            let scope = reason.scope();
+            let scope = if scope.is_empty() {
+                String::new()
+            } else {
+                format!("<span class=\"meta mono\">{}</span>", escape(&scope))
+            };
+            out.push_str(&format!(
+                "<li><span class=\"reason\">{}</span>\
+                 <span class=\"kinds\"><span>{}</span></span>{scope}</li>",
+                reason.why,
+                escape(&reason.kind)
+            ));
+        }
+        out.push_str("</ul>");
+    }
+    out.push_str("</div>");
     out
 }
 
@@ -238,7 +299,14 @@ pub fn proposal_page(
     } else {
         ""
     };
-    let kinds = kinds(p);
+    // The summary names every approval kind with its reason; the bare list is the fallback
+    // for a proposal stored without a manifest.
+    let summary = summary_block(p);
+    let kinds = if summary.is_empty() {
+        format!("<div class=\"kinds\">{}</div>", kinds(p))
+    } else {
+        summary
+    };
     let id = escape(&p.request_id);
     let action = encode_segment(&p.request_id);
     body.push_str(&format!(
@@ -246,17 +314,28 @@ pub fn proposal_page(
              <p>{}</p>\
              <p class=\"meta\">Session <span class=\"mono\">{}</span> &middot; proposed {} \
              &middot; {} &middot; {}</p>\
-             <div class=\"kinds\">{kinds}</div>{control}{diff}\
+             {kinds}{control}{diff}\
              <div class=\"actions\">\
              <form method=\"post\" action=\"/proposals/{action}/approve\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <button type=\"submit\" class=\"approve\">Approve</button></form>\
-             <form method=\"post\" action=\"/proposals/{action}/reject\">\
+             <details class=\"rejection\">\
+             <summary><span>Reject&hellip;</span><span>Cancel</span></summary>\
+             <form method=\"post\" action=\"/proposals/{action}/reject\" autocomplete=\"off\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
-             <input type=\"text\" name=\"reason\" required maxlength=\"500\" \
-             placeholder=\"Reason for rejecting\" aria-label=\"Reason for rejecting\">\
-             <button type=\"submit\" class=\"reject\">Reject</button></form>\
-             </div></section>",
+             <label for=\"reject-reason\">Why reject this proposal?</label>\
+             <div class=\"reason-options\" role=\"group\" aria-label=\"Suggested reasons\" hidden>\
+             <button type=\"button\">Already covered</button>\
+             <button type=\"button\">Incorrect facts</button>\
+             <button type=\"button\">Needs evidence</button>\
+             <button type=\"button\">Out of scope</button></div>\
+             <div class=\"button-row\">\
+             <input type=\"text\" id=\"reject-reason\" name=\"reason\" required pattern=\".*\\S.*\" \
+             maxlength=\"{MAX_DECISION_REASON_CHARS}\" aria-describedby=\"reason-help\" \
+             placeholder=\"Enter a reason\">\
+             <button type=\"submit\" class=\"reject\">Confirm rejection</button></div>\
+             <span class=\"meta\" id=\"reason-help\">One line, up to {MAX_DECISION_REASON_CHARS} characters.</span>\
+             </form></details></div></section>",
         escape(&p.request_reason),
         escape(&p.session),
         age(now, p.created_at),
@@ -302,6 +381,7 @@ pub struct AuditView<'a> {
     pub effective: &'a PublicAuditSettings,
     pub active_providers: &'a [String],
     pub catalogs: &'a BTreeMap<String, ProviderCatalog>,
+    pub show_all_models: bool,
     pub models_refreshed_at: Option<&'a str>,
     pub auto_target: Option<&'a str>,
     pub configured_model: Option<&'a str>,
@@ -312,13 +392,38 @@ pub struct AuditView<'a> {
     pub configured_enabled_providers: bool,
     pub configured_organize: bool,
     pub watermark: &'a AuditWatermark,
-    pub runs: &'a [AuditRun],
+    pub runs: RunPage<'a>,
     pub unreadable_runs: &'a [String],
     pub last_error: Option<String>,
     pub proposal_states: &'a BTreeMap<String, String>,
     pub organize_report: Option<OrganizeReport>,
     pub running: bool,
     pub countdown: Countdown,
+}
+
+/// The status card always describes the newest run, even when browsing older pages.
+pub struct RunPage<'a> {
+    pub rows: &'a [AuditRun],
+    latest: Option<&'a AuditRun>,
+    total: usize,
+    number: usize,
+    pages: usize,
+}
+
+impl<'a> RunPage<'a> {
+    pub fn new(runs: &'a [AuditRun], requested: usize) -> Self {
+        const SIZE: usize = 5;
+        let pages = runs.len().div_ceil(SIZE).max(1);
+        let number = requested.clamp(1, pages);
+        let start = (number - 1) * SIZE;
+        Self {
+            rows: &runs[start..(start + SIZE).min(runs.len())],
+            latest: runs.first(),
+            total: runs.len(),
+            number,
+            pages,
+        }
+    }
 }
 
 fn option_tag(value: &str, label: &str, current: &str) -> String {
@@ -346,45 +451,25 @@ fn yes_no(value: bool) -> &'static str {
 
 fn split_strategy_name(strategy: SplitStrategy) -> &'static str {
     match strategy {
-        SplitStrategy::ExtractTopics => "extract_topics",
-        SplitStrategy::RuleParts => "rule_parts",
-        SplitStrategy::DelegateDetail => "delegate_detail",
-        SplitStrategy::ReviewWhole => "review_whole",
+        SplitStrategy::ExtractTopics => "Extract topics",
+        SplitStrategy::RuleParts => "Split rule",
+        SplitStrategy::DelegateDetail => "Move details",
+        SplitStrategy::ReviewWhole => "Review as a whole",
     }
 }
 
 fn group_kind_name(kind: GroupKind) -> &'static str {
     match kind {
-        GroupKind::ConsolidateFragments => "consolidate_fragments",
-        GroupKind::SubfolderCluster => "subfolder_cluster",
+        GroupKind::ConsolidateFragments => "Merge fragments",
+        GroupKind::SubfolderCluster => "Group in subfolder",
     }
-}
-
-fn joined_preview(items: impl Iterator<Item = String>, limit: usize) -> String {
-    let mut items = items.peekable();
-    if items.peek().is_none() {
-        return "—".to_owned();
-    }
-    let mut out = Vec::new();
-    let mut omitted = 0;
-    for item in items {
-        if out.len() < limit {
-            out.push(item);
-        } else {
-            omitted += 1;
-        }
-    }
-    if omitted > 0 {
-        out.push(format!("+{omitted} more"));
-    }
-    out.join("; ")
 }
 
 fn organize_section(report: Option<&OrganizeReport>) -> String {
     let mut out = String::from(
         "<section id=\"audit-organize\" class=\"card candidates\"><div class=\"ch\">\
          <h2>Structural organization candidates</h2>\
-         <span class=\"muted\">what an organizing audit may propose, read live</span></div>",
+         <span class=\"muted\">Live preview only. Expand a candidate to inspect the change.</span></div>",
     );
     let Some(report) = report else {
         out.push_str("<p class=\"empty\">Structural candidates are unavailable until the index is built.</p></section>");
@@ -396,74 +481,90 @@ fn organize_section(report: Option<&OrganizeReport>) -> String {
     }
     if !report.split_plans.is_empty() {
         out.push_str(&format!(
-            "<h3>Split candidates <span class=\"muted\">{}</span></h3><ol class=\"cands\">",
+            "<details class=\"candidate-set\"><summary>Split candidates <span class=\"chip\">{}</span></summary>\
+             <ol class=\"cands\">",
             report.split_plans.len()
         ));
         for plan in &report.split_plans {
-            let mut groups: String = plan
-                .proposed_groups
-                .iter()
-                .take(4)
-                .map(|group| {
-                    format!(
-                        "<li><b>{}</b> &rarr; <span class=\"mono\">{}</span> \
-                         <span class=\"muted\">{} chars &middot; headings: {}</span></li>",
-                        escape(&group.label),
-                        escape(&group.suggested_path),
-                        group.chars,
-                        escape(&group.headings.join(", "))
-                    )
-                })
-                .collect();
-            if plan.proposed_groups.len() > 4 {
+            let mut groups = String::new();
+            for group in &plan.proposed_groups {
                 groups.push_str(&format!(
-                    "<li class=\"muted\">+{} more</li>",
-                    plan.proposed_groups.len() - 4
+                    "<li><b>{}</b> <span class=\"muted\">{} chars</span>\
+                     <div class=\"mono\">&rarr; {}</div>",
+                    escape(&group.label),
+                    group.chars,
+                    escape(&group.suggested_path),
                 ));
+                if !group.headings.is_empty() && group.headings != [group.label.as_str()] {
+                    groups.push_str(&format!(
+                        "<p class=\"muted\">Headings: {}</p>",
+                        escape(&group.headings.join(", "))
+                    ));
+                }
+                if !group.inbound_anchor_callers.is_empty() {
+                    groups.push_str(&format!(
+                        "<details class=\"callers\"><summary>{}</summary><ul class=\"mono\">",
+                        count(
+                            group.inbound_anchor_callers.len(),
+                            "incoming link",
+                            "incoming links"
+                        ),
+                    ));
+                    for caller in &group.inbound_anchor_callers {
+                        groups.push_str(&format!(
+                            "<li>{}:{} #{}</li>",
+                            escape(&caller.source),
+                            caller.line,
+                            escape(&caller.anchor),
+                        ));
+                    }
+                    groups.push_str("</ul></details>");
+                }
+                groups.push_str("</li>");
             }
-            let callers = joined_preview(
-                plan.proposed_groups.iter().flat_map(|group| {
-                    group.inbound_anchor_callers.iter().map(|caller| {
-                        format!("{}:{} #{}", caller.source, caller.line, caller.anchor)
-                    })
-                }),
-                6,
-            );
+            let detail = if groups.is_empty() {
+                format!("<p class=\"reason\">{}</p>", escape(&plan.summary_hint))
+            } else {
+                format!("<ul class=\"groups\">{groups}</ul>")
+            };
             out.push_str(&format!(
-                "<li><div class=\"l1\"><span class=\"fn\">{}</span><span class=\"chip\">{} chars</span>\
-                 <span class=\"tag\">{}</span></div><ul class=\"groups\">{groups}</ul>\
-                 <p class=\"cap\">Anchor callers: {}</p></li>",
+                "<li><details><summary><span class=\"fn\">{}</span> <span class=\"tag\">{}</span> \
+                 <span class=\"muted\">{} chars &middot; {}</span></summary>{detail}</details></li>",
                 escape(&plan.path),
-                plan.chars,
                 split_strategy_name(plan.strategy),
-                escape(&callers),
+                plan.chars,
+                count(plan.proposed_groups.len(), "topic", "topics"),
             ));
         }
-        out.push_str("</ol>");
+        out.push_str("</ol></details>");
     }
     if !report.group_suggestions.is_empty() {
         out.push_str(&format!(
-            "<h3>Grouping candidates <span class=\"muted\">{}</span></h3><ol class=\"cands\">",
+            "<details class=\"candidate-set\"><summary>Grouping candidates <span class=\"chip\">{}</span></summary>\
+             <ol class=\"cands\">",
             report.group_suggestions.len()
         ));
         for group in &report.group_suggestions {
             let target = group
                 .suggested_folder
-                .clone()
-                .or_else(|| group.successor.clone())
-                .unwrap_or_else(|| "—".to_owned());
+                .as_deref()
+                .or(group.successor.as_deref())
+                .unwrap_or(&group.suggested_label);
             out.push_str(&format!(
-                "<li><div class=\"l1\"><span class=\"fn\">{}</span><span class=\"tag\">{}</span>\
-                 <span class=\"muted\">&rarr; <span class=\"mono\">{}</span></span></div>\
-                 <p class=\"reason\">{}</p><p class=\"cap mono\">{}</p></li>",
-                escape(&group.folder),
+                "<li><details><summary><span class=\"fn\">{}</span> <span class=\"tag\">{}</span> \
+                 <span class=\"muted\">{}</span></summary><p class=\"reason\">{}</p>\
+                 <ul class=\"groups mono\">",
+                escape(target),
                 group_kind_name(group.kind),
-                escape(&target),
+                count(group.members.len(), "file", "files"),
                 escape(&group.rationale),
-                escape(&group.members.join("; ")),
             ));
+            for member in &group.members {
+                out.push_str(&format!("<li>{}</li>", escape(member)));
+            }
+            out.push_str("</ul></details></li>");
         }
-        out.push_str("</ol>");
+        out.push_str("</ol></details>");
     }
     out.push_str("</section>");
     out
@@ -590,6 +691,33 @@ fn configured_defaults_for<'a>(
     }
 }
 
+// The catalogs put configured pins and primary models first, ahead of overflow versions.
+fn featured_models(catalog: &ProviderCatalog) -> Vec<&str> {
+    let mut families = BTreeSet::new();
+    catalog
+        .models
+        .iter()
+        .filter_map(|model| {
+            let id = model.id.as_str();
+            let mut key = id;
+            if catalog.provider_id == "claude-code" {
+                if model.label.starts_with(&format!("{id} -> ")) {
+                    return None;
+                }
+                if let Some((family, version)) = id
+                    .strip_prefix("claude-")
+                    .and_then(|name| name.split_once('-'))
+                    && version.starts_with(|c: char| c.is_ascii_digit())
+                {
+                    key = family;
+                }
+            }
+            families.insert(key).then_some(id)
+        })
+        .take(5)
+        .collect()
+}
+
 fn ui_catalog_json(view: &AuditView<'_>) -> String {
     let mut providers = BTreeMap::new();
     for (id, catalog) in view.catalogs {
@@ -613,6 +741,7 @@ fn ui_catalog_json(view: &AuditView<'_>) -> String {
                 "selectable": detected.is_some_and(|provider| provider.selectable),
                 "capabilities": &catalog.capabilities,
                 "models": &catalog.models,
+                "featured": featured_models(catalog),
                 "saved": saved,
                 "config_default": {
                     "model": config_default.and_then(|config| config.model.as_deref()),
@@ -697,7 +826,8 @@ fn model_select_options(
     catalog: Option<&ProviderCatalog>,
     config_default: Option<&str>,
     saved_model: Option<&str>,
-) -> String {
+    show_all: bool,
+) -> (String, bool) {
     let current = saved_model.unwrap_or("");
     let default_label = config_default.map_or_else(
         || "Provider default".to_owned(),
@@ -705,10 +835,17 @@ fn model_select_options(
     );
     let mut out = option_tag("", &default_label, current);
     let mut saved_is_discovered = false;
+    let mut has_more = false;
     if let Some(catalog) = catalog {
+        let featured = featured_models(catalog);
         for model in &catalog.models {
             if Some(model.id.as_str()) == saved_model {
                 saved_is_discovered = true;
+            } else if !featured.contains(&model.id.as_str()) {
+                has_more = true;
+                if !show_all {
+                    continue;
+                }
             }
             out.push_str(&option_tag(
                 &model.id,
@@ -721,7 +858,7 @@ fn model_select_options(
         out.push_str(&option_tag(model, &format!("{model} (saved)"), current));
     }
     out.push_str(&option_tag("__custom__", "Custom model ID…", current));
-    out
+    (out, has_more)
 }
 
 fn effort_select_options(levels: &[&str], saved_effort: Option<&str>) -> String {
@@ -840,7 +977,19 @@ fn audit_settings_section(view: &AuditView<'_>) -> String {
     let saved = saved_option_values(view.overrides, &provider_value);
     let config_defaults = configured_defaults_for(view, &provider_value, initial_target);
     let provider_options = provider_select_options(view, &provider_value);
-    let model_options = model_select_options(catalog, config_defaults.model, saved.model);
+    let (model_options, has_more) = model_select_options(
+        catalog,
+        config_defaults.model,
+        saved.model,
+        view.show_all_models,
+    );
+    let (toggle_text, toggle_href) = if view.show_all_models {
+        ("Show fewer", "/audit#audit-settings-form")
+    } else {
+        ("Show all models", "/audit?models=all#audit-settings")
+    };
+    let toggle_hidden = if has_more { "" } else { " hidden" };
+    let expanded = view.show_all_models;
 
     let all_levels: Vec<&str> = EFFORT_LEVELS.to_vec();
     let provider_levels: Vec<&str> = catalog.map_or_else(Vec::new, |catalog| {
@@ -914,7 +1063,7 @@ fn audit_settings_section(view: &AuditView<'_>) -> String {
     let mut organize_options = String::new();
     for (value, label) in [
         ("", default_label),
-        ("true", "Enabled (include split and grouping proposals)"),
+        ("true", "Enabled (include split and grouping candidates)"),
         ("false", "Disabled (factual drift only)"),
     ] {
         organize_options.push_str(&option_tag(value, label, organize_value));
@@ -940,15 +1089,22 @@ fn audit_settings_section(view: &AuditView<'_>) -> String {
         ..displayed_overrides
     };
     let help = provider_options_help(view, &provider_value, initial_target, catalog, saved);
+    let open = if view.show_all_models || view.notice.is_some() {
+        " open"
+    } else {
+        ""
+    };
     format!(
-        "<section id=\"audit-settings\" class=\"card\"><div class=\"ch\"><h2>Audit settings</h2>\
-         <span class=\"muted\">saved for the next run</span></div>\
+        "<section id=\"audit-settings\" class=\"card\"><details class=\"audit-panel\"{open}>\
+         <summary><h2>Audit settings <span class=\"muted\">Provider, model and coverage</span></h2></summary>\
          <form id=\"audit-settings-form\" method=\"post\" action=\"/audit/settings\" class=\"settings\" data-catalog=\"{}\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{}\">\
          <input type=\"hidden\" name=\"displayed\" value=\"{}\">\
          <fieldset class=\"fs\"><legend>Provider and model</legend>\
          <label>Provider <select name=\"provider\" id=\"audit-provider\">{}</select></label>\
-         <label>Model <select name=\"model\" id=\"audit-model\">{}</select></label>\
+         <div class=\"model-field\"><div><label for=\"audit-model\">Model</label>\
+         <a href=\"{toggle_href}\" id=\"model-list-toggle\" aria-controls=\"audit-model\" aria-expanded=\"{expanded}\"{toggle_hidden}>{toggle_text}</a></div>\
+         <select name=\"model\" id=\"audit-model\">{}</select></div>\
          <label id=\"audit-custom-model-row\" hidden>Custom model ID <input type=\"text\" name=\"custom_model\" id=\"audit-custom-model\" value=\"\" placeholder=\"Enter model ID\" maxlength=\"128\" disabled></label>\
          <label id=\"audit-effort-row\"{}>Effort <select name=\"effort\" id=\"audit-effort\"{}>{}</select></label>\
          <label id=\"audit-fast-row\"{}><span id=\"audit-fast-label\">Fast mode</span> <select name=\"fast\" id=\"audit-fast\"{}>{}</select></label>\
@@ -961,7 +1117,7 @@ fn audit_settings_section(view: &AuditView<'_>) -> String {
          </form>\
          <p class=\"cap\">Custom commands (<span class=\"mono\">[audit] command</span>), extra arguments \
          (<span class=\"mono\">extra_args</span>), and timeouts are configured in \
-         <span class=\"mono\">config.toml</span> only.</p></section>",
+         <span class=\"mono\">config.toml</span> only.</p></details></section>",
         escape(&ui_catalog_json(view)),
         escape(view.csrf),
         escape(&serde_json::to_string(&displayed).expect("audit settings serialize")),
@@ -1050,9 +1206,15 @@ fn audit_providers_section(view: &AuditView<'_>) -> String {
     } else {
         String::new()
     };
+    let active = view.active_providers.len();
+    let open = if active == 0 || view.notice.is_some() {
+        " open"
+    } else {
+        ""
+    };
     let mut out = format!(
-        "<section id=\"audit-providers\" class=\"card\"><div class=\"ch\"><h2>Audit providers</h2>\
-         <span class=\"muted\">tried in priority order</span></div>\
+        "<section id=\"audit-providers\" class=\"card\"><details class=\"audit-panel\"{open}>\
+         <summary><h2>Audit providers <span class=\"muted\">{active} active &middot; tried in priority order</span></h2></summary>\
          <div class=\"provider-toolbar\">\
          <span class=\"meta\">{}</span><span class=\"meta\">{}</span>\
          <form method=\"post\" action=\"/audit/providers/refresh\" class=\"inline-form\">\
@@ -1177,7 +1339,7 @@ fn audit_providers_section(view: &AuditView<'_>) -> String {
             escape(&models)
         ));
     }
-    out.push_str("</tbody></table></details></section>");
+    out.push_str("</tbody></table></details></details></section>");
     out
 }
 
@@ -1192,6 +1354,7 @@ fn run_badge(status: AuditStatus) -> String {
         AuditStatus::Running => ("warn", "running"),
         AuditStatus::SkippedUnchanged => ("off", "skipped: unchanged"),
         AuditStatus::Clean => ("ok", "clean"),
+        AuditStatus::Applied => ("ok", "applied"),
         AuditStatus::Proposed => ("acc", "proposed"),
         AuditStatus::Failed => ("bad", "failed"),
     };
@@ -1245,23 +1408,41 @@ fn run_proposals(view: &AuditView<'_>, run: &AuditRun) -> String {
 }
 
 fn runs_section(view: &AuditView<'_>) -> String {
+    let runs = &view.runs;
     let mut out = format!(
         "<section id=\"audit-runs\" class=\"card\"><div class=\"ch\"><h2>Recent audit runs</h2>\
-         <span class=\"muted\">{} &middot; times in <span data-tz>UTC</span></span></div>",
-        count(view.runs.len(), "run", "runs")
+         <span class=\"muted\">{} &middot; times in <span data-tz>UTC</span></span>",
+        count(runs.total, "run", "runs")
     );
+    if runs.pages > 1 {
+        let link = |label: &str, page: usize| {
+            if (1..=runs.pages).contains(&page) {
+                format!(r#"<a href="/audit?page={page}#audit-runs">{label}</a>"#)
+            } else {
+                format!(r#"<span aria-disabled="true">{label}</span>"#)
+            }
+        };
+        out.push_str(&format!(
+            r#"<nav class="run-pages" aria-label="Audit history">{}<span>Page {} of {}</span>{}</nav>"#,
+            link("Newer", runs.number - 1),
+            runs.number,
+            runs.pages,
+            link("Older", runs.number + 1),
+        ));
+    }
+    out.push_str("</div>");
     if !view.unreadable_runs.is_empty() {
         out.push_str(&format!(
             "<p class=\"error\" role=\"alert\">Unreadable run files skipped: {}</p>",
             escape(&view.unreadable_runs.join(", "))
         ));
     }
-    if view.runs.is_empty() {
+    if runs.rows.is_empty() {
         out.push_str("<p class=\"empty\">No audit runs recorded.</p></section>");
         return out;
     }
     out.push_str("<ol class=\"runs\">");
-    for run in view.runs {
+    for run in runs.rows {
         let detail = if run.status == AuditStatus::Failed {
             run.error.as_deref().unwrap_or(&run.summary)
         } else {
@@ -1295,9 +1476,18 @@ fn runs_section(view: &AuditView<'_>) -> String {
         let duration = run_duration(run)
             .map(|d| format!(" &middot; {d}"))
             .unwrap_or_default();
+        let mut receipts = String::new();
+        for (id, sha) in &run.applied {
+            receipts.push_str(&format!(
+                "<span>Applied <code>{}</code> at <code title=\"{}\">{}</code></span>",
+                escape(id),
+                escape(sha),
+                escape(&sha.chars().take(12).collect::<String>()),
+            ));
+        }
         out.push_str(&format!(
             "<li class=\"run\"><div class=\"r1\">{}{}<span class=\"muted\">{}{}{} &middot; {} scope</span>\
-             <span class=\"engine\">{}</span></div><div class=\"r2\"><span class=\"muted\">{}</span>{}</div>\
+             <span class=\"engine\">{}</span></div><div class=\"r2\"><span class=\"muted\">{}</span>{receipts}{}</div>\
              <p class=\"reason\">{}</p></li>",
             run_badge(run.status),
             utc_time(&run.started_at, "dhm"),
@@ -1332,7 +1522,7 @@ pub fn audit_page(view: AuditView<'_>) -> String {
         Some(false) => "disabled",
         None => "provider default",
     };
-    let last_run = view.runs.first();
+    let last_run = view.runs.latest;
     let pill = if view.running {
         r#"<span class="pill p-warn"><span class="dot"></span>Audit running</span>"#
     } else if last_run.is_some_and(|run| run.status == AuditStatus::Failed) {
@@ -1413,9 +1603,9 @@ pub fn audit_page(view: AuditView<'_>) -> String {
     let disabled = if view.running { " disabled" } else { "" };
     let full_scope = effective.scope == "full";
     let run_help = if full_scope {
-        "Full audits always invoke the selected provider to inspect the Vault and registered repositories."
+        "Full audits always invoke the selected provider to inspect the Vault and registered repositories. Manual runs send all fixes to Proposals for review."
     } else {
-        "Incremental audits skip provider invocation (zero quota) when neither the Vault, registered repositories, nor health findings changed since the last audit. Any proposed fixes appear in Proposals for your review."
+        "Incremental audits skip provider invocation (zero quota) when neither the Vault, registered repositories, nor health findings changed since the last audit. Manual runs send all fixes to Proposals for review."
     };
     let run_buttons = if full_scope {
         format!(
@@ -1429,10 +1619,11 @@ pub fn audit_page(view: AuditView<'_>) -> String {
     let last = last_run
         .map(|run| {
             format!(
-                "<div class=\"lastrun\"><span class=\"lbl\">Last run</span>{}{}<span class=\"muted\">{} &middot; {}</span></div>",
+                "<div class=\"lastrun\"><span class=\"lbl\">Last run</span>{}{}<span class=\"muted\">{} &middot; {} applied &middot; {}</span></div>",
                 run_badge(run.status),
                 utc_time(&run.started_at, "dhm"),
                 escape(&run.trigger),
+                run.applied.len(),
                 count(run.proposals_created.len(), "proposal", "proposals"),
             )
         })
@@ -1510,6 +1701,67 @@ mod tests {
             many.contains("&middot; 2 paths &middot; 0 inbound link rewrites</p>"),
             "{many}"
         );
+    }
+
+    #[test]
+    fn proposal_page_summarizes_the_change_before_the_diff() {
+        use sb_core::proposals::{DiffManifest, ExplicitChange};
+        let path = "Notes/<b>x</b>.md";
+        let mut p = proposal(1, 0);
+        p.approvals = [(path.to_owned(), vec!["rule_change".to_owned()])].into();
+        p.manifest = Some(DiffManifest {
+            version: 1,
+            request_id: "req-1".into(),
+            input_digest: String::new(),
+            reason: "Reason".into(),
+            observed: None,
+            sources: Vec::new(),
+            changes: vec![ExplicitChange {
+                kind: "put".into(),
+                path: path.into(),
+                to: None,
+                successor: None,
+                before_revision: Some("r1".into()),
+                before_text: Some("# <i>Top</i>\nold\n".into()),
+                after_revision: Some("r2".into()),
+                after_text: Some("# <i>Top</i>\nnew\x1b[2J\n".into()),
+                blanked: false,
+            }],
+            rewrites: Vec::new(),
+            paths: vec![path.into()],
+            approvals: p.approvals.clone(),
+            purge: None,
+            manual_review: false,
+            audit_run_id: None,
+        });
+        let queue = [p];
+        let html = proposal_page(&queue, 0, "t", 0.0, None, Countdown::Disabled);
+        let (summary, diff) = html.split_once("<pre class=\"diff").expect("a diff");
+        assert!(
+            summary
+                .contains("<h3>What changes</h3><p class=\"summary-head\">1 document updated</p>")
+                && summary.contains(
+                    "<span class=\"act act-update\">Update</span>\
+                     <a class=\"mono\" href=\"#file-0\">Notes/&lt;b&gt;x&lt;/b&gt;.md</a>\
+                     <span class=\"meta\">+1 -1 lines, in &lt;i&gt;Top&lt;/i&gt;</span>"
+                )
+                && summary.contains(
+                    "<h3>Why review is needed</h3><p class=\"meta\">This change set</p><ul>\
+                     <li><span class=\"reason\">changes a rule document</span>\
+                     <span class=\"kinds\"><span>rule_change</span></span>\
+                     <span class=\"meta mono\">Notes/&lt;b&gt;x&lt;/b&gt;.md</span></li>"
+                )
+                && summary.contains("id=\"file-0\""),
+            "{summary}"
+        );
+        // The exact diff and the decision forms follow, untouched and escaped.
+        assert!(
+            diff.contains("<span class=\"add\">+new\\x1b[2J</span>")
+                && diff.contains("action=\"/proposals/req-1/approve\"")
+                && diff.contains("action=\"/proposals/req-1/reject\""),
+            "{diff}"
+        );
+        assert!(!html.contains("<b>") && !html.contains("<i>") && !html.contains('\x1b'));
     }
 
     /// 2026-12-03T15:41:24Z.
@@ -1755,6 +2007,7 @@ mod tests {
             health_errors: 0,
             health_advisories: 0,
             proposals_created: vec!["proposal-1".to_owned()],
+            applied: BTreeMap::new(),
             summary: "One verified fix was proposed.".to_owned(),
             error: None,
         }
@@ -1823,6 +2076,7 @@ mod tests {
             effective,
             active_providers: &active_providers,
             catalogs: &catalogs,
+            show_all_models: false,
             models_refreshed_at: None,
             auto_target: None,
             configured_model: None,
@@ -1833,7 +2087,7 @@ mod tests {
             configured_enabled_providers: false,
             configured_organize: true,
             watermark,
-            runs,
+            runs: RunPage::new(runs, 1),
             unreadable_runs: extras.unreadable_runs,
             last_error: extras.last_error,
             proposal_states: extras.proposal_states,
@@ -1883,6 +2137,8 @@ mod tests {
         run.status = AuditStatus::Failed;
         run.summary = xss.to_owned();
         run.error = Some(xss.to_owned());
+        run.applied
+            .insert(format!("fix-{xss}"), format!("abcdef987654\"{xss}"));
         run.proposals_created = vec![format!("bad/{xss}")];
         let runs = vec![run];
         let watermark = AuditWatermark {
@@ -1906,6 +2162,9 @@ mod tests {
             "{page}"
         );
         assert!(page.contains("0123456789ab") && !page.contains("0123456789abc"));
+        assert!(page.contains("Applied <code>fix-&lt;script&gt;"));
+        assert!(page.contains("abcdef987654&quot;&lt;script&gt;"));
+        assert!(page.contains("1 applied") && !page.contains("/proposals/fix-"));
         assert!(!page.contains("style="), "{page}");
     }
 
@@ -2152,6 +2411,7 @@ mod tests {
             effective: &effective_audit(),
             active_providers: &active_providers,
             catalogs: &catalogs,
+            show_all_models: false,
             models_refreshed_at: None,
             auto_target: None,
             configured_model: None,
@@ -2162,7 +2422,7 @@ mod tests {
             configured_enabled_providers: false,
             configured_organize: true,
             watermark: &AuditWatermark::default(),
-            runs: &runs,
+            runs: RunPage::new(&runs, 1),
             unreadable_runs: &[],
             last_error: None,
             proposal_states: &states,
@@ -2178,7 +2438,7 @@ mod tests {
         assert!(page.contains("Grouping candidates"), "{page}");
         assert!(page.contains(r#"<select name="organize">"#), "{page}");
         assert!(
-            page.contains("Enabled (include split and grouping proposals)"),
+            page.contains("Enabled (include split and grouping candidates)"),
             "{page}"
         );
         assert!(page.contains("<dt>Organize</dt><dd>enabled</dd>"), "{page}");
@@ -2192,6 +2452,44 @@ mod tests {
             "{page}"
         );
         assert!(!page.contains("style="), "{page}");
+    }
+
+    #[test]
+    fn compact_models_keep_pins_and_the_saved_version_without_hiding_the_full_catalog() {
+        let models = [
+            ("pinned", "Pinned"),
+            ("claude-example-5-1", "Example 5.1"),
+            ("claude-example-5", "Example 5"),
+            ("claude-example-4", "Example 4"),
+            ("example", "example -> claude-example-5-1"),
+            ("claude-small-4", "Small 4"),
+        ]
+        .into_iter()
+        .map(|(id, label)| sb_core::audit::DiscoveredModel {
+            id: id.to_owned(),
+            label: label.to_owned(),
+            effort_levels: vec![],
+            supports_fast: None,
+            supports_ultracode: None,
+        })
+        .collect();
+        let catalog = catalog_with_models("claude-code", models);
+        let options = |saved, all| model_select_options(Some(&catalog), None, Some(saved), all);
+        let (short, more) = options("claude-example-4", false);
+        assert!(more);
+        assert!(short.contains("Pinned") && short.contains("Small 4"));
+        assert!(short.contains("Example 5.1") && !short.contains(r#"value="claude-example-5""#));
+        assert!(!short.contains(r#"value="example""#));
+        assert!(short.contains(r#"value="claude-example-4" selected"#));
+        let (expanded, _) = options("claude-example-4", true);
+        assert!(expanded.contains(r#"value="example""#));
+        assert!(expanded.contains(r#"value="claude-example-5""#));
+        assert!(expanded.contains(r#"value="claude-example-4" selected"#));
+        for all in [false, true] {
+            let (custom, _) = options("private/custom", all);
+            assert!(custom.contains(r#"value="private/custom" selected"#));
+            assert!(custom.contains(r#"value="__custom__""#));
+        }
     }
 
     #[test]
@@ -2226,6 +2524,7 @@ mod tests {
             effective: &effective,
             active_providers: &active_providers,
             catalogs: &catalogs,
+            show_all_models: false,
             models_refreshed_at: Some("2026-01-01T00:00:00Z"),
             auto_target: Some("codex"),
             configured_model: None,
@@ -2236,7 +2535,7 @@ mod tests {
             configured_enabled_providers: false,
             configured_organize: true,
             watermark: &AuditWatermark::default(),
-            runs: &[],
+            runs: RunPage::new(&[], 1),
             unreadable_runs: &[],
             last_error: None,
             proposal_states: &states,
@@ -2246,6 +2545,8 @@ mod tests {
         });
         for needle in [
             "<dt>Provider</dt><dd>auto -&gt; codex</dd>",
+            r#"<details class="audit-panel"><summary><h2>Audit settings "#,
+            r#"<details class="audit-panel"><summary><h2>Audit providers "#,
             "Auto (first available configured provider) — currently Provider codex (codex)",
             r#"<option value="model-one">Model One (model-one)</option>"#,
             r#"<label id="audit-fast-row">"#,
@@ -2295,6 +2596,7 @@ mod tests {
             effective: &effective,
             active_providers: &active_providers,
             catalogs: &catalogs,
+            show_all_models: false,
             models_refreshed_at: None,
             auto_target: None,
             configured_model: None,
@@ -2305,7 +2607,7 @@ mod tests {
             configured_enabled_providers: false,
             configured_organize: true,
             watermark: &AuditWatermark::default(),
-            runs: &[],
+            runs: RunPage::new(&[], 1),
             unreadable_runs: &[],
             last_error: None,
             proposal_states: &states,
@@ -2347,6 +2649,7 @@ mod tests {
             effective: &effective,
             active_providers: &active_providers,
             catalogs: &catalogs,
+            show_all_models: false,
             models_refreshed_at: None,
             auto_target: None,
             configured_model: None,
@@ -2357,7 +2660,7 @@ mod tests {
             configured_enabled_providers: false,
             configured_organize: true,
             watermark: &AuditWatermark::default(),
-            runs: &[],
+            runs: RunPage::new(&[], 1),
             unreadable_runs: &[],
             last_error: None,
             proposal_states: &states,
@@ -2400,6 +2703,7 @@ mod tests {
             effective: &effective,
             active_providers: &active_providers,
             catalogs: &catalogs,
+            show_all_models: false,
             models_refreshed_at: None,
             auto_target: None,
             configured_model: None,
@@ -2410,7 +2714,7 @@ mod tests {
             configured_enabled_providers: false,
             configured_organize: true,
             watermark: &AuditWatermark::default(),
-            runs: &[],
+            runs: RunPage::new(&[], 1),
             unreadable_runs: &[],
             last_error: None,
             proposal_states: &states,

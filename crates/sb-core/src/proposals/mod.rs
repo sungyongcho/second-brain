@@ -653,6 +653,11 @@ pub fn get(state: &Connection, id: &str) -> Result<Result<Proposal, Refusal>, St
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProposeOutcome {
     Proposed(Proposed),
+    /// An ungated timer fix awaiting the audit's verified terminal result, not an approval.
+    Staged {
+        request_id: String,
+        replayed: bool,
+    },
     Refused(Refusal),
 }
 
@@ -675,6 +680,15 @@ impl ProposeOutcome {
     pub fn to_json(&self) -> Json {
         match self {
             ProposeOutcome::Proposed(p) => serde_json::to_value(p).expect("a receipt serializes"),
+            ProposeOutcome::Staged {
+                request_id,
+                replayed,
+            } => json!({
+                "status": "staged",
+                "request_id": request_id,
+                "replayed": replayed,
+                "next_step": "List this request id in staged in the final audit result. The timer will validate it again before committing."
+            }),
             ProposeOutcome::Refused(r) => r.to_json(),
         }
     }
@@ -682,14 +696,14 @@ impl ProposeOutcome {
     pub fn proposed(&self) -> Option<&Proposed> {
         match self {
             ProposeOutcome::Proposed(p) => Some(p),
-            ProposeOutcome::Refused(_) => None,
+            ProposeOutcome::Staged { .. } | ProposeOutcome::Refused(_) => None,
         }
     }
 
     pub fn refused(&self) -> Option<&Refusal> {
         match self {
             ProposeOutcome::Refused(r) => Some(r),
-            ProposeOutcome::Proposed(_) => None,
+            ProposeOutcome::Staged { .. } | ProposeOutcome::Proposed(_) => None,
         }
     }
 }

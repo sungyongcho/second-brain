@@ -485,6 +485,11 @@ fn load_config(cli: &Cli) -> Result<Config, Failure> {
     if let Some(path) = &cli.config {
         return Ok(Config::load(path, &env)?.with_paths(vault.as_deref(), state.as_deref())?);
     }
+    // The audit parent exports both exact paths and its config. A bare child CLI must
+    // not lose that config's governance rules or notification hook to the path defaults.
+    if audit && let Some(path) = audit_env_path("SECOND_BRAIN_CONFIG")? {
+        return Ok(Config::load(&path, &env)?.with_paths(vault.as_deref(), state.as_deref())?);
+    }
     if let Some(vault) = &vault {
         return Ok(Config::from_paths(vault, state.as_deref(), &env)?);
     }
@@ -600,16 +605,20 @@ fn show_text(p: &proposals::Proposal, color: bool) -> String {
         proposals::escape_controls(&p.session),
         proposals::escape_controls(&p.request_reason)
     );
-    for (path, kinds) in &p.approvals {
-        out.push_str(&format!(
-            "Approval {}: {}\n",
-            proposals::escape_controls(path),
-            kinds.join(", ")
-        ));
-    }
-    out.push('\n');
     if let Some(m) = &p.manifest {
+        // What changes and why it waits for review, then the exact diff.
+        out.push_str(&m.summary().text());
+        out.push('\n');
         out.push_str(&m.render(color));
+    } else {
+        for (path, kinds) in &p.approvals {
+            out.push_str(&format!(
+                "Approval {}: {}\n",
+                proposals::escape_controls(path),
+                kinds.join(", ")
+            ));
+        }
+        out.push('\n');
     }
     if p.state == "pending" {
         out.push_str(&format!(

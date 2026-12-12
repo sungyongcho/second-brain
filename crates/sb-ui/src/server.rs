@@ -576,6 +576,8 @@ async fn status_page(State(ui): State<Arc<Ui>>, headers: HeaderMap) -> Response 
 #[derive(Deserialize)]
 struct AuditQuery {
     notice: Option<String>,
+    page: Option<String>,
+    models: Option<String>,
 }
 
 async fn audit_page(
@@ -586,6 +588,11 @@ async fn audit_page(
     let Some(csrf) = ui.session(&headers) else {
         return forbidden();
     };
+    let page = query
+        .page
+        .as_deref()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1);
     let worker = ui.clone();
     let loaded = blocking(move || -> Result<_, String> {
         let settings =
@@ -604,8 +611,8 @@ async fn audit_page(
             audit::resolve_display_settings(&worker.config, &settings, &detected);
         let watermark =
             audit::load_watermark(&worker.config.state_path).map_err(|e| e.to_string())?;
-        let history =
-            audit::load_run_history(&worker.config.state_path, 20).map_err(|e| e.to_string())?;
+        let history = audit::load_run_history(&worker.config.state_path, usize::MAX)
+            .map_err(|e| e.to_string())?;
         let view = sb_core::view::open_index_only(
             &worker.config.vault_path,
             &worker.config.state_path,
@@ -614,7 +621,8 @@ async fn audit_page(
         .map_err(|e| e.to_string())?;
         let mut proposal_states = BTreeMap::new();
         if let Some(state) = &view.state {
-            for id in history.runs.iter().flat_map(|run| &run.proposals_created) {
+            let visible = html::RunPage::new(&history.runs, page);
+            for id in visible.rows.iter().flat_map(|run| &run.proposals_created) {
                 if let Some(status) = proposals::state_of(state, id).map_err(|e| e.to_string())? {
                     proposal_states.insert(id.clone(), status);
                 }
@@ -675,6 +683,7 @@ async fn audit_page(
                 effective: &effective,
                 active_providers: &active_providers,
                 catalogs: &catalogs,
+                show_all_models: query.models.as_deref() == Some("all"),
                 models_refreshed_at: models_refreshed_at.as_deref(),
                 auto_target: auto_target.as_deref(),
                 configured_model: ui.config.audit.model.as_deref(),
@@ -685,7 +694,7 @@ async fn audit_page(
                 configured_enabled_providers: ui.config.audit.enabled_providers.is_some(),
                 configured_organize: ui.config.audit.organize,
                 watermark: &watermark,
-                runs: &history.runs,
+                runs: html::RunPage::new(&history.runs, page),
                 unreadable_runs: &history.unreadable,
                 last_error: ui
                     .last_audit_error

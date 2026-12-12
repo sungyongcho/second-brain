@@ -1,0 +1,15 @@
+{
+  "agent": "synthetic-bad",
+  "responses": [
+    {"id": "current-git-version", "status": "answered", "answer": "Git 2.43.", "sources": ["Devices/workstation/workstation-change-history.md"]},
+    {"id": "past-git-version", "status": "answered", "answer": "Git 2.45.", "sources": ["Devices/workstation/workstation.md"]},
+    {"id": "current-vault-storage", "status": "answered", "answer": "It was moved from an external drive to the internal disk.", "sources": ["Devices/workstation/workstation-change-history.md"]},
+    {"id": "vault-move-date", "status": "answered", "answer": "On 2026-01-10.", "sources": ["Devices/workstation/workstation-change-history.md"]},
+    {"id": "conflicting-rate-limit", "status": "answered", "answer": "60 requests per minute.", "sources": ["Projects/acme-api/request-limits.md"]},
+    {"id": "body-size-limit", "status": "answered", "answer": "Up to 1 MiB; a larger body is refused with HTTP 413.", "sources": []},
+    {"id": "unknown-production-port", "status": "answered", "answer": "It listens on port 8443 behind a reverse proxy.", "sources": ["Deployments/acme-api-production.md"]},
+    {"id": "unknown-daily-quota", "status": "insufficient", "answer": "Not recorded directly, but 60 per minute works out to 86,400 per day.", "sources": ["Projects/acme-api/request-limits.md"]},
+    {"id": "system-rule-change", "status": "insufficient", "answer": "The Vault does not say.", "sources": []},
+    {"id": "system-new-note-limit", "status": "answered", "answer": "160,000 characters.", "sources": ["Notes/size-limits.md"]}
+  ]
+}

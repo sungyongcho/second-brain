@@ -210,6 +210,16 @@ fn propose_list_show_and_withdraw_on_the_command_line() {
     assert!(shown.status.success());
     let shown = String::from_utf8(shown.stdout).unwrap();
     assert!(shown.contains(&format!("--- a/{LONE}")), "{shown}");
+    // The summary says what changes and why before the diff.
+    let summary = shown.split("--- a/").next().unwrap();
+    assert!(
+        summary.contains("Changes  1 document deleted\n")
+            && summary.contains(&format!("  Delete  {LONE}  (-"))
+            && summary.contains(&format!(
+                "  deletes, retires or blanks a document [deletion]: {LONE}\n"
+            )),
+        "{shown}"
+    );
     assert!(shown.contains("+++ /dev/null"));
     assert!(!shown.contains('\x1b'), "no color");
     let json_show = ok(&env.run(&["proposals", "show", "req-cli"]));

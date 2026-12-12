@@ -515,7 +515,7 @@ impl Approval {
 }
 
 /// The trailer keys every Core commit may carry.
-pub const TRAILER_KEYS: [&str; 12] = [
+pub const TRAILER_KEYS: [&str; 13] = [
     "Request-Id",
     "Input-Digest",
     "Session",
@@ -526,6 +526,7 @@ pub const TRAILER_KEYS: [&str; 12] = [
     "Retired",
     "Approved",
     "Proposal-Id",
+    "Audit-Run-Id",
     RECORD_SKIP,
     ACKNOWLEDGED,
 ];
@@ -552,6 +553,7 @@ pub fn commit_trailers(
     digest: &str,
     session: &str,
     approval: Option<&Approval>,
+    audit_run_id: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut t: Vec<(String, String)> = vec![
         ("Request-Id".into(), request.request_id.clone()),
@@ -586,6 +588,9 @@ pub fn commit_trailers(
         if let Some(id) = &approval.proposal_id {
             t.push(("Proposal-Id".into(), id.clone()));
         }
+    }
+    if let Some(id) = audit_run_id {
+        t.push(("Audit-Run-Id".into(), id.to_owned()));
     }
     t
 }
@@ -670,7 +675,7 @@ mod tests {
             kinds: BTreeMap::new(),
             rewritten: vec![],
         };
-        let mut t = commit_trailers(&r, &"a".repeat(64), "s", Some(&approval));
+        let mut t = commit_trailers(&r, &"a".repeat(64), "s", Some(&approval), Some("run-1"));
         let acknowledged = Acknowledgement {
             repository: "/srv/my projects/acme".into(),
             commit: "c".repeat(40),

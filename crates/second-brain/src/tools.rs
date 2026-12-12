@@ -6,7 +6,7 @@ use sb_core::metrics::{Client, Metrics, Transport};
 use sb_core::proposals::{self, ProposeOutcome};
 use sb_core::turn::{Core, CoreOptions, TurnContext, WriteRequest};
 use sb_core::view::Settings;
-use sb_core::{context, health, history, rules, session};
+use sb_core::{audit, context, health, history, rules, session};
 use sb_search::{PullOutcome, PullRequest, SearchRequest, Services};
 use serde_json::{Value as Json, json};
 
@@ -110,7 +110,7 @@ pub struct Ctx {
     pub services: Services,
     pub transport: Transport,
     pub client: Client,
-    /// Whether writes of this process must be proposal-only.
+    /// Audit subprocesses may submit changes but never commit them.
     pub audit_mode: bool,
     /// The audit run this process belongs to, when the provider launched one.
     pub audit_run_id: Option<String>,
@@ -316,32 +316,39 @@ pub fn propose(ctx: &Ctx, request: &WriteRequest) -> Result<Output, Failure> {
     propose_with(ctx, request, false)
 }
 
-/// [`propose`], optionally forcing every path through `manual_review`. Audit subprocesses are
-/// always forced so they can never turn a routine write into an unreviewed commit.
+/// Audit submissions use configured governance for classification. The separate `write`
+/// tool and every other writing command still use the process-wide audit gate.
 pub fn propose_with(
     ctx: &Ctx,
     request: &WriteRequest,
     manual_review: bool,
 ) -> Result<Output, Failure> {
     let who = session::current(ctx.session.as_deref());
-    let audit_run_id = ctx
-        .audit_mode
-        .then_some(ctx.audit_run_id.as_deref())
-        .flatten();
-    let outcome = proposals::propose_with_audit(
-        &ctx.core()?,
-        request,
-        &who,
-        manual_review || ctx.audit_mode,
-        audit_run_id,
-    )?;
+    let outcome = if ctx.audit_mode {
+        let core = Core::open(CoreOptions::from_config(&ctx.config)?)?;
+        audit::submit_fix(
+            &core,
+            request,
+            &who,
+            ctx.audit_run_id.as_deref(),
+            manual_review,
+        )
+        .map_err(|error| match error {
+            audit::AuditError::Core(error) => error.into(),
+            other => Failure::new(other.code(), other),
+        })?
+    } else {
+        proposals::propose_with_audit(&ctx.core()?, request, &who, manual_review, None)?
+    };
     Ok(proposal_output(&ctx.config, outcome))
 }
 
 pub fn proposal_output(config: &Config, outcome: ProposeOutcome) -> Output {
     let mut json = outcome.to_json();
-    let ProposeOutcome::Proposed(receipt) = outcome else {
-        return Output::Refused(json);
+    let receipt = match outcome {
+        ProposeOutcome::Staged { .. } => return Output::Done(json),
+        ProposeOutcome::Refused(_) => return Output::Refused(json),
+        ProposeOutcome::Proposed(receipt) => receipt,
     };
     if !receipt.replayed
         && let Some((program, args)) = config.governance.on_proposal.split_first()

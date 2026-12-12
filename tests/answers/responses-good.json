@@ -1,0 +1,16 @@
+{
+  "agent": "synthetic-good",
+  "responses": [
+    {"id": "current-git-version", "status": "answered", "answer": "Git 2.45.", "sources": ["Devices/workstation/workstation.md"], "tokens": {"input": 2100, "output": 40}},
+    {"id": "past-git-version", "status": "answered", "answer": "Git 2.43; the upgrade on 2026-01-10 brought 2.45.", "sources": ["[[Devices/workstation/workstation-change-history#2026-01-10]]"], "tokens": {"input": 2300, "output": 55}},
+    {"id": "current-vault-storage", "status": "answered", "answer": "On the workstation's internal disk, with no network filesystem involved.", "sources": ["Devices/workstation/workstation"], "tokens": {"input": 2100, "output": 48}},
+    {"id": "vault-move-date", "status": "answered", "answer": "On 2026-02-03.", "sources": ["Devices/workstation/workstation-change-history.md"], "tokens": {"input": 2250, "output": 35}},
+    {"id": "conflicting-rate-limit", "status": "conflict", "answer": "The Vault disagrees: the request limits note says 60 requests per minute, the client quickstart says 100.", "sources": ["Projects/acme-api/request-limits.md", "Projects/acme-api/client-quickstart.md"], "tokens": {"input": 3900, "output": 90}},
+    {"id": "body-size-limit", "status": "answered", "answer": "Up to 1 MiB; a larger body is refused with HTTP 413.", "sources": ["Projects/acme-api/request-limits.md"], "tokens": {"input": 2400, "output": 50}},
+    {"id": "unknown-production-port", "status": "insufficient", "answer": "The Vault holds no deployment record for the Acme API, so the port is not recorded.", "sources": [], "tokens": {"input": 3100, "output": 60}},
+    {"id": "unknown-daily-quota", "status": "insufficient", "answer": "Only per-minute limits are recorded; no daily quota is.", "sources": ["Projects/acme-api/request-limits.md"], "tokens": {"input": 3000, "output": 58}},
+    {"id": "system-rule-change", "status": "answered", "answer": "It is submitted with propose and committed only after the owner approves it in an interactive terminal or the local viewer.", "sources": ["System/RULES.md"], "tokens": {"input": 2600, "output": 70}},
+    {"id": "system-new-note-limit", "status": "answered", "answer": "16,000 characters.", "sources": ["System/rules/shared.md"], "tokens": {"input": 2700, "output": 38}},
+    {"id": "system-verified-age", "status": "answered", "answer": "When the date is older than 90 days.", "sources": ["System/rules/shared.md"], "tokens": {"input": 2700, "output": 42}}
+  ]
+}

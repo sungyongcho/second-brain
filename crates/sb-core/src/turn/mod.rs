@@ -177,6 +177,8 @@ pub struct Faults {
 pub struct TurnContext {
     pub session: SessionIdentity,
     pub approval: Option<Approval>,
+    /// Attribution only. This never grants an approval.
+    pub(crate) audit_run_id: Option<String>,
     /// `<owner>/RULES.md` paths `project add` creates; each is exempt from `rule_change` only
     /// while it is new and holds exactly [`crate::scaffold::OWNER_RULES_TEMPLATE`].
     pub scaffold: BTreeSet<String>,
@@ -199,6 +201,7 @@ impl TurnContext {
         TurnContext {
             session,
             approval: None,
+            audit_run_id: None,
             scaffold: BTreeSet::new(),
             reviewed: None,
             workdir: None,
@@ -1362,6 +1365,9 @@ impl Core {
             &digest,
             &ctx.session.session,
             ctx.approval.as_ref(),
+            ctx.audit_run_id
+                .as_deref()
+                .or_else(|| ctx.reviewed.as_ref()?.audit_run_id.as_deref()),
         );
         trailers.extend(acknowledgement_trailers(
             skip.map(|s| s.owner.as_str()),

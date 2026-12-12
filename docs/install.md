@@ -3,6 +3,10 @@
 The [quick start](../README.md#quick-start) has the install command for each platform. This page
 holds what does not fit there.
 
+If you already run `audit run --trigger timer`, read the
+[Release 11 upgrade notes](releases/r11.md#moving-from-release-10) before replacing the binary.
+Routine fixes can now be committed automatically.
+
 ## Release binaries
 
 Each release attaches one archive for each platform. An archive holds `second-brain`, `second-brain.svg`,
@@ -63,7 +67,7 @@ Rust 1.89 or newer builds it:
 cargo install --git https://github.com/sungyongcho/second-brain --locked second-brain
 ```
 
-Add `--tag r10` to build a release instead of the newest commit. The attached binaries are the
+Add `--tag r11` to build a release instead of the newest commit. The attached binaries are the
 default build; the optional vector lane needs a build with `--features embed` (see
 [Requirements](../README.md#requirements)). From a checkout,
 `cargo install --path crates/second-brain --locked` installs the same binary.

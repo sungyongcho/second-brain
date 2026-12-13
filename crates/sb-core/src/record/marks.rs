@@ -5,8 +5,8 @@
 //! `meta.acknowledged_through` names the Vault commit the rows are complete through.
 //!
 //! - A write turn's step 11 inserts the rows of its commit and moves the checkpoint in the
-//!   transaction that writes the ledger row ([`insert`], [`set_checkpoint`]).
-//! - Recovery brings the cache to `HEAD` under the writer lock ([`sync`]): nothing when the
+//!   transaction that writes the ledger row (`insert`, `set_checkpoint`).
+//! - Recovery brings the cache to `HEAD` under the writer lock (`sync`): nothing when the
 //!   checkpoint is `HEAD`; the trailers of `checkpoint..HEAD` when the checkpoint is an
 //!   ancestor of `HEAD`; otherwise, and whenever a rebuild is asked for, every row is dropped
 //!   and the whole first-parent history is read again.
@@ -232,7 +232,7 @@ pub fn cached_reasons(state: &Connection, cutoff: i64) -> rusqlite::Result<Vec<M
     rows.collect()
 }
 
-/// What [`sync`] did.
+/// What `sync` did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Synced {
     /// Whether every row was dropped and read again from the history.

@@ -180,6 +180,7 @@ pub fn search_vault(
     #[cfg(not(feature = "embed"))]
     let _ = config;
     let view = view::open_live(opts)?;
+    let _snapshot = view.read_snapshot()?;
     let conn = view.search()?;
     #[allow(unused_mut)]
     let mut ctx = RankContext::with_graph(&services.graph);
@@ -192,7 +193,7 @@ pub fn search_vault(
         });
     }
     let mut response = rank(conn, req, &ctx)?;
-    response.index_stale = view.index.index_stale;
+    response.index_stale = view.observed_index()?.index_stale;
     Ok(response)
 }
 

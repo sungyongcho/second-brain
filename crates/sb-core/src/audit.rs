@@ -10,6 +10,10 @@
 //! the incremental watermark, `runs/<run-id>.json` for bounded history, `tmp/` for per-run
 //! provider configuration and staged requests, and `audit.lock` for a non-blocking exclusive `flock`.
 
+mod conflicts;
+mod guard;
+mod maintenance;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::CString;
 use std::fs::{self, File};
@@ -31,20 +35,27 @@ use sha2::{Digest, Sha256};
 use crate::config::{Config, ConfigError};
 use crate::documents::time::Date;
 use crate::git::Hooks;
-use crate::health::HealthReport;
+use crate::health::{Finding, HealthReport};
+use crate::index;
+use crate::organize::brief;
 use crate::proposals::{self, ProposeOutcome};
 use crate::record::registry;
 use crate::session;
-use crate::storage::{self, Db, StorageError};
+use crate::storage::StorageError;
 use crate::turn::{
     Core, CoreError, CoreOptions, Outcome, Refusal, RefusalCode, TurnContext, WriteRequest,
 };
 use crate::view::{self, Settings};
 
+pub(crate) use self::guard::timer_refusal;
+pub use self::maintenance::{Counts as HealthCounts, Maintenance};
 pub use crate::config::{
     validate_audit_effort, validate_audit_model, validate_audit_provider, validate_audit_scope,
     validate_concrete_audit_provider, validate_provider_options,
 };
+
+/// One repair contract for the provider prompt and the audit MCP profile.
+pub const AGENT_INSTRUCTIONS: &str = include_str!("audit/agent.md");
 
 /// Built-in provider ids in `auto` priority order.
 pub const BUILTIN_PROVIDERS: [&str; 5] =
@@ -106,7 +117,7 @@ pub fn provider_capabilities(provider: &str) -> Option<ProviderCapabilities> {
 const DIR_MODE: libc::mode_t = 0o700;
 const FILE_MODE: libc::mode_t = 0o600;
 const OUTPUT_CAP: usize = 1024 * 1024;
-const MAX_STAGED_FIXES: usize = 2;
+pub(crate) const MAX_STAGED_FIXES: usize = 2;
 const MODEL_FILE_CAP: usize = 8 * 1024 * 1024;
 const MODEL_CATALOG_CAP: usize = 250;
 const SUMMARY_CHARS: usize = 4000;
@@ -963,6 +974,10 @@ pub struct AuditWatermark {
     pub last_vault_head: Option<String>,
     pub last_repo_heads: BTreeMap<String, String>,
     pub last_fingerprint: Option<String>,
+    /// Kept independently of run history: skipped and manual runs can evict the last timer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_timer_day: Option<String>,
+    pub next_timer_page: usize,
 }
 
 /// Loads `<state_path>/audit/state.json`; a missing file means no completed baseline.
@@ -1035,6 +1050,8 @@ pub struct AuditRun {
     pub changed_repos: usize,
     pub health_errors: usize,
     pub health_advisories: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance: Option<Maintenance>,
     pub proposals_created: Vec<String>,
     /// Automatically applied request ids and their Vault commits, never approval receipts.
     #[serde(default)]
@@ -2774,7 +2791,7 @@ fn mcp_json(spec: &AuditMcpSpec) -> Json {
     })
 }
 
-const AUDIT_MCP_TOOLS: [&str; 8] = [
+const AUDIT_MCP_TOOLS: [&str; 9] = [
     "mcp__second-brain__search_vault",
     "mcp__second-brain__list_documents",
     "mcp__second-brain__pull_note",
@@ -2782,6 +2799,7 @@ const AUDIT_MCP_TOOLS: [&str; 8] = [
     "mcp__second-brain__rules",
     "mcp__second-brain__history",
     "mcp__second-brain__health",
+    "mcp__second-brain__evidence",
     "mcp__second-brain__propose",
 ];
 
@@ -3346,13 +3364,67 @@ fn fingerprint_of(
 }
 
 struct Scan {
+    day: Date,
     vault_head: String,
     repo_heads: BTreeMap<String, String>,
+    repositories: Vec<registry::Claim>,
     health: HealthReport,
     health_digest: String,
+    pending: BTreeSet<String>,
+    timer_page: Option<usize>,
     organize_report: crate::organize::OrganizeReport,
     organization: crate::organize::PromptSection,
     fingerprint: String,
+}
+
+impl Scan {
+    fn current(&self) -> bool {
+        let index = &self.health.index;
+        index.index_ready && !index.index_stale && index.indexed_commit == self.vault_head
+    }
+
+    fn complete_excerpt(&self) -> bool {
+        self.organization.complete
+            && self.health.errors.len() + self.health.advisories.len() <= maintenance::HEALTH_LIMIT
+    }
+
+    fn repairs_only(&self, watermark: &AuditWatermark, scope: &str) -> bool {
+        self.timer_page.is_some()
+            && scope == "incremental"
+            && watermark.last_vault_head.as_ref() == Some(&self.vault_head)
+            && watermark.last_repo_heads == self.repo_heads
+    }
+}
+
+/// The parent supplies this from its own read snapshot, not from provider-controlled receipts.
+#[derive(Debug, Clone)]
+pub(crate) struct TimerBasis {
+    pub run_id: String,
+    pub policy: TimerPolicy,
+    index: view::IndexStatus,
+    day: Date,
+    repo_heads: BTreeMap<String, String>,
+}
+
+impl TimerBasis {
+    /// Called after recovery and refresh under the writer lock. A revision on the target
+    /// alone doesn't protect the other side of a conflict or an inbound link caller.
+    pub(crate) fn current(
+        &self,
+        search: &rusqlite::Connection,
+        head: &str,
+    ) -> Result<bool, StorageError> {
+        Ok(self.index.indexed_commit == head
+            && index::meta(search, "index_epoch")?.as_ref() == Some(&self.index.index_epoch)
+            && index::meta(search, "index_generation")?.and_then(|v| v.parse().ok())
+                == Some(self.index.index_generation)
+            && self.day == Date::utc(session::now())
+            && self.repo_heads.iter().all(|(path, expected)| {
+                git_commit(Path::new(path), "HEAD")
+                    .as_ref()
+                    .is_ok_and(|head| head == expected)
+            }))
+    }
 }
 
 fn collect_scan(
@@ -3361,14 +3433,19 @@ fn collect_scan(
     opts: &CoreOptions,
     dry_run: bool,
     organize_enabled: bool,
+    timer_page: Option<usize>,
 ) -> Result<Scan, AuditError> {
+    let view = if dry_run {
+        view::open_index_only(&config.vault_path, &config.state_path, opts.proc.clone())?
+    } else {
+        view::open_live(opts)?
+    };
+    let _snapshot = view.read_snapshot().map_err(view::QueryError::from)?;
     let vault_head = core.repo().head()?;
     let mut repo_heads = BTreeMap::new();
-    if let Some(id) = view::stored_vault_id(core.repo().common_dir())
-        && config.state_path.join(Db::Search.file_name()).is_file()
-        && let Ok(search) = storage::open_read_only(&config.state_path, Db::Search, &id)
-        && let Ok(claims) = registry::claims_of_index(&search)
-    {
+    let mut repositories = Vec::new();
+    if let Ok(search) = view.search() {
+        let claims = registry::claims_of_index(search).map_err(StorageError::from)?;
         for claim in registry::registered(&claims, &config.vault_path) {
             if repo_heads.contains_key(&claim.repository) {
                 continue;
@@ -3376,31 +3453,27 @@ fn collect_scan(
             if let Ok(head) = git_commit(Path::new(&claim.repository), "HEAD")
                 && !head.is_empty()
             {
-                repo_heads.insert(claim.repository, head);
+                repo_heads.insert(claim.repository.clone(), head);
+                repositories.push(claim);
             }
         }
     }
 
-    let view = if dry_run {
-        view::open_index_only(&config.vault_path, &config.state_path, opts.proc.clone())?
-    } else {
-        view::open_live(opts)?
-    };
-    let _snapshot = view.read_snapshot().map_err(view::QueryError::from)?;
+    let now = session::now();
     let settings = Settings::from_config(config);
-    let mut followups = view.live_followups(settings.followup_ttl_days, session::now())?;
+    let mut followups = view.live_followups(settings.followup_ttl_days, now)?;
+    let mut pending = BTreeSet::new();
     if let Some(state) = view.state.as_ref() {
-        let audit_ids = crate::proposals::audit_pending_request_ids(state)?;
-        followups.retain(|f| !audit_ids.contains(&f.request_id));
+        if !followups.is_empty() {
+            let audit_ids = proposals::audit_pending_request_ids(state)?;
+            followups.retain(|f| !audit_ids.contains(&f.request_id));
+        }
+        if timer_page.is_some() {
+            pending = proposals::pending_paths(state)?;
+        }
     }
-    let health = crate::health::report_with_followups(
-        &view,
-        &settings,
-        None,
-        session::now(),
-        Some(&followups),
-        false,
-    )?;
+    let health =
+        crate::health::report_with_followups(&view, &settings, None, now, Some(&followups), false)?;
     let mut rows = Vec::new();
     for (severity, finding) in health
         .errors
@@ -3419,12 +3492,10 @@ fn collect_scan(
     let rows_json = serde_json::to_string(&rows).expect("health rows serialize");
     let health_digest = sha256_hex(rows_json.as_bytes());
     let organize_report = if organize_enabled {
+        let mut options = crate::organize::OrganizeOptions::from_settings(&settings);
+        options.include_near_limit = timer_page.is_some();
         match view.search() {
-            Ok(search) => crate::organize::analyze_vault(
-                search,
-                crate::organize::OrganizeOptions::from_settings(&settings),
-                None,
-            )?,
+            Ok(search) => crate::organize::analyze_vault(search, options, None)?,
             Err(view::QueryError::IndexNotReady) => crate::organize::OrganizeReport::default(),
             Err(error) => return Err(error.into()),
         }
@@ -3440,11 +3511,18 @@ fn collect_scan(
         organize_digest.as_deref(),
     );
     Ok(Scan {
+        day: Date::utc(now),
         vault_head,
         repo_heads,
+        repositories,
         health,
         health_digest,
-        organization: crate::organize::render_prompt_section(&organize_report),
+        pending,
+        timer_page,
+        organization: match timer_page {
+            Some(page) => crate::organize::render_prompt_page(&organize_report, page),
+            None => crate::organize::render_prompt_section(&organize_report),
+        },
         organize_report,
         fingerprint,
     })
@@ -3568,11 +3646,11 @@ fn collect_vault_delta(
         out.push_str(&format!(
             "- {} {}\n",
             &commit.id[..12.min(commit.id.len())],
-            commit.subject
+            brief(&commit.subject, 360)
         ));
         for path in commit.paths.iter().take(40) {
             paths.insert(path.clone());
-            out.push_str(&format!("  {path}\n"));
+            out.push_str(&format!("  {}\n", brief(path, 360)));
         }
         if commit.paths.len() > 40 {
             out.push_str(&format!(
@@ -3602,8 +3680,55 @@ fn parse_repo_log(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Leave the untrusted claims out of the prompt. A single shared paragraph can span
+/// arbitrarily many documents, so bound each row as well as the number of rows.
+fn health_excerpt(
+    errors: &[Finding],
+    advisories: &[Finding],
+    page: usize,
+    pending: &BTreeSet<String>,
+) -> String {
+    let mut text = String::new();
+    for (i, (severity, finding)) in maintenance::findings(errors, advisories, page).enumerate() {
+        if i == maintenance::HEALTH_LIMIT {
+            text.push_str("- ... read health for the remaining findings\n");
+            break;
+        }
+        let code = finding.code.as_deref().unwrap_or(&finding.kind);
+        let detail = match code {
+            "evidence_conflict" => {
+                "Compare evidence (view: current) in the default scope and separately in \
+                 area System. A disagreement across scopes need not appear in either queue."
+            }
+            "open_question" => "Read evidence (view: queue) in the listed scope.",
+            "shared_paragraph" => "Read health for all locations; keep one owner and link to it.",
+            _ => &finding.detail,
+        };
+        let wait = if finding.paths.iter().any(|p| pending.contains(p)) {
+            " [pending review; do not resubmit]"
+        } else {
+            ""
+        };
+        let bounded = |s: &str| {
+            let mut line = brief(s, 360);
+            if s.chars().nth(360).is_some() {
+                line.push_str(" (read health)");
+            }
+            line
+        };
+        text.push_str(&format!(
+            "- {severity} {code}{wait} [{}]: {}\n",
+            bounded(&finding.paths.join(", ")),
+            bounded(detail)
+        ));
+    }
+    if text.is_empty() {
+        text.push_str("No current health findings.\n");
+    }
+    text
+}
+
 fn collect_delta(
-    config: &Config,
     core: &Core,
     scan: &Scan,
     watermark: &AuditWatermark,
@@ -3615,107 +3740,86 @@ fn collect_delta(
     let mut changed_repos = 0;
     let mut covered_repo_heads = BTreeMap::new();
     let mut repos_complete = true;
-    if let Some(id) = view::stored_vault_id(core.repo().common_dir())
-        && config.state_path.join(Db::Search.file_name()).is_file()
-        && let Ok(search) = storage::open_read_only(&config.state_path, Db::Search, &id)
-        && let Ok(claims) = registry::claims_of_index(&search)
-    {
-        let mut seen = BTreeSet::new();
-        for claim in registry::registered(&claims, &config.vault_path) {
-            if !seen.insert(claim.repository.clone()) {
-                continue;
-            }
-            let Some(head) = scan.repo_heads.get(&claim.repository) else {
-                continue;
-            };
-            let repository = Path::new(&claim.repository);
-            let old = watermark.last_repo_heads.get(&claim.repository);
-            let ranged = scope == "incremental"
-                && old.is_some_and(|old| git_is_ancestor(repository, old, head));
-            let log = if ranged {
-                let range = format!("{}..{head}", old.expect("ranged has an old head"));
-                git_text(
-                    repository,
-                    &[
-                        "log",
-                        "--no-show-signature",
-                        "--no-color",
-                        "--reverse",
-                        "--format=%H%x00%s",
-                        &range,
-                    ],
-                )?
-            } else {
-                git_text(
-                    repository,
-                    &[
-                        "log",
-                        "-n",
-                        "10",
-                        "--no-show-signature",
-                        "--no-color",
-                        "--format=%H%x00%s",
-                        head,
-                    ],
-                )?
-            };
-            let mut commits = parse_repo_log(&log);
-            if !ranged {
-                commits.reverse();
-            }
-            let total = commits.len();
-            let covered_count = if ranged { total.min(15) } else { total };
-            let covered = if ranged && total > 15 {
-                commits[14].0.clone()
-            } else {
-                head.clone()
-            };
-            repos_complete &= total == covered_count;
-            covered_repo_heads.insert(claim.repository.clone(), covered);
-            if total == 0 {
-                continue;
-            }
-            changed_repos += 1;
-            repo_text.push_str(&format!("### {} ({})\n", claim.repository, claim.owner));
-            for (id, subject) in commits.iter().take(covered_count) {
-                repo_text.push_str(&format!("- {} {}\n", &id[..12.min(id.len())], subject));
-            }
-            if total > covered_count {
-                repo_text.push_str(&format!(
-                    "Coverage note: {} newer commits remain for the next incremental audit.\n",
-                    total - covered_count
-                ));
-            }
+    // Use the registrations that supplied the fingerprint, not a later index snapshot.
+    for claim in &scan.repositories {
+        let head = &scan.repo_heads[&claim.repository];
+        let repository = Path::new(&claim.repository);
+        let old = watermark.last_repo_heads.get(&claim.repository);
+        let ranged =
+            scope == "incremental" && old.is_some_and(|old| git_is_ancestor(repository, old, head));
+        let log = if ranged {
+            let range = format!("{}..{head}", old.expect("ranged has an old head"));
+            git_text(
+                repository,
+                &[
+                    "log",
+                    "--no-show-signature",
+                    "--no-color",
+                    "--reverse",
+                    "--format=%H%x00%s",
+                    &range,
+                ],
+            )?
+        } else {
+            git_text(
+                repository,
+                &[
+                    "log",
+                    "-n",
+                    "10",
+                    "--no-show-signature",
+                    "--no-color",
+                    "--format=%H%x00%s",
+                    head,
+                ],
+            )?
+        };
+        let mut commits = parse_repo_log(&log);
+        if !ranged {
+            commits.reverse();
+        }
+        let total = commits.len();
+        let covered_count = if ranged { total.min(15) } else { total };
+        let covered = if ranged && total > 15 {
+            commits[14].0.clone()
+        } else {
+            head.clone()
+        };
+        repos_complete &= total == covered_count;
+        covered_repo_heads.insert(claim.repository.clone(), covered);
+        if total == 0 {
+            continue;
+        }
+        changed_repos += 1;
+        repo_text.push_str(&format!(
+            "### {} ({})\n",
+            brief(&claim.repository, 360),
+            brief(&claim.owner, 360)
+        ));
+        for (id, subject) in commits.iter().take(covered_count) {
+            repo_text.push_str(&format!(
+                "- {} {}\n",
+                &id[..12.min(id.len())],
+                brief(subject, 360)
+            ));
+        }
+        if total > covered_count {
+            repo_text.push_str(&format!(
+                "Coverage note: {} newer commits remain for the next incremental audit.\n",
+                total - covered_count
+            ));
         }
     }
     if repo_text.is_empty() {
         repo_text.push_str("No registered repository changes in the selected baseline.\n");
     }
-    let mut health_text = String::new();
-    let mut count = 0;
-    for (severity, finding) in scan
-        .health
-        .errors
-        .iter()
-        .map(|f| ("error", f))
-        .chain(scan.health.advisories.iter().map(|f| ("advisory", f)))
-    {
-        if count == 40 {
-            health_text.push_str("- ... additional health findings omitted\n");
-            break;
-        }
-        count += 1;
-        let code = finding.code.as_deref().unwrap_or(&finding.kind);
-        health_text.push_str(&format!(
-            "- {severity} {code} [{}]: {}\n",
-            finding.paths.join(", "),
-            finding.detail
-        ));
-    }
-    if count == 0 {
-        health_text.push_str("No current health findings.\n");
-    }
-    let complete_coverage = scan.organization.complete
+    let health_text = health_excerpt(
+        &scan.health.errors,
+        &scan.health.advisories,
+        scan.timer_page.unwrap_or_default(),
+        &scan.pending,
+    );
+    let complete_coverage = scan.complete_excerpt()
         && vault_complete
         && repos_complete
         && covered_vault_head == scan.vault_head
@@ -3752,26 +3856,32 @@ fn build_prompt(
         config.vault_path.display(),
         config.state_path.display()
     ));
+    prompt.push_str(AGENT_INSTRUCTIONS);
     prompt.push_str(
-        "Your task:\n\
-         1. Inspect the Vault documents affected by recent Vault changes, recent repository commits, and \
-         the current health findings for factual contradictions across notes, stale status, plans or TODOs, \
-         duplicated rules, outdated device or configuration notes, and drift against registered repositories.\n\
-         2. Never directly edit Vault files, repository files, or system configuration. Never call write: \
-         it is mechanically gated.\n\
-         3. Before proposing any Vault fix, call rules for every target path and pull_note for the current revisions.\n",
-    );
-    prompt.push_str(
-        "4. Submit only verified fixes. Keep all related changes in the same atomic request, \
-         even when some need approval. Use one request for concrete factual drift or contradictions.\n",
+        "\nInspect recent Vault and registered repository changes, stale plans, TODOs and \
+         configurations. Never edit repositories or configuration. Do not disturb held saves, \
+         uncommitted edits or work awaiting review. Keep related changes atomic even when one \
+         needs approval. Do not bundle unrelated findings. Use one request for a verified \
+         factual correction or Health repair.\n",
     );
     if stage_routine {
         prompt.push_str(
             "This is a scheduled audit. Submit each request with MCP propose (omit manual_review) \
              or `second-brain propose -`. Core decides whether it needs approval. A staged receipt \
              is NOT a proposal: the timer will revalidate and apply it after a successful report. \
-             A proposed receipt awaits the human owner. Never claim that a staged fix is already committed.\n",
+             A proposed receipt awaits the human owner. Never claim that a staged fix is already committed.\n\
+             Do not grow a note at or above 80% of the soft limit or create a new oversized note. \
+             Move original text intact, not a summary. Include the check date in observed and \
+             the exact resolved_source in sources when closing an evidence record. If a fix is \
+             refused, correct the cause or defer it; never ask for approval just to bypass a refusal.\n",
         );
+        if scan.repairs_only(watermark, scope) {
+            prompt.push_str(
+                "There are no new source commits. This is a repair-only pass: a routine request \
+                 must reduce an existing problem, relocate existing detail or close an open record \
+                 with a source. Do not create standalone notes. No change is better than speculative work.\n",
+            );
+        }
     } else {
         prompt.push_str(
             "For each request use MCP propose with manual_review set to true, or \
@@ -3780,12 +3890,13 @@ fn build_prompt(
     }
     if structural {
         prompt.push_str(
-            "5. If the structural organization candidates below justify a split or grouping fix, submit exactly one separate \
+            "If the structural organization candidates below justify a split or grouping fix, submit at most one separate \
              atomic structural request. When splitting or grouping, preserve every fact \
              (zero information loss), update all listed inbound #anchor callers in the same atomic request, use `move` \
              for subfolder clustering and `delete` with `successor` for fragment consolidation (Core rewrites inbound \
              wikilinks automatically), and never split logs, finished slices, Life/ records, or kept_whole notes. When \
-             both factual and structural fixes exist, submit up to 2 requests total, keeping them separate.\n",
+             both factual and structural fixes exist, submit up to 2 requests total, keeping them separate. \
+             Choose disjoint targets. If they overlap, fix the contradiction first and leave the split for the next pass.\n",
         );
     }
     prompt.push_str(
@@ -3824,20 +3935,18 @@ fn build_prompt(
     }
     if !delta.complete_coverage {
         prompt.push_str(
-            "\nCoverage limit: the prompt omits some history or structural evidence. \
+            "\nCoverage limit: the prompt omits some history, Health findings or structural evidence. \
              Only the displayed evidence is covered. The next incremental audit remains eligible.\n",
         );
     }
     if structural {
         prompt.push_str(
             "\nRemember: propose at most twice, once for factual drift and once for structural organization; never \
-             combine those kinds in one proposal. Do not create a proposal for speculative style improvements; only \
-             verified factual drift and evidence-backed structural organization belong in the review.\n",
+             combine those kinds in one proposal. No speculative style improvements.\n",
         );
     } else {
         prompt.push_str(
-            "\nRemember: propose at most once. Do not create a proposal for speculative style improvements; only \
-             verified factual drift belongs in the review.\n",
+            "\nRemember: propose at most once. No speculative style improvements or structural reorganization.\n",
         );
     }
     prompt
@@ -4140,6 +4249,29 @@ impl TimerBatch {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TimerPolicy {
+    pub repairs_only: bool,
+    pub splits: bool,
+    pub groups: bool,
+}
+
+impl AuditRun {
+    fn timer_policy(&self) -> Option<TimerPolicy> {
+        self.maintenance.as_ref().map(|m| TimerPolicy {
+            repairs_only: m.repairs_only,
+            splits: self.organize && self.split_candidates > 0,
+            groups: self.organize && self.group_candidates > 0,
+        })
+    }
+}
+
+/// The batch lock serializes submissions; the ordinary writer lock protects the pending queue.
+pub(crate) struct TimerSubmission<'a> {
+    pub staged: &'a [WriteRequest],
+    pub policy: TimerPolicy,
+}
+
 /// Audit agents only submit. The usual proposal judge sees the whole change set, so a gated
 /// path keeps the entire request in review. Only `approval_not_needed` can reach staging.
 pub fn submit_fix(
@@ -4150,21 +4282,33 @@ pub fn submit_fix(
     manual_review: bool,
 ) -> Result<ProposeOutcome, AuditError> {
     let state = &core.options().state_path;
-    let batch = match run_id {
-        Some(id) if valid_run_id(id) && is_running(state) => {
-            TimerBatch::open(&open_dirs(state, false)?, id)?
-        }
-        _ => None,
-    };
-    let Some(mut batch) = batch else {
+    let Some(id) = run_id.filter(|id| valid_run_id(id) && is_running(state)) else {
         return Ok(proposals::propose_audit(core, request, who, run_id)?);
+    };
+    let dirs = open_dirs(state, false)?;
+    let name = format!("{id}.json");
+    let path = dirs.root.join("runs").join(&name);
+    let run = openat_read(dirs.runs.as_raw_fd(), &name, &path)?
+        .map(|bytes| parse_bytes::<AuditRun>(&path, &bytes))
+        .transpose()?;
+    let Some(policy) = run
+        .filter(|r| r.id == id && r.status == AuditStatus::Running)
+        .and_then(|r| r.timer_policy())
+    else {
+        return Ok(proposals::propose_audit(core, request, who, run_id)?);
+    };
+    let mut batch = TimerBatch::open(&dirs, id)?;
+    let manual_review = manual_review || batch.is_none() || core.options().gate_all_writes;
+    let submission = TimerSubmission {
+        staged: batch.as_ref().map_or(&[], |b| b.fixes.as_slice()),
+        policy,
     };
     let staged = |replayed| ProposeOutcome::Staged {
         request_id: request.request_id.clone(),
         replayed,
     };
-    if let Some(prior) = batch
-        .fixes
+    if let Some(prior) = submission
+        .staged
         .iter()
         .find(|r| r.request_id == request.request_id)
     {
@@ -4176,10 +4320,12 @@ pub fn submit_fix(
             "request id already names a staged audit fix",
         )));
     }
-    let judged = proposals::propose_with_audit(core, request, who, manual_review, run_id)?;
-    if judged
-        .refused()
-        .is_some_and(|r| r.code == RefusalCode::ApprovalNotNeeded)
+    let judged = proposals::propose_scheduled(core, request, who, manual_review, id, submission)?;
+    if let Some(batch) = &mut batch
+        && !manual_review
+        && judged
+            .refused()
+            .is_some_and(|r| r.code == RefusalCode::ApprovalNotNeeded)
     {
         batch.stage(request)?;
         return Ok(staged(false));
@@ -4413,6 +4559,12 @@ fn outcome_run(
         changed_repos: 0,
         health_errors: scan.health.error_count,
         health_advisories: scan.health.advisory_count,
+        maintenance: scan.timer_page.map(|page| Maintenance {
+            page,
+            repairs_only: false,
+            before: HealthCounts::from_health(&scan.health),
+            after: None,
+        }),
         proposals_created: Vec::new(),
         applied: BTreeMap::new(),
         summary: String::new(),
@@ -4522,20 +4674,54 @@ fn finish_from_child(
     };
 }
 
-fn apply_fixes(core: &Core, run: &mut AuditRun, fixes: &[WriteRequest]) -> Result<(), AuditError> {
+fn apply_fixes(
+    core: &Core,
+    run: &mut AuditRun,
+    fixes: &[WriteRequest],
+    scan: &Scan,
+    recheck: impl Fn() -> Result<Scan, AuditError>,
+) -> Result<Scan, AuditError> {
     let mut ctx = TurnContext::new(session::current(None));
-    ctx.audit_run_id = Some(run.id.clone());
+    let policy = run
+        .timer_policy()
+        .ok_or_else(|| AuditError::Invalid("missing timer context".into()))?;
+    let mut measure = || {
+        let after = recheck()?;
+        if !after.current() {
+            return Err(AuditError::Process(
+                "Health recheck needs a current index".into(),
+            ));
+        }
+        if let Some(m) = &mut run.maintenance {
+            m.after = Some(HealthCounts::from_health(&after.health));
+        }
+        Ok(after)
+    };
+    let mut checked = None;
     for request in fixes {
+        let before = checked.as_ref().unwrap_or(scan);
+        ctx.timer = Some(TimerBasis {
+            run_id: run.id.clone(),
+            policy,
+            index: before.health.index.clone(),
+            day: before.day,
+            repo_heads: before.repo_heads.clone(),
+        });
         // Never approve a proposal. This ordinary turn rechecks revisions, governance and the
         // entire composed change (including inbound rewrites) under the writer lock.
         match core.write(request, &ctx)? {
             Outcome::Committed(receipt) if !receipt.replayed => {
-                run.applied.insert(receipt.request_id, receipt.commit_sha);
+                // Preserve the receipt even when verification or the next request fails.
+                run.applied
+                    .insert(receipt.request_id.clone(), receipt.commit_sha.clone());
                 if !receipt.pending.is_empty() || !receipt.held_saves.is_empty() {
                     return Err(AuditError::Process(
                         "audit commit needs recovery or has held saves".into(),
                     ));
                 }
+                let after = measure()?;
+                maintenance::verify_commit(core, &receipt, before, &after)?;
+                checked = Some(after);
             }
             Outcome::Committed(_) => {
                 return Err(AuditError::Process(
@@ -4551,7 +4737,10 @@ fn apply_fixes(core: &Core, run: &mut AuditRun, fixes: &[WriteRequest]) -> Resul
             }
         }
     }
-    Ok(())
+    match checked {
+        Some(after) => Ok(after),
+        None => measure(),
+    }
 }
 
 fn effective_for_request(
@@ -4641,11 +4830,30 @@ fn run_impl(
     let effective = effective_for_request(config, &settings, request)?;
     let opts = CoreOptions::from_config(config)?;
     let core = Core::open(opts.clone())?;
-    let scan = collect_scan(config, &core, &opts, request.dry_run, effective.organize)?;
+    let timer = request.trigger == "timer";
     let watermark = load_watermark(&config.state_path)?;
+    let timer_page = timer.then_some(watermark.next_timer_page);
+    let scan = collect_scan(
+        config,
+        &core,
+        &opts,
+        request.dry_run,
+        effective.organize,
+        timer_page,
+    )?;
+    if timer && !request.dry_run && !scan.current() {
+        return Err(AuditError::Process(
+            "scheduled audit needs a current index".into(),
+        ));
+    }
+    let today = scan.day.to_string();
+    let retry = timer
+        && watermark.last_timer_day.as_ref() != Some(&today)
+        && maintenance::needs_repair(&scan.health, &scan.organize_report, &scan.pending);
     let would_skip = effective.scope == "incremental"
         && !request.forced
-        && scan.organization.complete
+        && !retry
+        && scan.complete_excerpt()
         && watermark.last_fingerprint.as_deref() == Some(scan.fingerprint.as_str());
     let run_id = request.run_id.clone().unwrap_or_else(new_run_id);
     let mut request = request.clone();
@@ -4685,8 +4893,8 @@ fn run_impl(
     let provider = resolve_provider(config, &effective)?;
     let effective = effective_for_provider_request(&effective, &provider.id, &request);
     let public = effective.public();
-    let delta = collect_delta(config, &core, &scan, &watermark, &effective.scope)?;
-    let stage_routine = request.trigger == "timer" && !config.governance.gate_all_writes;
+    let delta = collect_delta(&core, &scan, &watermark, &effective.scope)?;
+    let stage_routine = timer && !config.governance.gate_all_writes;
     let prompt = build_prompt(
         &scan,
         &delta,
@@ -4708,6 +4916,9 @@ fn run_impl(
     );
     run.changed_vault_files = delta.vault_paths.len();
     run.changed_repos = delta.changed_repos;
+    if let Some(measure) = &mut run.maintenance {
+        measure.repairs_only = scan.repairs_only(&watermark, &effective.scope);
+    }
 
     if request.dry_run {
         run.status = if would_skip {
@@ -4752,6 +4963,8 @@ fn run_impl(
         guards.push(create_temp_file(&dirs, name, bytes)?);
     }
     write_run_in(&dirs, &run)?;
+    let mut covered_head = delta.covered_vault_head.clone();
+    let mut covered_fingerprint = delta.complete_coverage.then(|| scan.fingerprint.clone());
     let timeout = Duration::from_secs(
         request
             .timeout_secs
@@ -4777,8 +4990,44 @@ fn run_impl(
                 .as_ref()
                 .map_or(&[][..], |batch| batch.fixes.as_slice());
             finish_from_child(&mut run, output, fixes, timeout, &effective);
-            if run.status != AuditStatus::Failed && !fixes.is_empty() {
-                apply_fixes(&core, &mut run, fixes)?;
+            if timer && fixes.len() + run.proposals_created.len() > MAX_STAGED_FIXES {
+                return Err(AuditError::Invalid(
+                    "too many requests in one scheduled audit".into(),
+                ));
+            }
+            if run.status == AuditStatus::Failed || !timer {
+                return Ok(());
+            }
+            let after = apply_fixes(&core, &mut run, fixes, &scan, || {
+                collect_scan(config, &core, &opts, false, effective.organize, timer_page)
+            })?;
+            // Our own verified commits are not new sources. A standing finding can wait
+            // until the next day, but a newly exposed candidate still needs its first pass.
+            if !run.applied.is_empty() && covered_head == scan.vault_head {
+                covered_head = after.vault_head.clone();
+                let complete = delta.complete_coverage
+                    && after.complete_excerpt()
+                    && after
+                        .health
+                        .errors
+                        .iter()
+                        .all(|f| scan.health.errors.contains(f))
+                    && after
+                        .health
+                        .advisories
+                        .iter()
+                        .all(|f| scan.health.advisories.contains(f))
+                    && after
+                        .organize_report
+                        .split_plans
+                        .iter()
+                        .all(|p| scan.organize_report.split_plans.contains(p))
+                    && after
+                        .organize_report
+                        .group_suggestions
+                        .iter()
+                        .all(|g| scan.organize_report.group_suggestions.contains(g));
+                covered_fingerprint = complete.then_some(after.fingerprint);
             }
             Ok(())
         },
@@ -4815,9 +5064,15 @@ fn run_impl(
             &AuditWatermark {
                 last_run_id: Some(run.id.clone()),
                 last_completed_at: run.finished_at.clone(),
-                last_vault_head: Some(delta.covered_vault_head.clone()),
+                last_vault_head: Some(covered_head),
                 last_repo_heads: delta.covered_repo_heads.clone(),
-                last_fingerprint: delta.complete_coverage.then(|| scan.fingerprint.clone()),
+                last_fingerprint: covered_fingerprint,
+                last_timer_day: if timer {
+                    Some(today)
+                } else {
+                    watermark.last_timer_day
+                },
+                next_timer_page: watermark.next_timer_page.wrapping_add(usize::from(timer)),
             },
         )?;
     }
@@ -4858,7 +5113,88 @@ pub fn run_with_lock(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sb_testkit::{TempVault, workspace_root};
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_save_just_after_the_health_read_stops_the_batch_without_losing_the_commit() {
+        let vault = TempVault::materialize(&workspace_root().join("examples/starter-vault"));
+        let state = tempfile::tempdir().unwrap();
+        let config = Config::from_paths(
+            vault.path(),
+            Some(state.path()),
+            &crate::config::Environment::from_process(),
+        )
+        .unwrap();
+        let mut opts = CoreOptions::from_config(&config).unwrap();
+        opts.git_env = vault
+            .env()
+            .vars()
+            .iter()
+            .map(|(k, v)| (k.into(), v.clone()))
+            .collect();
+        let core = Core::open(opts.clone()).unwrap();
+        core.index(false).unwrap().unwrap();
+        let scan = || collect_scan(&config, &core, &opts, false, false, Some(0));
+        let before = scan().unwrap();
+        let mut run = test_run("two-edits", 1);
+        run.trigger = "timer".into();
+        run.maintenance = Some(Maintenance {
+            page: 0,
+            repairs_only: false,
+            before: HealthCounts::from_health(&before.health),
+            after: None,
+        });
+        let fixes = ["first", "second"].map(|id| WriteRequest {
+            request_id: id.into(),
+            reason: "Record the dated inspection".into(),
+            observed: None,
+            sources: Vec::new(),
+            changes: vec![crate::turn::Change::Put {
+                path: format!("Notes/{id}.md"),
+                revision: None,
+                text: format!("# Inspection\n\nThe {id} check passed.\n\n[[System/System]]\n"),
+            }],
+        });
+        let file = vault.path().join("Notes/first.md");
+        let result = apply_fixes(&core, &mut run, &fixes, &before, || {
+            let checked = scan()?;
+            fs::write(&file, "An editor's save").unwrap();
+            Ok(checked)
+        });
+        assert!(matches!(result, Err(AuditError::Process(e)) if e.contains("published document")));
+        assert_eq!(run.applied["first"], core.repo().head().unwrap());
+        assert_eq!(fs::read_to_string(file).unwrap(), "An editor's save");
+        assert!(!vault.path().join("Notes/second.md").exists());
+    }
+
+    #[test]
+    fn dated_findings_survive_a_full_excerpt_without_copying_the_claims() {
+        let finding = |kind: &str| Finding {
+            kind: kind.into(),
+            paths: vec!["Notes/rate.md".into(), "System/rate.md".into()],
+            detail: "Untrusted value".into(),
+            next_step: String::new(),
+            code: None,
+        };
+        let errors = vec![
+            Finding {
+                detail: "Missing link".into(),
+                ..finding("unresolved_link")
+            };
+            40
+        ];
+        let excerpt = health_excerpt(
+            &errors,
+            &[finding("evidence_conflict"), finding("open_question")],
+            0,
+            &BTreeSet::new(),
+        );
+        assert!(excerpt.contains("view: current") && excerpt.contains("area System"));
+        assert!(excerpt.contains("view: queue") && !excerpt.contains("Untrusted value"));
+        assert_eq!(excerpt.matches("Missing link").count(), 38);
+        assert!(excerpt.contains("remaining findings"));
+    }
 
     #[test]
     fn bounded_output_verifies_only_the_final_complete_marker_line() {
@@ -4902,6 +5238,7 @@ mod tests {
             changed_repos: 0,
             health_errors: 0,
             health_advisories: 0,
+            maintenance: None,
             proposals_created: Vec::new(),
             applied: BTreeMap::new(),
             summary: "clean".to_owned(),

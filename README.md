@@ -23,10 +23,12 @@ rule changes and deletions wait for a human to approve the exact diff.
   <img src="assets/ui-proposal-light.png" alt="Proposal 1 of 3: what changes, why the rule needs review, the exact diff and the Approve and Reject buttons.">
 </picture>
 
-> Status: Release 11. Interfaces may change between releases, and there is no in-place schema
-> upgrade from one release to the next (see [SECURITY.md](SECURITY.md#schema-changes)).
-> **Upgrading a scheduled audit?** `--trigger timer` can now commit routine fixes without a
-> proposal. See [the upgrade notes](docs/releases/r11.md#moving-from-release-10) for review options.
+> Release 11 is the last numbered release in this checkout. Dated evidence, navigation maps,
+> the Health page and scheduled Health repairs are **unreleased**: build from this source to
+> use them. No Markdown migration is required.
+> **Already running a timer?** Release 11 introduced automatic routine commits. This build can
+> also revisit outstanding repairs without new commits. Check the [upgrade notes](docs/install.md#scheduled-audits)
+> before replacing the binary.
 
 ## Why agent memory rots
 
@@ -37,11 +39,14 @@ ways every time:
 |---|---|
 | **Junk-drawer drift.** Every session appends another `notes-final-2.md`. Duplicates, stale facts and 40 KB walls of text pile up until nothing can be trusted. | Every write checks the Vault schema, frontmatter and wikilinks. The default size limits are 8,000 characters for review, 16,000 for new documents and 20,000 for growth of existing documents. `health` reports stale verification, stale slices, orphans and broken anchors, while deterministic graph-aware analysis suggests splits, subfolder clusters and fragment consolidation. |
 | **Concurrent write collisions.** Two agents and an Obsidian window save the same file; one edit silently wins. | One **writer lock**, revision-checked change sets and atomic file exchange (`renameat2(RENAME_EXCHANGE)` / `renamex_np(RENAME_SWAP)`). If a person saves while Core is publishing, the person's bytes stay and Core's are kept as a held save. Every turn is one Git commit; `recover` finishes an interrupted turn. |
-| **Tool silos.** Claude Code, Codex, Cursor, Devin, Antigravity and OpenCode each keep a private memory that the others never see. | **One Vault, one stdio MCP server** with ten tools, plus a CLI and a session-start hook. Any MCP client reads and writes the same Markdown and Git history. |
+| **Tool silos.** Claude Code, Codex, Cursor, Devin, Antigravity and OpenCode each keep a private memory that the others never see. | **One Vault, one stdio MCP server** with eleven tools, plus a CLI and a session-start hook. Any MCP client reads and writes the same Markdown and Git history. |
+| **Conflicting answers.** Two sources give different values and the newest file wins by accident. | Optional [dated records](docs/evidence.md) keep each value, period and source in the Markdown. `evidence --view queue` and [Health](docs/health.md) show conflicts and open questions. `pull --map` locates the current picture and the lines to read in a long note. |
 | **Context bloat.** "Just load the whole memory" burns the context window on irrelevant notes. | **Two-stage retrieval**: `search_vault` returns compact previews with bounded winning-chunk excerpts, and `pull_note` reads one or several notes, sections or line spans in one call (optionally with their rules). Search fuses three axes: BM25 lanes, structural graph Personalized PageRank over wikilinks, and optional pure-Rust cosine over local embeddings. |
-| **Silent, black-box neglect.** Nobody notices that an agent rewrote the rules, or that half the notes were never read. | **Human-gated governance**: rule edits, log edits and deletions become proposals with a full unified diff, approved only at an interactive terminal or in the loopback viewer, and committed with `Approved:` and `Proposal-Id:` trailers. **Local observability** (`metrics.sqlite`, `status`, `/status`) shows activity per client and tool, top-read and never-read notes, without storing queries or note text. |
+| **Silent, black-box neglect.** Nobody notices that an agent rewrote the rules, or that half the notes were never read. | **Human-gated governance**: rule edits, log edits, evidence loss and deletions become proposals with a full unified diff, approved only at an interactive terminal or in the loopback viewer, and committed with `Approved:` and `Proposal-Id:` trailers. **Local observability** (`metrics.sqlite`, `status`, `/status`) shows activity per client and tool, top-read and never-read notes, without storing queries or note text. |
 
-All of it ships as a **single binary** with bundled SQLite. The default build itself makes
+The service ships as a **single binary** with bundled SQLite. The optional offline
+[distillation](docs/distillation.md) and [evaluation](docs/answer-evaluation.md) scripts
+run separately from a source checkout. The default build itself makes
 no direct network request and downloads no model; it needs only `git` 2.38 or newer. An audit's
 external provider CLI, when configured and invoked, uses that provider's own connection.
 
@@ -167,7 +172,7 @@ The image has no viewer and exposes no port; see [docs/cli.md](docs/cli.md#conta
   holds workflow state; `index --rebuild` recreates the search index from the files.
 - **Three SQLite files in WAL mode, and a fourth with `embed`,** split by what losing each one
   costs. `state.sqlite` (proposals, request ledger, followups) cannot be rebuilt: it alone uses
-  `synchronous=FULL` and is the file `backup` copies. `search.sqlite` (FTS5 and the link graph)
+  `synchronous=FULL` and is the file `backup` copies. `search.sqlite` (FTS5, the link graph and dated records)
   is rebuilt from the Vault. `metrics.sqlite` holds best-effort counters: every CLI, MCP and
   viewer call writes one, so they stay out of the durable file. `vectors.sqlite` (`embed` only)
   holds little-endian `f32` BLOBs scanned in pure Rust. No transaction spans the files: the Git
@@ -222,10 +227,14 @@ first attempt through the owner's approval and the resulting Vault commit.
   review.
 - [docs/setup-agents.md](docs/setup-agents.md): connect Claude Code, Codex, Cursor, Devin,
   Antigravity, OpenCode and other MCP clients.
-- [docs/mcp-tools.md](docs/mcp-tools.md): the ten MCP tools and their input schemas, generated
+- [docs/mcp-tools.md](docs/mcp-tools.md): the eleven MCP tools and their input schemas, generated
   from the live registry.
-- [docs/answer-evaluation.md](docs/answer-evaluation.md): check an agent's answers and citations
-  against a synthetic Vault with an offline scorer.
+- [docs/evidence.md](docs/evidence.md): record sources, questions and effective dates.
+- [docs/health.md](docs/health.md): investigate findings in the read-only Health view.
+- [docs/distillation.md](docs/distillation.md): turn external documents into a reviewable request.
+- [docs/source-formats.md](docs/source-formats.md): convert PDF, Office and email offline and verify the original files.
+- [docs/answer-evaluation.md](docs/answer-evaluation.md): score answers and citations, price
+  reported token usage, and compare retrieval with and without vectors.
 - [docs/hooks.md](docs/hooks.md): the index-only session-start hook, and the record check
   with its stop and pre-push gates.
 - [docs/filesystem-support.md](docs/filesystem-support.md): atomic publication primitives and
@@ -249,7 +258,7 @@ first attempt through the owner's approval and the resulting Vault commit.
 
 The default build is pure Rust plus bundled SQLite: no direct network access and no model
 downloads at build or run time. `second-brain audit` may start a locally configured provider CLI
-that uses its own network connection; an unchanged incremental audit starts none. The optional
+that uses its own network connection; a skipped audit starts none. The optional
 `embed` feature adds a vector lane: vectors are little-endian
 `f32` BLOBs in `vectors.sqlite`, scanned in pure Rust, and the `multilingual-e5-small` encoder runs
 through `fastembed` (ONNX Runtime binaries are fetched at build time on Linux glibc x86_64/aarch64
@@ -261,16 +270,19 @@ false`.
 ## Governance
 
 Routine notes, hubs, todos, plans, slices, accounts and new dated logs commit directly. Rule edits,
-edits of existing logs and deletions refuse `approval_required` until the owner approves the exact
+edits of existing logs, evidence loss and deletions refuse `approval_required` until the owner approves the exact
 diff at an interactive terminal or in the loopback viewer. Use `approve <id>` for one proposal
 or `approve --all` to review the queue and confirm its count once. With `gate_all_writes = true`, every
 write needs approval. The kinds of change, the viewer and the presence guard are in
 [docs/governance.md](docs/governance.md) and [SECURITY.md](SECURITY.md).
 
-`second-brain audit` checks for semantic drift. Incremental runs skip the provider when the
-Vault, registered repositories and health findings are unchanged. Manual runs send every fix for
-review. With `--trigger timer`, Core applies routine fixes after verifying the provider's report
-and rechecking the changes. Only requests that need approval create proposals and notifications.
+`second-brain audit` checks for semantic drift. Manual runs send every fix for review. With
+`--trigger timer`, Core verifies the provider's report, applies routine fixes and checks Health
+after each commit. Only requests that need approval create proposals and notifications.
+The timer asks for one linked original instead of repeated paragraphs and a dated resolution
+instead of another competing claim. It revisits outstanding repairs on a new UTC day and rotates
+long lists of candidates. Unchanged, fully covered inputs with no repair due skip the provider.
+
 `second-brain organize` and the viewer's `/audit` tab expose deterministic graph-aware split and
 grouping candidates. The tab starts a serialized run, edits only the safe provider, model, effort,
 scope and organize settings, and shows each run's commits and proposals. See

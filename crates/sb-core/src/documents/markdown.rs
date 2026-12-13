@@ -10,6 +10,7 @@
 //! rewritten in place.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -22,6 +23,25 @@ use super::yaml::Style;
 pub const MAX_CONTAINERS: usize = 10;
 
 const SPACE: [char; 2] = [' ', '\t'];
+
+/// Presentation conventions shared by navigation and split planning, never by the timeline.
+pub const OVERVIEW_HEADINGS: &[&str] = &[
+    "Current Picture",
+    "Current State",
+    "Current Status",
+    "Current Configuration",
+    "Observed State",
+    "Status",
+    "Summary",
+    "Overview",
+    "Outcome",
+];
+
+/// The first nonblank line opts a section in only if a preview follows it.
+pub fn marked_overview(content: &str) -> Option<&str> {
+    let (first, rest) = content.trim().split_once('\n')?;
+    (first.trim_end() == "<!-- sb-overview -->").then(|| rest.trim_start())
+}
 
 /// Whether a line holds nothing but spaces and tabs.
 pub fn is_blank(line: &str) -> bool {
@@ -44,6 +64,13 @@ impl Line {
     pub fn text<'a>(&self, text: &'a str) -> &'a str {
         &text[self.start..self.stop]
     }
+}
+
+/// A top-level fence and the body line indices of its contents, excluding both delimiters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FencedBlock {
+    pub info: String,
+    pub lines: Range<usize>,
 }
 
 /// An ATX heading. `start` is its line's start, `content_start` past its line, and
@@ -124,6 +151,7 @@ pub struct Body {
     pub headings: Vec<Heading>,
     pub tables: Vec<Table>,
     pub code: BTreeSet<usize>,
+    pub fences: Vec<FencedBlock>,
     pub links: Vec<Link>,
     pub markdown_links: Vec<MarkdownLink>,
     pub paragraphs: Vec<Paragraph>,
@@ -139,6 +167,35 @@ impl Body {
     /// The level-2 headings.
     pub fn sections(&self) -> impl Iterator<Item = &Heading> {
         self.headings.iter().filter(|h| h.level == 2)
+    }
+
+    /// Any top-level section can opt in, independently of the heading's language.
+    /// Unmarked documents keep the conventional overview headings as navigation hints.
+    pub fn overview<'t>(&self, text: &'t str) -> Option<(usize, &'t str)> {
+        let mut fallback = None;
+        let mut best = OVERVIEW_HEADINGS.len();
+        for (i, h) in self
+            .headings
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| h.level == 2)
+        {
+            let content = text[h.content_start..h.section_end].trim();
+            if content.is_empty() {
+                continue;
+            }
+            if let Some(preview) = marked_overview(content) {
+                return Some((i, preview));
+            }
+            if let Some(rank) = OVERVIEW_HEADINGS[..best]
+                .iter()
+                .position(|name| h.text.eq_ignore_ascii_case(name))
+            {
+                best = rank;
+                fallback = Some((i, content));
+            }
+        }
+        fallback
     }
 
     /// The first level-2 heading named `name`.
@@ -323,6 +380,7 @@ struct Outline {
     kinds: Vec<Kind>,
     headings: Vec<(usize, usize, String)>,
     tables: Vec<(usize, usize)>,
+    fences: Vec<FencedBlock>,
     openers: Vec<usize>,
 }
 
@@ -341,6 +399,7 @@ fn is_table_start(text: &str, lines: &[Line], index: usize) -> bool {
 fn classify(text: &str, lines: &[Line]) -> Outline {
     let mut kinds = Vec::with_capacity(lines.len());
     let (mut headings, mut tables, mut openers) = (Vec::new(), Vec::new(), Vec::new());
+    let mut fences: Vec<FencedBlock> = Vec::new();
     let mut open_fence: Option<(u8, usize)> = None;
     let mut table: Option<usize> = None;
     for line in lines {
@@ -352,6 +411,7 @@ fn classify(text: &str, lines: &[Line]) -> Outline {
                 && rlen >= len
                 && is_blank(rest)
             {
+                fences.last_mut().expect("open fence").lines.end = index;
                 open_fence = None;
             }
             continue;
@@ -369,6 +429,10 @@ fn classify(text: &str, lines: &[Line]) -> Outline {
         {
             kinds.push(Kind::Code);
             open_fence = Some((c, len));
+            fences.push(FencedBlock {
+                info: rest.trim_matches(SPACE).to_owned(),
+                lines: index + 1..lines.len(),
+            });
             continue;
         }
         if can_open_html(content) && !is_comment_line(content) {
@@ -393,6 +457,7 @@ fn classify(text: &str, lines: &[Line]) -> Outline {
         kinds,
         headings,
         tables,
+        fences,
         openers,
     }
 }
@@ -669,6 +734,22 @@ fn veto(
             "Core and CommonMark read the top-level code lines differently",
         ));
     }
+    // Adjacent fences can cover exactly the same lines with different boundaries.
+    // An info string must never promote part of an example to a real record.
+    if code == &lib_code {
+        let core_starts: BTreeSet<_> = outline.fences.iter().map(|b| b.lines.start - 1).collect();
+        let lib_starts: BTreeSet<_> = top
+            .iter()
+            .filter(|b| b.kind == LibKind::Code)
+            .map(|b| b.first)
+            .collect();
+        for i in core_starts.symmetric_difference(&lib_starts) {
+            found.push((
+                *i,
+                "Core and CommonMark read the top-level code boundaries differently",
+            ));
+        }
+    }
 
     for b in &lib.blocks {
         if b.kind == LibKind::Html
@@ -877,6 +958,7 @@ pub fn parse_body(text: &str, body_start: usize) -> Body {
         headings,
         tables,
         code,
+        fences: outline.fences,
         links,
         markdown_links,
         paragraphs,

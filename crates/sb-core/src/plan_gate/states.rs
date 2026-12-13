@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::{Docs, Item};
 use crate::documents::paragraphs::paragraph_key;
 use crate::documents::{
-    ApprovalKind, Code, Document, Paragraph, Problem, Reading, Role, SliceState,
+    ApprovalKind, Code, Document, Paragraph, Problem, Reading, Role, SliceState, place,
 };
 
 pub const STATE_CHANGES: &str = "State Changes";
@@ -106,6 +106,11 @@ pub fn plan_of(slice_path: &str) -> String {
         .map_or(slice_path, |(f, _)| f);
     let name = folder.rsplit('/').next().unwrap_or(folder);
     format!("{folder}/{name}.md")
+}
+
+/// The other document whose standing a change at this path can affect.
+pub fn parent_plan(path: &str) -> Option<String> {
+    (place(path).ok()?.role == Some(Role::Slice)).then(|| plan_of(path))
 }
 
 /// The slices of a plan.

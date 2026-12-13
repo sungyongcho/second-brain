@@ -8,15 +8,17 @@
 //! 4. Rank the structural graph from the top lexical documents (Axis 2) and route the
 //!    expanded candidates.
 //! 5. Score the eligible chunks' vectors when a query vector is supplied (Axis 3).
-//! 6. Fuse every active lane, apply the change-history rule, cut to `limit` and build previews.
+//! 6. Fuse the candidates, add a bounded current-state signal, then diversify and build previews.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
+use sb_core::documents::time::Date;
 use serde::Serialize;
 
 use crate::eligible::{self, Eligible, Filters, IdSet, SYSTEM};
+use crate::evidence;
 use crate::fuse::{self, Fused, Lane};
 use crate::graph::{self, Graph, GraphCache, RouteStep};
 use crate::lexical::{self, LaneHit};
@@ -87,6 +89,7 @@ impl SearchError {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchRequest {
     pub query: String,
+    pub as_of: Option<Date>,
     pub filters: Filters,
     pub limit: usize,
 }
@@ -95,6 +98,7 @@ impl SearchRequest {
     pub fn new(query: &str) -> SearchRequest {
         SearchRequest {
             query: query.to_owned(),
+            as_of: None,
             filters: Filters::default(),
             limit: DEFAULT_LIMIT,
         }
@@ -121,6 +125,8 @@ pub struct Hit {
     pub standing: String,
     pub verified_at: Option<String>,
     pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<evidence::Preview>,
     pub best_section: Option<Section>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub excerpt: Option<String>,
@@ -147,9 +153,14 @@ pub struct Stats {
 /// The answer of a search.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SearchResponse {
+    /// The day this search ranked by, `YYYY-MM-DD`: the request's `as_of`, else today in UTC.
+    /// Every dated hint in `results` was judged on it.
+    pub as_of: String,
     pub results: Vec<Hit>,
     /// Matching documents left out by default, by area (`System`).
     pub unsearched: BTreeMap<String, usize>,
+    /// Whether the vector lane compared at least one eligible stored vector with the query
+    /// vector. A stored vector of another dimension is not one.
     pub vectors_used: bool,
     pub index_stale: bool,
     #[serde(skip)]
@@ -184,10 +195,20 @@ fn validate(req: &SearchRequest) -> Result<(), SearchError> {
             req.limit
         )));
     }
+    validate_filters(&req.filters)
+}
+
+pub(crate) fn validate_filters(filters: &Filters) -> Result<(), SearchError> {
+    if let Some(scope) = &filters.scope {
+        let scope = eligible::clean_scope(Some(scope))
+            .ok_or_else(|| SearchError::InvalidRequest("scope must name a Vault path".into()))?;
+        sb_core::documents::check_syntax(&scope)
+            .map_err(|e| SearchError::InvalidRequest(e.to_string()))?;
+    }
     // A filter value no document can carry is an input error, never an empty answer.
     for (name, value, allowed) in [
-        ("area", &req.filters.area, area_names()),
-        ("role", &req.filters.role, role_names()),
+        ("area", &filters.area, area_names()),
+        ("role", &filters.role, role_names()),
     ] {
         if let Some(value) = value.as_deref()
             && !allowed.contains(&value.trim())
@@ -212,16 +233,22 @@ pub fn rank(
     ctx: &RankContext<'_>,
 ) -> Result<SearchResponse, SearchError> {
     validate(req)?;
+    let day = evidence::effective_day(req.as_of);
     let q = query::normalize(&req.query);
-    let tx = conn.unchecked_transaction()?;
-    let eligible = eligible::eligible(&tx, &req.filters)?;
+    // Live searches hold the snapshot through the freshness check, too.
+    let _snapshot = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    let eligible = eligible::eligible(conn, &req.filters)?;
     let mut stats = Stats {
         eligible: eligible.notes.ids.len(),
         ..Stats::default()
     };
-    let unsearched = unsearched(&tx, &q, &eligible)?;
+    let unsearched = unsearched(conn, &q, &eligible)?;
     if q.is_empty() {
         return Ok(SearchResponse {
+            as_of: day.to_string(),
             results: Vec::new(),
             unsearched,
             vectors_used: false,
@@ -229,7 +256,7 @@ pub fn rank(
             stats,
         });
     }
-    let lanes = lexical::lanes(&tx, &q, &eligible.notes, req.limit)?;
+    let lanes = lexical::lanes(conn, &q, &eligible.notes, req.limit)?;
     let mut chunk_of: HashMap<(Lane, i64), i64> = HashMap::new();
     let mut lists: Vec<(Lane, Vec<(i64, String)>)> = Vec::new();
     for (lane, hits) in [
@@ -251,8 +278,8 @@ pub fn rank(
     if !lexical.is_empty() {
         let started = Instant::now();
         let (graph, cached) = match ctx.graph {
-            Some(cache) => cache.get(&tx)?,
-            None => (std::sync::Arc::new(Graph::load(&tx)?), false),
+            Some(cache) => cache.get(conn)?,
+            None => (std::sync::Arc::new(Graph::load(conn)?), false),
         };
         stats.graph_load = started.elapsed();
         stats.graph_cached = cached;
@@ -289,7 +316,7 @@ pub fn rank(
     // Axis 3.
     #[cfg(feature = "embed")]
     let vectors_used = match &ctx.vectors {
-        Some(vq) => match crate::vectors::vector_lane(&tx, vq, &eligible.notes) {
+        Some(vq) => match crate::vectors::vector_lane(conn, vq, &eligible.notes) {
             Ok(found) => {
                 stats.vector_rows = found.rows_loaded;
                 for h in &found.hits {
@@ -300,7 +327,7 @@ pub fn rank(
                 if !found.hits.is_empty() {
                     lists.push((Lane::Vec, docs(&found.hits)));
                 }
-                found.rows_loaded > 0
+                found.scored > 0
             }
             Err(_) => false,
         },
@@ -308,19 +335,28 @@ pub fn rank(
     };
     #[cfg(not(feature = "embed"))]
     let vectors_used = false;
-    let fused = fuse::diversify(fuse::fuse(&lists), req.limit);
+    let mut fused = fuse::fuse(&lists);
+    let mut signals = evidence::signals(conn, &q, day, &eligible.notes, &fused)?;
+    if !signals.current.is_empty() {
+        lists.push((Lane::Current, signals.current));
+        fused = fuse::fuse(&lists);
+    }
+    let fused = fuse::diversify(fused, req.limit);
     let mut results = Vec::with_capacity(fused.len());
     for (rank, f) in fused.iter().enumerate() {
-        results.push(preview(
-            &tx,
+        let mut hit = preview(
+            conn,
             f,
             &chunk_of,
             &routes,
             &eligible.notes,
             rank < EXCERPT_HITS,
-        )?);
+        )?;
+        hit.evidence = signals.previews.remove(&f.path);
+        results.push(hit);
     }
     Ok(SearchResponse {
+        as_of: day.to_string(),
         results,
         unsearched,
         vectors_used,
@@ -490,6 +526,7 @@ fn preview(
                 standing: r.get(6)?,
                 verified_at: r.get(7)?,
                 summary: r.get(8)?,
+                evidence: None,
                 best_section: None,
                 excerpt: None,
                 score: (f.score * 1e6).round() / 1e6,

@@ -132,6 +132,106 @@ fn tool_payload(response: &Value) -> (Value, bool) {
 }
 
 #[test]
+fn dated_evidence_and_its_source_round_trip_in_every_profile() {
+    let env = Env::indexed();
+    let path = "Notes/circuit.md";
+    let record = json!({"key":"circuit.owner", "question":"Who signs?",
+        "source":"Meeting p. 4","valid_from":"2024-07-01"});
+    let text = format!(
+        "# Circuit\n\nCircuit signoff.\n\n[[Notes/search-glossary]]\n\n```sb-evidence\n{record}\n```\n"
+    );
+    let written = call(
+        1,
+        "write",
+        json!({
+            "request_id":"circuit-signoff", "reason":"Record an open question",
+            "changes":[{"kind":"put", "path":path, "revision":null, "text":text}]
+        }),
+    );
+    let (messages, _) = converse(&env, &["--profile", "full"], &[written]);
+    let (receipt, error) = tool_payload(&messages[0]);
+    assert!(!error, "{receipt}");
+    for profile in ["full", "read-only", "audit"] {
+        let args = ["--profile", profile];
+        let (messages, _) = converse(
+            &env,
+            &args,
+            &[
+                call(
+                    1,
+                    "evidence",
+                    json!({"view":"queue","key":"circuit.owner","as_of":"2024-07-01"}),
+                ),
+                call(
+                    2,
+                    "pull_note",
+                    json!({"path":path,"map":true,"as_of":"2024-07-01"}),
+                ),
+                call(
+                    9,
+                    "search_vault",
+                    json!({"query":"circuit owner","as_of":"2024-06-30","scope":path}),
+                ),
+                call(3, "evidence", json!({"as_of":"2024-02-30"})),
+                call(4, "evidence", json!({"view":"guesses"})),
+                call(5, "evidence", json!({"scope":"../"})),
+                call(6, "search_vault", json!({"query":"circuit","scope":"/"})),
+                call(
+                    7,
+                    "search_vault",
+                    json!({"query":"circuit","as_of":"2023-02-29"}),
+                ),
+                call(
+                    8,
+                    "pull_note",
+                    json!({"path":path,"map":true,"as_of":"2023-02-29"}),
+                ),
+            ],
+        );
+        let (queue, error) = tool_payload(&messages[0]);
+        assert!(!error, "{queue}");
+        assert_eq!(queue["total"], 1);
+        let entry = &queue["results"][0];
+        assert_eq!(entry["state"], "open");
+        let (map, error) = tool_payload(&messages[1]);
+        assert!(!error, "{map}");
+        let picture = &map["map"]["within_note"];
+        assert_eq!(picture["as_of"], queue["as_of"]);
+        assert_eq!(picture["pending"], 1);
+        assert_eq!(map["revision"], entry["revision"]);
+        let (search, error) = tool_payload(&messages[2]);
+        assert!(!error, "{search}");
+        assert_eq!(search["as_of"], "2024-06-30");
+        let hit = &search["results"][0];
+        assert_eq!(hit["revision"], entry["revision"]);
+        assert_eq!(hit["evidence"]["as_of"], search["as_of"]);
+        assert_eq!(hit["evidence"]["records"][0]["state"], "future");
+        for message in &messages[3..] {
+            let (body, error) = tool_payload(message);
+            assert!(error && body["code"] == "invalid_request", "{body}");
+        }
+        let (lines, _) = converse(
+            &env,
+            &args,
+            &[call(
+                1,
+                "pull_note",
+                json!({
+                    "path":entry["path"],"revision":entry["revision"],
+                    "start_line":entry["line"],"end_line":entry["line"]
+                }),
+            )],
+        );
+        let (source, error) = tool_payload(&lines[0]);
+        assert!(!error, "{source}");
+        assert_eq!(
+            serde_json::from_str::<Value>(source["text"].as_str().unwrap()).unwrap(),
+            record
+        );
+    }
+}
+
+#[test]
 fn a_read_only_stdio_round_trip() {
     let env = Env::indexed();
     let (responses, out) = converse(
@@ -203,7 +303,8 @@ fn a_read_only_stdio_round_trip() {
             "context",
             "rules",
             "history",
-            "health"
+            "health",
+            "evidence"
         ]
     );
     for tool in responses[1]["result"]["tools"].as_array().unwrap() {
@@ -360,6 +461,11 @@ fn pull_note_schema_and_handler_validate_the_same_shapes() {
         json!({"path": "Notes/search-glossary.md", "start_line": 3.0}),
         json!({"path": "Notes/search-glossary.md", "start_line": 3, "end_line": 3}),
         json!({"path": "Notes/search-glossary.md", "section": "Terms"}),
+        json!({"path": "Notes/search-glossary.md", "map": true}),
+        json!({"path": "Notes/search-glossary.md", "map": true, "as_of": "2024-02-29"}),
+        json!({"pulls": [{"path": "Notes/search-glossary.md", "map": true, "as_of":"2024-02-29"}]}),
+        json!({"path": "Notes/search-glossary.md", "map": true, "start_line": 1, "end_line": 3}),
+        json!({"pulls": [{"path": "Notes/search-glossary.md", "map": true}]}),
         json!({"pulls": [{"path": "Notes/search-glossary.md"}]}),
         json!({"pulls": [{"path": "Notes/repeated-headings.md", "section": "Client > Setup"}]}),
         json!({"pulls": [{"path": "Notes/repeated-headings.md", "start_line": 17, "end_line": 19}]}),
@@ -377,6 +483,13 @@ fn pull_note_schema_and_handler_validate_the_same_shapes() {
         json!({"pulls": [{"path": "Notes/a.md", "end_line": 2}]}),
         json!({"pulls": [{"path": "Notes/a.md", "section": "A", "start_line": 1, "end_line": 1}]}),
         json!({"path": "Notes/a.md", "end_line": 2}),
+        json!({"path": "Notes/a.md", "map": true, "section": "Terms"}),
+        json!({"path": "Notes/a.md", "as_of": "2024-02-29"}),
+        json!({"path": "Notes/a.md", "map": true, "as_of":"2024-02-29", "start_line": 1}),
+        json!({"pulls": [{"path": "Notes/a.md", "map":false, "as_of":"2024-02-29"}]}),
+        json!({"path": "Notes/a.md", "section": "\0map"}),
+        json!({"pulls": [{"path": "Notes/a.md", "map": true, "section": "Terms"}]}),
+        json!({"pulls": [{"path": "Notes/a.md"}], "map": true}),
         json!({"path": "Notes/a.md", "section": "A", "start_line": 1, "end_line": 1}),
         json!({"path": "Notes/a.md", "known_rules": ["stale"]}),
         json!({"path": "Notes/a.md", "include_rules": false, "known_rules": ["stale"]}),
@@ -580,6 +693,7 @@ fn unknown_tool_arguments_are_refused_on_every_tool() {
         ),
         ("history", json!({"path": "Projects/a/a.md", "since": "x"})),
         ("health", json!({"verbose": true})),
+        ("evidence", json!({"view": "queue", "owner": "acme"})),
         (
             "withdraw",
             json!({"request_id": "r", "reason": "x", "force": true}),

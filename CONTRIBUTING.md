@@ -27,6 +27,9 @@ cargo clippy --workspace --all-targets --no-default-features --locked -- -D warn
 cargo test --workspace --locked
 cargo test --workspace --locked --features embed   # synthetic 384-dimension vectors, offline
 cargo test --workspace --locked --no-default-features   # the container build, without `ui`
+python3 -B -m unittest discover -s tests/answers -v
+cargo build --release --locked -p second-brain
+python3 -B tests/smoke/distill.py "$PWD/target/release/second-brain"
 ```
 
 The `embed` tests use a deterministic in-process encoder and never download a model; the build
@@ -39,12 +42,16 @@ cargo run -p second-brain -- mcp-docs --output docs/mcp-tools.md
 ```
 
 If you change `examples/starter-vault/`, the binary embeds it at build time, and
-`cargo test` checks that the embedded copy matches the checkout byte for byte. Run
-`python3 -B -m unittest discover -s tests/answers -v` (Python 3.9+, standard library only)
-to check the [answer evaluation](docs/answer-evaluation.md) against the same starter documents.
+`cargo test` checks that the embedded copy matches the checkout byte for byte. Use Python
+3.11+ for the full standard-library suite (the paired retrieval comparison reads TOML).
+The [answer evaluation](docs/answer-evaluation.md) checks the same starter documents. The
+[distillation](docs/distillation.md) smoke test submits synthetic notes to a temporary
+Vault for manual review and checks that the proposal stays pending. The conversion and
+distillation tests need a temporary directory outside any Vault or Git worktree. If your
+usual temporary directory is inside one, set `TMPDIR` to a directory outside it first.
 
 If you change the rows a document projects to in `search.sqlite` without changing the schema
-(chunks, edges, paragraph hashes: `project` in `crates/sb-core/src/index/sync.rs`), raise
+(chunks, edges, evidence, paragraph hashes: `project` in `crates/sb-core/src/index/sync.rs`), raise
 `PROJECTION_VERSION` in that file. An index stamped with another version is rebuilt on its next
 refresh; without the change, it keeps the rows the earlier build wrote for every document that
 stays as it is.
@@ -102,6 +109,8 @@ Reviewers check these rules on every pull request, and CI scans the history for 
 | `tests/golden/` | Pinned expectations for the document judge, the plan gate and the input digest, as plain JSON |
 | `tests/corpus/` | Synthetic English Vault with an independent `manifest.json` |
 | `tests/fixtures/` | Focused fixtures (UTF-8 neutrality) |
+| `tests/answers/`, `tests/distill/` | Offline evaluation and source conversion tests, synthetic sources and replies |
+| `scripts/` | Offline source conversion, distillation, answer and retrieval evaluation, viewer captures |
 | `examples/starter-vault/` | The English starter Vault, embedded in the binary for `init-vault` |
 | `docs/` | [architecture.md](docs/architecture.md), [cli.md](docs/cli.md), [filesystem-support.md](docs/filesystem-support.md), [governance.md](docs/governance.md), [hooks.md](docs/hooks.md), [install.md](docs/install.md), [mcp-tools.md](docs/mcp-tools.md), [setup-agents.md](docs/setup-agents.md) and [releases/](docs/releases/) |
 | `assets/` | The mark, the architecture picture, and the screenshots and the demo recording captured from the starter Vault |

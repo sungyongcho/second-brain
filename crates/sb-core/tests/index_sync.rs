@@ -39,6 +39,7 @@ fn assert_sync_equals_rebuild(fx: &Fixture, other_state: &tempfile::TempDir) {
             "edges",
             "findings",
             "paragraphs",
+            "evidence",
             "fts",
             "meta",
         ] {

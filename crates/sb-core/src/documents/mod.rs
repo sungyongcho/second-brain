@@ -48,6 +48,7 @@ pub struct Document {
     /// The frontmatter mapping (empty without a frontmatter).
     pub header: Value,
     pub body: Body,
+    pub evidence: crate::evidence::Reading,
     /// Every wikilink: the frontmatter's first, then the body's.
     pub occurrences: Vec<Link>,
 }
@@ -66,10 +67,7 @@ impl Document {
         if self.role() != Role::Slice {
             return None;
         }
-        self.header
-            .get("state")
-            .and_then(Value::as_str)
-            .and_then(SliceState::from_name)
+        slice_state(&self.header)
     }
 
     /// The frontmatter value of `name`, `None` when the key is absent.
@@ -201,6 +199,14 @@ pub fn load_header(text: &str, at: Split) -> Result<Value, (String, Option<usize
     }
 }
 
+/// Read the state of a slice from its header, including on a disk-only pull.
+pub fn slice_state(header: &Value) -> Option<SliceState> {
+    header
+        .get("state")
+        .and_then(Value::as_str)
+        .and_then(SliceState::from_name)
+}
+
 /// Reads a placed document's bytes. Pure: no IO, no clock, no other document.
 pub fn reading(place: Place, data: &[u8]) -> Reading {
     let path = place.path.clone();
@@ -234,12 +240,14 @@ pub fn reading(place: Place, data: &[u8]) -> Reading {
     match header {
         Ok(header) if problems.is_empty() => {
             let occurrences = link_occurrences_with(text, at, &body);
+            let evidence = crate::evidence::read_body(text, &body);
             Reading::Document(Document {
                 place,
                 revision,
                 text: text.to_owned(),
                 header,
                 body,
+                evidence,
                 occurrences,
             })
         }

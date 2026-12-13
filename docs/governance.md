@@ -1,7 +1,7 @@
 # Governance
 
 Routine creations and updates of notes, hubs, todos, plans, slices, accounts and new dated logs
-commit directly. Three kinds of change need the owner's approval and refuse `approval_required`
+commit directly. Four kinds of change need the owner's approval and refuse `approval_required`
 on `write`:
 
 - `rule_change`: `PRINCIPAL.md`; the named rule files under `System/rules/` (`shared.md`,
@@ -10,6 +10,9 @@ on `write`:
   (a brand-new `<owner>/RULES.md` holding exactly the embedded starter template is exempt for
   `project add`);
 - `log_change`: an edit of an existing committed log;
+- `evidence_loss`: removing or changing a [dated record](evidence.md) without keeping the
+  original in the same search partition and standing in the change set. A closure that keeps the original fields and adds `valid_to`,
+  `resolution` and `resolved_source` preserves the record;
 - `deletion`: deleting any document, or blanking a non-empty file to empty or whitespace
   (finished slices can never be deleted). A blank payload is still judged as text: a forbidden
   character or a bare CR refuses `judged` (`text_invalid`).
@@ -69,7 +72,10 @@ During `audit run --trigger timer`, the same gates as `write` apply to the whole
 including computed rewrites. One gated change keeps the entire request in review. A routine
 request returns `staged`, not a proposal. It does not start `on_proposal`. Only after the
 provider exits successfully and reports exactly the submitted ids does the timer recheck and
-commit routine requests through the normal writer. It never approves a proposal.
+commit routine requests through the normal writer. It never approves a proposal. A scheduled
+change that fails a maintenance check is refused, not turned into a new task for the owner.
+See [scheduled repairs](cli.md#scheduled-repairs) for the extra checks on consolidation,
+claim closure and document size.
 
 A proposal made for an audit run carries that run's id as `audit_run_id` in its diff manifest.
 Replaying the same request id and
@@ -202,8 +208,9 @@ final state (`committed`, `withdrawn` or `refused`) without a dead review link. 
 edits a provider command or reveals its arguments. A daily systemd user timer can run the same
 audit outside the viewer; install
 [`deploy/second-brain-audit.service`](../deploy/second-brain-audit.service) and
-[`deploy/second-brain-audit.timer`](../deploy/second-brain-audit.timer). On an unchanged day the
-timer exits after the fingerprint check without invoking a provider.
+[`deploy/second-brain-audit.timer`](../deploy/second-brain-audit.timer). A timer run shows
+the before/after Health counts and links to [Health](health.md). An unchanged incremental run
+skips the provider unless some work remains uncovered or a repair is due on a new UTC day.
 
 Every page uses the README mark in its header and as its icon. The viewer serves it without
 a session at `GET /static/logo.svg`, under the same host check and cache policy as its

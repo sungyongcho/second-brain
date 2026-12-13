@@ -31,9 +31,20 @@ Only the latest release receives security fixes.
   every string of their report, error texts included, whether a path names it as `HOME` says or
   resolved through symlinks.
 
+## External sources
+
+The optional [distillation scripts](docs/distillation.md) run outside Core, with no model
+or network client. Text, packets, replies and the final request can contain sensitive data.
+Keep them private and outside the Vault and Git. Review what you give an agent, every
+omission in the [conversion manifest](docs/source-formats.md), and each proposed claim.
+Matching hashes and quotations bind a passage to a file; they do not establish its meaning
+or scan for secrets. The scripts do not submit a change. Submit the reviewed request with
+`propose --manual-review`, never as an unattended write.
+
 ## Approval guard
 
-Rule changes, edits of committed logs and deletions need the owner's approval: an agent's
+Rule changes, edits of committed logs, loss of [dated evidence](docs/evidence.md) and
+deletions need the owner's approval: an agent's
 `write` refuses `approval_required`, and `propose` stores the change for review. Approval happens
 through `second-brain approve <id>`, `second-brain approve --all` or the local viewer (`second-brain ui`).
 The configured `[governance] on_proposal` notification runs with the rights of the proposing
@@ -127,8 +138,10 @@ The provider cannot approve or directly commit a fix through the audit tools. A 
 it is an explicit choice of policy, not proof that systemd launched the command. The timer parent
 checks a successful provider exit and the reported proposal and staged ids before passing each
 staged request to the ordinary writer without approval. The writer rechecks current revisions,
-document rules and all approval gates under its lock. `gate_all_writes` disables automatic
-application. The marker and the provider-specific launch restrictions are guardrails for a
+document rules, all approval gates and the [scheduled repair checks](docs/cli.md#scheduled-repairs)
+under its lock. A failed publication check prevents the next write and watermark update; it
+does not roll back a commit. `gate_all_writes` disables automatic application.
+The marker and the provider-specific launch restrictions are guardrails for a
 cooperative audit agent, not a sandbox: the configured provider is a process of the same OS user
 and therefore has the same filesystem powers as its launcher. A custom command receives no
 provider-specific sandbox beyond what its operator configured.
@@ -140,7 +153,8 @@ Provider-specific options are validated against that provider's capabilities. It
 `[audit] command` or `extra_args`; those, the timeout and the history bound live in `config.toml`
 only. Neither the effective command nor its extra arguments are rendered on the page or printed in
 CLI, dry-run or timer output. Timer output is deliberately minimal (`status`, `run_id`,
-`applied_count`, `proposals_count` and `would_skip`). Run history stores bounded status, counts,
+`applied_count`, `proposals_count`, `maintenance` and `would_skip`). The maintenance object
+contains only a page number, a repair-only flag and aggregate Health counts. Run history stores bounded status, counts,
 request and commit ids, summaries and redacted errors, never argv arrays, `extra_args` or raw
 provider transcripts. The temporary batch can contain note text and is private like the prompt.
 
@@ -192,8 +206,9 @@ free text. It is best effort and excluded from backups.
 The default build itself makes **no direct network request** at build time or at run time: it is
 pure Rust plus a bundled SQLite, and nothing in it opens an outbound connection. `second-brain
 audit` is not an API client, but the external provider CLI it optionally starts may contact that
-provider's service under the provider's own configuration. An unchanged incremental audit does not
-start a provider at all.
+provider's service under the provider's own configuration. A skipped audit starts no provider.
+Even without new commits, scheduled audits may start one to cover a partially shown queue or
+revisit outstanding Health repairs on a new UTC day.
 
 The optional `embed` Cargo feature is the only exception, and only when you opt into it:
 
@@ -223,6 +238,11 @@ instead of guessing. The Vault (Markdown and Git) is the source of truth: `searc
 `second-brain embed-pending`). `state.sqlite` holds pending proposals and the request ledger, so
 settle pending proposals and take a verified backup (`second-brain backup --verify-restore`)
 before upgrading across a schema change.
+
+The search projection has its own version. Projection 7 adds a rebuildable `note_evidence`
+table, not a migration of workflow state. The first writable refresh rebuilds older projections
+from Markdown. Read-only views flag an older projection as stale. An older writer does not
+enforce evidence review: reconnect clients to the new binary before relying on that gate.
 
 ## Container
 

@@ -749,7 +749,7 @@ pub fn propose(
     request: &WriteRequest,
     who: &SessionIdentity,
 ) -> Result<ProposeOutcome, CoreError> {
-    propose_scoped(core, request, who, None, false, None)
+    propose_with_audit(core, request, who, false, None)
 }
 
 /// Submits a change set through human review even when local governance would otherwise commit
@@ -759,7 +759,7 @@ pub fn propose_manual(
     request: &WriteRequest,
     who: &SessionIdentity,
 ) -> Result<ProposeOutcome, CoreError> {
-    propose_scoped(core, request, who, None, true, None)
+    propose_with_audit(core, request, who, true, None)
 }
 
 /// Submits an audit change set through human review, attributed to its audit run.
@@ -769,7 +769,7 @@ pub fn propose_audit(
     who: &SessionIdentity,
     audit_run_id: Option<&str>,
 ) -> Result<ProposeOutcome, CoreError> {
-    propose_scoped(core, request, who, None, true, audit_run_id)
+    propose_with_audit(core, request, who, true, audit_run_id)
 }
 
 /// [`propose`], with explicit manual-review routing and optional audit-run attribution.
@@ -780,7 +780,26 @@ pub fn propose_with_audit(
     manual_review: bool,
     audit_run_id: Option<&str>,
 ) -> Result<ProposeOutcome, CoreError> {
-    propose_scoped(core, request, who, None, manual_review, audit_run_id)
+    propose_scoped(core, request, who, None, manual_review, audit_run_id, None)
+}
+
+pub(crate) fn propose_scheduled(
+    core: &Core,
+    request: &WriteRequest,
+    who: &SessionIdentity,
+    manual_review: bool,
+    run_id: &str,
+    timer: crate::audit::TimerSubmission<'_>,
+) -> Result<ProposeOutcome, CoreError> {
+    propose_scoped(
+        core,
+        request,
+        who,
+        None,
+        manual_review,
+        Some(run_id),
+        Some(timer),
+    )
 }
 
 /// Submits the deletion of every file under `owner` (`project delete --purge`): the manifest
@@ -791,7 +810,7 @@ pub fn propose_purge(
     who: &SessionIdentity,
     owner: &str,
 ) -> Result<ProposeOutcome, CoreError> {
-    propose_scoped(core, request, who, Some(owner), false, None)
+    propose_scoped(core, request, who, Some(owner), false, None, None)
 }
 
 fn propose_scoped(
@@ -801,6 +820,7 @@ fn propose_scoped(
     purge: Option<&str>,
     manual_review: bool,
     audit_run_id: Option<&str>,
+    timer: Option<crate::audit::TimerSubmission<'_>>,
 ) -> Result<ProposeOutcome, CoreError> {
     request.validate()?;
     // One request-id namespace with `write`: the writer lock keeps a proposal from claiming an
@@ -868,9 +888,23 @@ fn propose_scoped(
         )));
     }
 
+    if let Some(timer) = &timer {
+        let submitted: i64 = state.query_row(
+            "SELECT count(*) FROM proposals WHERE json_extract(diff_manifest, '$.audit_run_id') = ?1",
+            [audit_run_id],
+            |r| r.get(0),
+        ).map_err(StorageError::from)?;
+        if submitted as usize + timer.staged.len() >= crate::audit::MAX_STAGED_FIXES {
+            return Ok(ProposeOutcome::Refused(Refusal::new(
+                RefusalCode::RequestConflict,
+                "the scheduled audit already submitted two requests",
+            )));
+        }
+    }
     let snap = core.snapshot()?;
-    let ev = match core.evaluate_with(request, snap, &BTreeSet::new(), manual_review)? {
+    let (ev, after) = match core.evaluate_with(request, snap, &BTreeSet::new(), manual_review)? {
         Ok(ev) => ev,
+        Err(refusal) if timer.is_some() => return Ok(ProposeOutcome::Refused(refusal)),
         Err(refusal) => {
             return match core.refuse(&mut state, request, &ctx, refusal)? {
                 Outcome::Refused(r) => Ok(ProposeOutcome::Refused(r)),
@@ -878,6 +912,14 @@ fn propose_scoped(
             };
         }
     };
+    // A failed maintenance preflight is not a new human task. Keep the original finding
+    // visible, and let the provider correct its submission without notification or followups.
+    if let Some(timer) = timer
+        && let Some(refusal) =
+            crate::audit::timer_refusal(core, &state, request, &ev, &after, timer)?
+    {
+        return Ok(ProposeOutcome::Refused(refusal));
+    }
     if ev.gated.is_empty() {
         let mut refusal = Refusal::new(
             RefusalCode::ApprovalNotNeeded,
@@ -984,39 +1026,40 @@ pub fn list_proposals(core: &Core, pending_only: bool) -> Result<Vec<Proposal>, 
     Ok(list(&state, pending_only)?)
 }
 
+/// Paths already before the owner, including inbound rewrites.
+pub(crate) fn pending_paths(state: &Connection) -> Result<BTreeSet<String>, StorageError> {
+    let mut stmt = state.prepare(
+        "SELECT value FROM proposals, json_each(proposals.followers) WHERE proposals.state = 'pending'",
+    )?;
+    Ok(stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// Every proposal attributed to one audit run, in all states, oldest first.
 pub fn proposals_for_audit_run(core: &Core, run_id: &str) -> Result<Vec<Proposal>, CoreError> {
     let state = core.storage()?.open(Db::State)?;
-    let sql = format!("SELECT {COLUMNS} FROM proposals ORDER BY created_at, rowid");
+    let sql = format!(
+        "SELECT {COLUMNS} FROM proposals \
+        WHERE json_extract(diff_manifest, '$.audit_run_id') = ?1 ORDER BY created_at, rowid"
+    );
     let mut stmt = state.prepare(&sql).map_err(StorageError::from)?;
     let rows = stmt
-        .query_map([], row_to_proposal)
+        .query_map([run_id], row_to_proposal)
         .map_err(StorageError::from)?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(StorageError::from)?;
-    Ok(rows
-        .into_iter()
-        .filter(|p| p.manifest.as_ref().and_then(|m| m.audit_run_id.as_deref()) == Some(run_id))
-        .collect())
+    Ok(rows)
 }
 
 /// Request ids of proposals that carry an audit-run attribution.
 pub fn audit_pending_request_ids(state: &Connection) -> Result<BTreeSet<String>, StorageError> {
-    let mut stmt = state.prepare("SELECT request_id, diff_manifest FROM proposals")?;
-    let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut out = BTreeSet::new();
-    for (id, manifest) in rows {
-        if serde_json::from_str::<DiffManifest>(&manifest)
-            .ok()
-            .and_then(|m| m.audit_run_id)
-            .is_some()
-        {
-            out.insert(id);
-        }
-    }
-    Ok(out)
+    let mut stmt = state.prepare(
+        "SELECT request_id FROM proposals WHERE json_extract(diff_manifest, '$.audit_run_id') IS NOT NULL",
+    )?;
+    Ok(stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// One proposal by full id or unique prefix.

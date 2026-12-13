@@ -263,19 +263,15 @@ impl Fx {
 
 /// A request with a limit.
 pub fn req(query: &str, limit: usize) -> SearchRequest {
-    SearchRequest {
-        query: query.to_owned(),
-        filters: Filters::default(),
-        limit,
-    }
+    req_with(query, limit, Filters::default())
 }
 
 /// A request with filters.
 pub fn req_with(query: &str, limit: usize, filters: Filters) -> SearchRequest {
     SearchRequest {
-        query: query.to_owned(),
         filters,
         limit,
+        ..SearchRequest::new(query)
     }
 }
 

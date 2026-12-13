@@ -35,6 +35,11 @@ fn days_in_month(year: i32, month: u32) -> u32 {
 }
 
 impl Date {
+    /// The UTC day of a UNIX timestamp in seconds.
+    pub fn utc(at: f64) -> Date {
+        Self::from_days_since_epoch((at / 86_400.0).floor() as i64)
+    }
+
     /// A valid date (years 1 to 9999).
     pub fn new(year: i32, month: u32, day: u32) -> Option<Date> {
         ((1..=9999).contains(&year)

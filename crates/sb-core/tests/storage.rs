@@ -363,6 +363,63 @@ fn search_graph_constraints_and_cascades() {
     conn.execute("INSERT INTO tags(note_id, tag) VALUES (?1, 'x')", [a])
         .unwrap();
 
+    // An evidence record is a fact (value, kind) or a question, with a period that ends later
+    // than it starts and a resolution only where the period is closed.
+    let evidence = |ord: i64, columns: &str, values: &str| {
+        conn.execute(
+            &format!(
+                "INSERT INTO note_evidence(note_id, ord, line, key, source, valid_from, {columns}) \
+                 VALUES (?1, ?2, 3, 'contract.price', 'agreement p.4', '2024-05-13', {values})"
+            ),
+            params![a, ord],
+        )
+    };
+    evidence(0, "value, kind", "'44.00', 'decision'").unwrap();
+    evidence(1, "question", "'Which value applies?'").unwrap();
+    evidence(
+        2,
+        "question, valid_to, resolution, resolved_source",
+        "'Which?', '2024-09-09', '44.00 applies', 'amendment p.2'",
+    )
+    .unwrap();
+    evidence(
+        3,
+        "value, kind, valid_to",
+        "'44.00', 'absence', '2024-05-14'",
+    )
+    .unwrap();
+    // (note_id, ord) is unique.
+    assert!(constraint_fails(evidence(
+        0,
+        "value, kind",
+        "'44.00', 'decision'"
+    )));
+    for (columns, values) in [
+        ("value", "'44.00'"),
+        ("value, kind", "'44.00', 'guess'"),
+        ("question, kind", "'Which?', 'decision'"),
+        ("value, question, kind", "'44.00', 'Which?', 'decision'"),
+        ("kind", "'decision'"),
+        ("value, kind, valid_to", "'44.00', 'decision', '2024-05-13'"),
+        (
+            "value, kind, valid_to, resolution",
+            "'44.00', 'decision', '2024-09-09', 'r'",
+        ),
+        (
+            "value, kind, resolution, resolved_source",
+            "'44.00', 'decision', 'r', 's'",
+        ),
+        ("question, valid_to", "'Which?', '2024-09-09'"),
+    ] {
+        assert!(constraint_fails(evidence(9, columns, values)), "{columns}");
+    }
+    // A line is 1-based.
+    assert!(constraint_fails(conn.execute(
+        "INSERT INTO note_evidence(note_id, ord, line, key, value, kind, source, valid_from) \
+         VALUES (?1, 9, 0, 'k', 'v', 'decision', 's', '2024-05-13')",
+        [a],
+    )));
+
     // Deleting the note cascades to every child row.
     conn.execute("DELETE FROM notes WHERE id = ?1", [a])
         .unwrap();
@@ -371,6 +428,7 @@ fn search_graph_constraints_and_cascades() {
         "chunks",
         "note_findings",
         "note_paragraphs",
+        "note_evidence",
         "tags",
     ] {
         let left: i64 = conn

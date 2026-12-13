@@ -189,6 +189,34 @@ CREATE TABLE IF NOT EXISTS note_paragraphs (
 );
 CREATE INDEX IF NOT EXISTS note_paragraphs_hash ON note_paragraphs(para_hash);
 
+-- The records of each note's top-level `sb-evidence` blocks, in note order: a fact (`value`,
+-- `kind`) or a question, its source and its period [valid_from, valid_to), open while valid_to
+-- is NULL. Dates are YYYY-MM-DD. An index an earlier build created gains the table, empty, when
+-- it is next opened for writing, and its rows on the rebuild the projection version asks for.
+CREATE TABLE IF NOT EXISTS note_evidence (
+    note_id         INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    ord             INTEGER NOT NULL CHECK(ord >= 0),
+    line            INTEGER NOT NULL CHECK(line >= 1),
+    key             TEXT NOT NULL,
+    value           TEXT,
+    question        TEXT,
+    kind            TEXT CHECK(kind IN ('observation', 'decision', 'inference', 'absence')),
+    source          TEXT NOT NULL,
+    valid_from      TEXT NOT NULL,
+    valid_to        TEXT,
+    observed_at     TEXT,
+    resolution      TEXT,
+    resolved_source TEXT,
+    PRIMARY KEY (note_id, ord),
+    CHECK((value IS NULL) != (question IS NULL)),
+    CHECK((kind IS NULL) = (value IS NULL)),
+    CHECK(valid_to IS NULL OR valid_to > valid_from),
+    CHECK((resolution IS NULL) = (resolved_source IS NULL)),
+    CHECK(resolution IS NULL OR valid_to IS NOT NULL),
+    CHECK(question IS NULL OR (valid_to IS NULL) = (resolution IS NULL))
+);
+CREATE INDEX IF NOT EXISTS note_evidence_key ON note_evidence(key, valid_from);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5 (
     title, summary, path, aliases_text, tags_text,
     content = 'notes', content_rowid = 'id',

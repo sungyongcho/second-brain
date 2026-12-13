@@ -353,6 +353,7 @@ fn write_audit_run(fx: &Fixture, id: &str, proposals: &[&str], summary: &str) {
         changed_repos: 0,
         health_errors: 0,
         health_advisories: 0,
+        maintenance: None,
         proposals_created: proposals.iter().map(|id| (*id).to_owned()).collect(),
         applied: Default::default(),
         summary: summary.to_owned(),
@@ -440,7 +441,14 @@ fn unauthenticated_requests_are_forbidden_and_the_bootstrap_works_once() {
         format!("http://127.0.0.1:{PORT}/auth?bootstrap={token}")
     );
     runtime().block_on(async {
-        for path in ["/", "/proposals", "/proposals/test", "/status", "/audit"] {
+        for path in [
+            "/",
+            "/proposals",
+            "/proposals/test",
+            "/status",
+            "/health",
+            "/audit",
+        ] {
             let response = send(&ui, get(path, HOST, None)).await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
             assert_hardened(&response);
@@ -2897,5 +2905,480 @@ fn audit_page_resolves_concrete_provider_defaults_and_shows_the_auto_target() {
             "{page}"
         );
         assert!(page.contains("<span class=\"badge badge-ok\">ready</span>"), "{page}");
+    });
+}
+
+const SHARED_LINE: &str =
+    "Ask one question at a time and wait for the answer before giving any feedback.";
+const SHARED_END: &str = "Then summarize the answer in one sentence.";
+const HEALTH_ONE: &str = "Notes/health/part-<one>.md";
+const HEALTH_TWO: &str = "Notes/health/part-two.md";
+
+/// Two notes that repeat one paragraph, with markup and Markdown around the copies and text
+/// further away that no context may show.
+fn seed_shared_paragraph(fx: &Fixture) {
+    write_vault_doc(
+        fx,
+        HEALTH_ONE,
+        &format!(
+            "# Part one\n\nStart a guided session with [[{}]].\n\n## Format\n\n\
+             **Introduce** a [topic](javascript:alert(1)) <script>alert('x')</script>.\n\n\
+             {SHARED_LINE}\n{SHARED_END}\n\n\
+             ## Later\n\nA distant line of part one.\n\nThe far end of part one.\n",
+            HEALTH_TWO.trim_end_matches(".md")
+        ),
+    );
+    write_vault_doc(
+        fx,
+        HEALTH_TWO,
+        &format!(
+            "# Part two\n\nApply the feedback from [[{}]].\n\n## Format\n\n\
+             {SHARED_LINE}\n{SHARED_END}\n\n\
+             Review corrections together.\n\n## Later\n\nA distant line of part two.\n",
+            HEALTH_ONE.trim_end_matches(".md")
+        ),
+    );
+    fx.vault.git(&["add", "-A"]);
+    fx.vault
+        .git(&["commit", "-q", "--no-gpg-sign", "-m", "shared paragraph"]);
+    fx.core().index(false).unwrap().unwrap();
+}
+
+async fn health(ui: &Arc<Ui>, cookie: &str, query: &str) -> String {
+    let response = send(ui, get(&format!("/health{query}"), HOST, Some(cookie))).await;
+    assert_eq!(response.status(), StatusCode::OK, "{query}");
+    assert_hardened(&response);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    text(response).await
+}
+
+fn findings(page: &str) -> usize {
+    page.matches("<details class=\"hf ").count()
+}
+
+#[test]
+fn the_health_page_requires_a_session_an_exact_host_and_a_get() {
+    let fx = Fixture::new();
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        // No session, even with a query no handler could read: forbidden before anything else.
+        for path in [
+            "/health",
+            "/health?severity=error",
+            "/health?kind=a&kind=b",
+            "/health?q=%FF",
+        ] {
+            let response = send(&ui, get(path, HOST, None)).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+            assert_hardened(&response);
+            assert_eq!(text(response).await, "Forbidden\n");
+        }
+        let foreign = format!("{SESSION_COOKIE}={}", "cd".repeat(32));
+        let response = send(&ui, get("/health", HOST, Some(&foreign))).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let cookie = session_cookie(&ui, &token).await;
+        for host in ["127.0.0.1:1", "evil.example:47123", "127.0.0.1"] {
+            let response = send(&ui, get("/health", host, Some(&cookie))).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{host}");
+            assert_hardened(&response);
+        }
+
+        let page = health(&ui, &cookie, "").await;
+        let (header, body) = page.split_once("</header>").unwrap();
+        for link in [
+            r#"<nav aria-label="Main"><a href="/proposals">Proposals</a>"#,
+            r#"<a href="/status">Status</a><a href="/health" aria-current="page">Health</a><a href="/audit">Audit</a></nav>"#,
+        ] {
+            assert!(header.contains(link), "{link}\n{header}");
+        }
+        assert!(page.contains("<title>Health - Second Brain</title>"));
+        assert!(body.contains("<h1>Health</h1>"), "{body}");
+        assert!(!page.contains("style="), "{page}");
+        assert!(!page.contains("<script>"), "{page}");
+        assert!(
+            !page.contains("name=\"csrf\""),
+            "a read-only page posts nothing"
+        );
+
+        // The page is one address: nothing below it, and no way to write to it.
+        for path in ["/health/", "/health/Notes/xss.md", "/health.json", "/healthz"] {
+            let response = send(&ui, get(path, HOST, Some(&cookie))).await;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+            assert_hardened(&response);
+        }
+        for method in ["POST", "PUT", "DELETE", "PATCH"] {
+            let mut request = post("/health", Some(&cookie), Some(ORIGIN), "csrf=x");
+            *request.method_mut() = method.parse().unwrap();
+            let response = send(&ui, request).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::METHOD_NOT_ALLOWED,
+                "{method}"
+            );
+            assert_hardened(&response);
+        }
+
+        // Every other page reaches it from the common navigation, and Status from its tiles.
+        for path in ["/proposals", "/status", "/audit"] {
+            let other = text(send(&ui, get(path, HOST, Some(&cookie))).await).await;
+            assert!(
+                other.contains(r#"<a href="/health">Health</a>"#),
+                "{path}\n{other}"
+            );
+        }
+        let status = text(send(&ui, get("/status", HOST, Some(&cookie))).await).await;
+        for link in [
+            r#"<a class="cta" href="/health">View findings &rarr;</a>"#,
+            r#"<a class="cta" href="/health">All findings &rarr;</a>"#,
+        ] {
+            assert!(status.contains(link), "{link}\n{status}");
+        }
+    });
+}
+
+#[test]
+fn the_health_page_lists_filters_and_shows_both_copies_in_a_bounded_context() {
+    let fx = Fixture::new();
+    seed_shared_paragraph(&fx);
+    let (ui, token) = fx.ui();
+    let report = sb_core::health::health_read_only(
+        &CoreOptions::from_config(&fx.config()).unwrap(),
+        &sb_core::view::Settings::from_config(&fx.config()),
+        None,
+        sb_core::session::now(),
+    )
+    .unwrap();
+    let total = report.error_count + report.advisory_count + report.information_count;
+    assert!(report.error_count >= 1, "{report:?}");
+    runtime().block_on(async {
+        let cookie = session_cookie(&ui, &token).await;
+        // The counts are the report's, and the pages of each severity hold every finding.
+        let all = health(&ui, &cookie, "").await;
+        for needle in [
+            format!(r#"<span class="muted">{}</span>"#, sb_ui::html::count(total, "finding", "findings")),
+            format!(r#"href="/health" aria-current="true"><span>All</span><b>{total}</b></a>"#),
+            format!(r#"href="/health?severity=error"><span>Errors</span><b>{}</b></a>"#, report.error_count),
+            format!(r#"href="/health?severity=advisory"><span>Advisories</span><b>{}</b></a>"#, report.advisory_count),
+            format!(r#"href="/health?severity=info"><span>Information</span><b>{}</b></a>"#, report.information_count),
+        ] {
+            assert!(all.contains(&needle), "{needle}\n{all}");
+        }
+        for (severity, count) in [
+            ("", total),
+            ("error", report.error_count),
+            ("advisory", report.advisory_count),
+            ("info", report.information_count),
+        ] {
+            let mut seen = 0;
+            for number in 1..=count.div_ceil(sb_ui::health::PAGE_LEN).max(1) {
+                let page = health(&ui, &cookie, &format!("?severity={severity}&page={number}")).await;
+                seen += findings(&page);
+            }
+            assert_eq!(seen, count, "{severity}");
+        }
+        for finding in &report.errors {
+            let query = format!(
+                "?severity=error&kind={}&q={}",
+                sb_ui::html::encode_segment(&finding.kind),
+                sb_ui::html::encode_segment(finding.paths.first().map_or("", String::as_str)),
+            );
+            let page = health(&ui, &cookie, &query).await;
+            for field in [&finding.kind, &finding.detail, &finding.next_step] {
+                assert!(page.contains(&sb_ui::html::escape(field)), "{field}\n{page}");
+            }
+            for path in &finding.paths {
+                assert!(
+                    page.contains(&format!("<li><code>{}</code></li>", sb_ui::html::escape(path))),
+                    "{path}\n{page}"
+                );
+            }
+        }
+
+        let query = "?severity=error&kind=shared_paragraph&q=notes%2Fhealth";
+        let page = health(&ui, &cookie, query).await;
+        assert_eq!(findings(&page), 1, "{page}");
+        let one = "Notes/health/part-&lt;one&gt;.md";
+        for needle in [
+            // The only match opens with its exact paths, lines and advice.
+            r#"<details class="hf s-error" id="f-"#,
+            r#"<code class="kind">shared_paragraph</code><span class="hf-fig">2 documents</span>"#,
+            r#"<span class="hf-title">Documents repeat the same paragraph</span>"#,
+            &format!("<li><code>{one}</code></li><li><code>{HEALTH_TWO}</code></li>"),
+            &format!("stands verbatim at {one}:9, {HEALTH_TWO}:7."),
+            "<h3>Suggested fix</h3><p>Keep the paragraph in the document that owns its topic",
+            "<h3>Copies in context</h3>",
+            &format!("<figcaption><code>{one}</code><span class=\"muted\">line 9</span></figcaption>"),
+            &format!("<figcaption><code>{HEALTH_TWO}</code><span class=\"muted\">line 7</span></figcaption>"),
+            // Markdown and markup around a copy stay text.
+            r#"<div class="ln"><span class="no">7</span><span class="lt">**Introduce** a [topic](javascript:alert(1)) &lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;.</span></div>"#,
+            r#"<div class="ln"><span class="no">8</span><span class="lt"></span></div>"#,
+            &format!(r#"<div class="ln same"><span class="no">9</span><span class="lt"><span class="vh">Shared: </span>{SHARED_LINE}</span></div>"#),
+            &format!(r#"<div class="ln same"><span class="no">10</span><span class="lt"><span class="vh">Shared: </span>{SHARED_END}</span></div>"#),
+            r#"<div class="ln"><span class="no">12</span><span class="lt">## Later</span></div>"#,
+            r#"<div class="ln"><span class="no">5</span><span class="lt">## Format</span></div>"#,
+            &format!(r#"<div class="ln same"><span class="no">7</span><span class="lt"><span class="vh">Shared: </span>{SHARED_LINE}</span></div>"#),
+            &format!(r#"<div class="ln same"><span class="no">8</span><span class="lt"><span class="vh">Shared: </span>{SHARED_END}</span></div>"#),
+            r#"<div class="ln"><span class="no">10</span><span class="lt">Review corrections together.</span></div>"#,
+            "<pre class=\"hp-code\">See [[Notes/health/part-&lt;one&gt;]].</pre>",
+            r#"<input type="hidden" name="severity" value="error">"#,
+            r#"<input type="hidden" name="kind" value="shared_paragraph">"#,
+            r#"name="q" value="notes/health""#,
+        ] {
+            assert!(page.contains(needle), "{needle}\n{page}");
+        }
+        assert!(page.contains(" open><summary>"), "{page}");
+        assert_eq!(page.matches("<figure class=\"hp-copy\">").count(), 2, "{page}");
+        // Two lines each way, and nothing else of either document or of any other.
+        for hidden in [
+            "Part one",
+            "Start a guided session",
+            "distant line",
+            "far end",
+            "Apply the feedback",
+            "A note quoting",
+            "<script>alert",
+            "<a href=\"javascript",
+        ] {
+            assert!(!page.contains(hidden), "{hidden}\n{page}");
+        }
+        // Each copy shows six lines: two before, the paragraph's two, and two after.
+        assert_eq!(page.matches("<div class=\"ln").count(), 12, "{page}");
+
+        // Another severity or kind hides it; the text also finds it by its detail.
+        for query in [
+            "?severity=advisory&q=notes%2Fhealth%2Fpart-two",
+            "?kind=orphan_note&q=part-two",
+            "?severity=error&kind=shared_paragraph&q=no-such-text",
+        ] {
+            let page = health(&ui, &cookie, query).await;
+            assert!(!page.contains("Copies in context"), "{query}\n{page}");
+        }
+        let page = health(&ui, &cookie, "?q=PART-TWO.MD%3A7").await;
+        assert!(page.contains("<h3>Copies in context</h3>"), "{page}");
+    });
+}
+
+#[test]
+fn a_health_query_only_narrows_the_list_and_never_reads_a_file_or_injects_markup() {
+    let fx = Fixture::new();
+    seed_shared_paragraph(&fx);
+    fs::write(fx.state.path().join("outside.md"), "OUTSIDE-SECRET-LINE\n").unwrap();
+    let outside = sb_ui::html::encode_segment(fx.state.path().join("outside.md").to_str().unwrap());
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let cookie = session_cookie(&ui, &token).await;
+        let whole = health(&ui, &cookie, "").await;
+        let shown = findings(&whole);
+        assert!(shown >= 1);
+        // Parameters the page does not know change nothing; a document's text shows only
+        // around a shared paragraph, never because an address names the document.
+        for query in [
+            "?path=Notes%2Fxss.md",
+            "?file=Notes%2Fxss.md&line=1&context=9999",
+            &format!("?path={outside}&doc={outside}"),
+            "?open=..%2F..%2F..%2Fetc%2Fpasswd",
+            "?id=f-0&copies=all&lines=1-100000",
+        ] {
+            let page = health(&ui, &cookie, query).await;
+            assert_eq!(findings(&page), shown, "{query}");
+            assert_eq!(page, whole, "{query}");
+        }
+        for query in [
+            "?kind=Notes%2Fxss.md",
+            &format!("?kind={outside}"),
+            &format!("?q={outside}"),
+            "?kind=..%2F..%2F..%2Fetc%2Fpasswd",
+            "?q=..%2F..%2F..%2Fetc%2Fpasswd",
+            "?q=Notes%2Fxss.md%3A1",
+            "?severity=..%2Fstatus&kind=%00&q=%00%0D%0A",
+        ] {
+            let page = health(&ui, &cookie, query).await;
+            for leak in ["OUTSIDE-SECRET-LINE", "A note quoting", "root:", "distant line"] {
+                assert!(!page.contains(leak), "{leak}: {query}\n{page}");
+            }
+        }
+
+        // Markup in every parameter comes back escaped, in the form and in the links.
+        let attack = "%22%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E%3Cimg%20src%3Dx%20onerror%3Dalert(2)%3E";
+        let query = format!("?severity={attack}&kind={attack}&q={attack}&page={attack}");
+        let page = health(&ui, &cookie, &query).await;
+        // Below the common header, whose mark is the page's only image, no tag of the attack
+        // stands.
+        let (_, body) = page.split_once("</header>").unwrap();
+        for raw in ["<script", "<img", "onerror=alert(2)>"] {
+            assert!(!body.contains(raw), "{raw}\n{body}");
+        }
+        for needle in [
+            r#"name="kind" value="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;img src=x onerror=alert(2)&gt;""#,
+            r#"name="q" value="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;img src=x onerror=alert(2)&gt;""#,
+            "kind=%22%3E%3Cscript%3Ealert%281%29%3C%2Fscript%3E",
+            "No finding matches these filters.",
+            // The unknown severity fell back to every finding.
+            r#"aria-current="true"><span>All</span>"#,
+        ] {
+            assert!(page.contains(needle), "{needle}\n{page}");
+        }
+        assert!(!page.contains("name=\"severity\""), "{page}");
+        assert_eq!(findings(&page), 0);
+
+        // A query that cannot be read shows the whole list instead of an error page.
+        for query in ["?kind=a&kind=b", "?page=1&page=2", "?&&=&==", "?"] {
+            let page = health(&ui, &cookie, query).await;
+            assert_eq!(findings(&page), shown, "{query}");
+        }
+        // Bytes that are no UTF-8 are a text nothing matches.
+        let page = health(&ui, &cookie, "?q=%FF%FE").await;
+        assert_eq!(findings(&page), 0, "{page}");
+        assert!(page.contains("No finding matches these filters."), "{page}");
+        // Out-of-range pages land on the last one; a long text is cut, not refused.
+        let far = health(&ui, &cookie, "?page=18446744073709551615").await;
+        assert!(findings(&far) >= 1, "{far}");
+        let long = health(&ui, &cookie, &format!("?q={}", "a".repeat(5_000))).await;
+        assert!(
+            long.contains(&format!(r#"name="q" value="{}""#, "a".repeat(sb_ui::health::TEXT_CHARS))),
+            "{long}"
+        );
+    });
+}
+
+#[test]
+fn health_get_reads_only_and_explains_a_vault_without_an_index() {
+    let fx = Fixture {
+        vault: TempVault::materialize(&corpus_dir()),
+        state: tempfile::tempdir().unwrap(),
+    };
+    let core = fx.core();
+    let (ui, token) = fx.ui();
+    let head = fx.vault.git(&["rev-parse", "HEAD"]);
+    runtime().block_on(async {
+        let cookie = session_cookie(&ui, &token).await;
+        for has_id in [false, true] {
+            if has_id {
+                core.storage().unwrap();
+            }
+            let page = health(&ui, &cookie, "?severity=error").await;
+            for needle in [
+                r#"<span class="pill p-warn"><span class="dot"></span>1 error</span>"#,
+                r#"<code class="kind">index_not_ready</code>"#,
+                r#"<span class="hf-title">The index has not been built</span>"#,
+                r#"<span class="dir">No path</span>"#,
+                "<p>The index has not been built, so no document was checked.</p>",
+                "<h3>Suggested fix</h3><p>Run `second-brain index` to build the index.</p>",
+                r#" open><summary>"#,
+            ] {
+                assert!(page.contains(needle), "{needle}\n{page}");
+            }
+            assert_eq!(findings(&page), 1, "{page}");
+            assert!(!page.contains("The index lags"), "{page}");
+            for name in ["state.sqlite", "metrics.sqlite", "search.sqlite"] {
+                assert!(
+                    !fx.state_path().join(name).exists(),
+                    "GET /health created {name}"
+                );
+            }
+            assert_eq!(
+                sb_core::view::stored_vault_id(core.repo().common_dir()).is_some(),
+                has_id
+            );
+        }
+        assert_eq!(fx.vault.git(&["rev-parse", "HEAD"]), head);
+        assert_eq!(fx.vault.git(&["status", "--porcelain"]), "");
+    });
+}
+
+#[test]
+fn the_health_page_leaves_an_indexed_vault_and_its_state_as_they_were() {
+    let fx = Fixture::new();
+    seed_shared_paragraph(&fx);
+    // An edit after the index: the page reads the index as it stands and says that it lags.
+    write_vault_doc(
+        &fx,
+        "Notes/after.md",
+        "# After\n\nA note the index has not seen.\n",
+    );
+    fx.vault.git(&["add", "-A"]);
+    fx.vault
+        .git(&["commit", "-q", "--no-gpg-sign", "-m", "after the index"]);
+    let snapshot = |fx: &Fixture| {
+        let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+        let mut dirs = vec![fx.state_path()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let entry = entry.unwrap();
+                let meta = entry.metadata().unwrap();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if meta.is_dir() {
+                    dirs.push(entry.path());
+                } else if !name.ends_with("-shm") && !name.ends_with("-wal") {
+                    // SQLite keeps empty sidecar files beside a database a reader opened.
+                    files.push((entry.path(), fs::read(entry.path()).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        files
+    };
+    let (ui, token) = fx.ui();
+    let before = snapshot(&fx);
+    let head = fx.vault.git(&["rev-parse", "HEAD"]);
+    runtime().block_on(async {
+        let cookie = session_cookie(&ui, &token).await;
+        for query in ["", "?severity=error&kind=shared_paragraph", "?q=part-two"] {
+            let page = health(&ui, &cookie, query).await;
+            assert!(
+                page.contains("<p class=\"notice\" role=\"status\">The index lags the Vault"),
+                "{query}\n{page}"
+            );
+            assert!(!page.contains("Notes/after.md"), "{query}\n{page}");
+        }
+    });
+    assert!(snapshot(&fx) == before, "GET /health wrote to the state");
+    for name in ["search.sqlite-wal", "state.sqlite-wal"] {
+        let sidecar = fx.state_path().join(name);
+        assert!(
+            !sidecar.exists() || fs::metadata(&sidecar).unwrap().len() == 0,
+            "GET /health wrote to {name}"
+        );
+    }
+    assert!(
+        !fx.state_path().join("metrics.sqlite").exists(),
+        "GET /health recorded usage"
+    );
+    assert_eq!(fx.vault.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(fx.vault.git(&["status", "--porcelain"]), "");
+}
+
+#[test]
+fn an_unreadable_index_answers_with_an_escaped_error_page() {
+    let fx = Fixture::new();
+    let mut broken = 0;
+    for name in ["search.sqlite", "search.sqlite-wal", "search.sqlite-shm"] {
+        let path = fx.state_path().join(name);
+        if path.exists() {
+            fs::write(&path, b"<script>not a database</script>").unwrap();
+            broken += 1;
+        }
+    }
+    assert!(broken >= 1, "the index lives in the state directory");
+    let (ui, token) = fx.ui();
+    runtime().block_on(async {
+        let cookie = session_cookie(&ui, &token).await;
+        let response = send(&ui, get("/health?severity=error", HOST, Some(&cookie))).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_hardened(&response);
+        let page = text(response).await;
+        for needle in [
+            "<title>Health unavailable - Second Brain</title>",
+            "<h1>Health unavailable</h1><p class=\"error\" role=\"alert\">",
+            r#"<a href="/health" aria-current="page">Health</a>"#,
+            r#"<a href="/status">Back to Status</a>"#,
+        ] {
+            assert!(page.contains(needle), "{needle}\n{page}");
+        }
+        assert!(!page.contains("<script>not"), "{page}");
+        assert!(!page.contains("<details"), "{page}");
     });
 }

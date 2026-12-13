@@ -377,7 +377,7 @@ pub struct EmbedReport {
     pub index_epoch: String,
     /// Distinct body chunks in the index.
     pub chunks: usize,
-    /// Chunks that had no vector for the model.
+    /// Chunks that had no vector of the model's dimension for the model.
     pub pending: usize,
     pub inserted: usize,
     pub batches: usize,
@@ -468,7 +468,8 @@ fn collect_garbage(
     Ok(Ok(removed))
 }
 
-/// Encodes every indexed body chunk the model has no vector for, then prunes stale vectors.
+/// Encodes every indexed body chunk the model has no vector of its dimension for, then prunes
+/// stale vectors. A row stored under the model's name with another dimension is encoded again.
 pub fn embed_pending(
     storage: &storage::Storage,
     embedder: &dyn TextEmbedder,
@@ -513,11 +514,15 @@ pub fn embed_pending_with(
     };
     let epoch = mark.epoch.clone();
     let mut vectors = open_store(storage, embedder)?;
+    // A row of another dimension cannot be compared with a query vector, so it is not coverage.
     let existing: HashSet<String> = {
-        let mut stmt =
-            vectors.prepare("SELECT chunk_hash FROM vec_chunks WHERE embed_model = ?1")?;
-        stmt.query_map([embedder.model()], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?
+        let mut stmt = vectors.prepare(
+            "SELECT chunk_hash FROM vec_chunks WHERE embed_model = ?1 AND embed_dim = ?2",
+        )?;
+        stmt.query_map(params![embedder.model(), embedder.dim() as i64], |r| {
+            r.get(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?
     };
     let pending: Vec<&Pending> = chunks
         .iter()
@@ -556,8 +561,12 @@ pub fn embed_pending_with(
         report.inserted += with_immediate_tx(&mut vectors, |tx| {
             let mut stmt = tx.prepare(
                 "INSERT INTO vec_chunks(chunk_hash, embed_model, embed_dim, embedding) \
-                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(chunk_hash, embed_model) DO NOTHING",
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT(chunk_hash, embed_model) DO UPDATE SET \
+                 embed_dim = excluded.embed_dim, embedding = excluded.embedding, \
+                 created_at = unixepoch('subsec') \
+                 WHERE vec_chunks.embed_dim != excluded.embed_dim",
             )?;
+            // A row another writer stored with this dimension meanwhile is left as it is.
             let mut n = 0;
             for (c, v) in batch.iter().zip(&encoded) {
                 n += stmt.execute(params![
@@ -592,6 +601,8 @@ pub struct VectorHits {
     pub hits: Vec<LaneHit>,
     /// BLOB rows loaded: only eligible chunks are ever read.
     pub rows_loaded: usize,
+    /// The loaded rows compared with the query vector: those that decode to its dimension.
+    pub scored: usize,
 }
 
 /// Scores the eligible chunks' vectors against the query vector.
@@ -628,6 +639,7 @@ pub fn vector_lane(
     let wanted = serde_json::to_string(&hashes).expect("hashes serialize");
     let mut best: BTreeMap<i64, LaneHit> = BTreeMap::new();
     let mut rows_loaded = 0;
+    let mut scored = 0;
     let mut stmt = vq.conn.prepare(
         "SELECT chunk_hash, embedding FROM vec_chunks \
          WHERE embed_model = ?1 AND chunk_hash IN (SELECT value FROM json_each(?2))",
@@ -638,9 +650,11 @@ pub fn vector_lane(
     for row in rows {
         let (hash, blob) = row?;
         rows_loaded += 1;
-        let Some(v) = decode(&blob) else {
+        // A vector of another dimension cannot be compared with this query vector.
+        let Some(v) = decode(&blob).filter(|v| v.len() == vq.vector.len()) else {
             continue;
         };
+        scored += 1;
         let score = cosine(&vq.vector, &v);
         for (note, chunk, path) in by_hash.get(&hash).into_iter().flatten() {
             let better = best
@@ -666,7 +680,11 @@ pub fn vector_lane(
             .then_with(|| a.path.cmp(&b.path))
     });
     hits.truncate(DEPTH);
-    Ok(VectorHits { hits, rows_loaded })
+    Ok(VectorHits {
+        hits,
+        rows_loaded,
+        scored,
+    })
 }
 
 /// The active model `vectors.sqlite` records.

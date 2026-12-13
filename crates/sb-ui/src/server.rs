@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
+use axum::extract::rejection::QueryRejection;
 use axum::extract::{Form, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -25,7 +26,7 @@ use sb_core::proposals;
 use sb_core::turn::{ApprovedVia, Core, CoreOptions, Outcome};
 use serde::Deserialize;
 
-use crate::{html, status};
+use crate::{health, html, status};
 
 /// The fallback loopback address (and the only one outside Linux).
 pub const BIND_HOST: &str = "127.0.0.1";
@@ -569,6 +570,50 @@ async fn status_page(State(ui): State<Arc<Ui>>, headers: HeaderMap) -> Response 
                 "the worker failed",
                 ui.countdown(),
             ),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct HealthQuery {
+    severity: Option<String>,
+    kind: Option<String>,
+    q: Option<String>,
+    page: Option<String>,
+}
+
+/// `GET /health`: the findings of the index-only view. Like `GET /audit` it writes nothing, so
+/// it records no usage either. A query that cannot be read shows the whole list.
+async fn health_page(
+    State(ui): State<Arc<Ui>>,
+    headers: HeaderMap,
+    query: Result<Query<HealthQuery>, QueryRejection>,
+) -> Response {
+    if ui.session(&headers).is_none() {
+        return forbidden();
+    }
+    let filter = match &query {
+        Ok(Query(q)) => health::Filter::parse(
+            q.severity.as_deref(),
+            q.kind.as_deref(),
+            q.q.as_deref(),
+            q.page.as_deref(),
+        ),
+        Err(_) => health::Filter::parse(None, None, None, None),
+    };
+    let worker = ui.clone();
+    let now = sb_core::session::now();
+    let page = blocking(move || -> Result<health::HealthPage, String> {
+        let opts = worker.options()?;
+        health::collect(&worker.config, &opts, filter, now).map_err(|e| e.to_string())
+    })
+    .await
+    .unwrap_or_else(|| Err("the worker failed".into()));
+    match page {
+        Ok(page) => html(StatusCode::OK, html::health_page(&page, ui.countdown())),
+        Err(e) => html(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            html::health_unavailable_page(&e, ui.countdown()),
         ),
     }
 }
@@ -1519,6 +1564,7 @@ pub fn router(ui: Arc<Ui>) -> Router {
         .route("/proposals", get(proposals_page))
         .route("/proposals/{id}", get(proposal_page))
         .route("/status", get(status_page))
+        .route("/health", get(health_page))
         .route("/audit", get(audit_page))
         .route("/audit/settings", post(audit_settings))
         .route("/audit/providers/add", post(audit_provider_add))

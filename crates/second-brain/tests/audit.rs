@@ -572,6 +572,7 @@ fn audit_mcp_profile_exposes_exact_tools_and_forces_attribution() {
         names,
         vec![
             "context",
+            "evidence",
             "health",
             "history",
             "list_documents",
@@ -641,6 +642,767 @@ fn routine_fix() -> Value {
         Value::Null,
         &note_text("Routine", "Verified by the scheduled inspection."),
     )
+}
+
+// Run the real scheduled submission and finalization paths. The child may correct
+// a refused candidate; its terminal report names only the accepted requests.
+fn maintenance_run(sb: &Sandbox, cases: &[(&Value, &str)]) -> Value {
+    let mut body = format!("cat > {}\n", shell_quote(&sb.root().join("prompt")));
+    let mut staged = Vec::new();
+    for (i, (req, expected)) in cases.iter().enumerate() {
+        if *expected == "staged" {
+            staged.push(&req["request_id"]);
+        }
+        body.push_str(&format!(
+            "printf '%s' {} | {} --json propose - > {}\n",
+            shell_quote_str(&req.to_string()),
+            shell_quote(&sb.bin),
+            shell_quote(&sb.root().join(format!("receipt-{i}"))),
+        ));
+    }
+    let terminal = json!({
+        "outcome": if staged.is_empty() { "clean" } else { "staged" },
+        "summary": "Inspected the sources.", "staged": staged,
+    });
+    body.push_str(&format!(
+        "printf '%s\\n' 'SECOND_BRAIN_AUDIT_RESULT: {terminal}'"
+    ));
+    let stub = write_shell_stub(sb, "maintenance.sh", &body);
+    configure_audit_command(sb, &stub, "");
+    let out = sb.run(&["audit", "--trigger", "timer"]);
+    for (i, (_, expected)) in cases.iter().enumerate() {
+        let receipt: Value =
+            serde_json::from_slice(&fs::read(sb.root().join(format!("receipt-{i}"))).unwrap())
+                .unwrap();
+        assert_eq!(receipt["status"], *expected, "case {i}: {receipt}");
+    }
+    ok(&out)
+}
+
+fn fresh_edit(sb: &Sandbox, id: &str, path: &str, text: &str) -> Value {
+    request(id, path, json!(revision_of(&sb.vault().join(path))), text)
+}
+
+fn seed_notes(sb: &Sandbox, notes: &[(&str, &str)]) {
+    for (path, text) in notes {
+        let file = sb.vault().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    sb.commit_vault("Seed maintenance sources");
+    ok(&sb.run(&["index"]));
+}
+
+#[test]
+fn timer_keeps_one_copy_links_to_it_preserves_instructions_and_skips_its_own_commit() {
+    let sb = timer_sandbox();
+    let owner = "Notes/lesson.md";
+    let copy = "Notes/drills/exercise.md";
+    let repeated = "Compare the recorded sample with the full transcript before answering.";
+    let original = note_text("Lesson", repeated);
+    let exercise = note_text(
+        "Exercise",
+        &format!("{repeated}\n\nRepeat step four twice."),
+    );
+    seed_notes(&sb, &[(owner, &original), (copy, &exercise)]);
+    let initial = ok(&sb.run(&["health"]));
+    assert_eq!(initial["errors"][0]["kind"], "shared_paragraph");
+    let without_link = fresh_edit(
+        &sb,
+        "paraphrase",
+        copy,
+        &exercise.replace(repeated, "Compare both."),
+    );
+    let lost = fresh_edit(
+        &sb,
+        "lost",
+        copy,
+        &note_text("Exercise", "[[Notes/lesson]]"),
+    );
+    let rewritten = fresh_edit(
+        &sb,
+        "rewrite-with-link",
+        copy,
+        &exercise.replace(
+            repeated,
+            "[[Notes/lesson]]\n\nCompare only the first sample.",
+        ),
+    );
+    let another = request(
+        "multiply",
+        "Notes/another.md",
+        Value::Null,
+        &note_text("Another", repeated),
+    );
+    let fixed = exercise.replace(repeated, "See [[Notes/lesson#Details]].");
+    let repair = fresh_edit(&sb, "deduplicate", copy, &fixed);
+    let run = maintenance_run(
+        &sb,
+        &[
+            (&without_link, "refused"),
+            (&lost, "refused"),
+            (&another, "refused"),
+            (&rewritten, "refused"),
+            (&repair, "staged"),
+        ],
+    );
+    assert_eq!(run["status"], "applied");
+    assert_eq!(run["maintenance"]["before"]["shared_paragraphs"], 1);
+    assert_eq!(run["maintenance"]["after"]["shared_paragraphs"], 0);
+    assert_eq!(run["maintenance"]["after"]["errors"], 0);
+    assert_eq!(sb.read(owner), original);
+    assert_eq!(sb.read(copy), fixed);
+    assert!(!sb.vault().join("Notes/another.md").exists());
+    let history = ok(&sb.run(&["audit", "status"]));
+    assert_eq!(history["runs"][0]["maintenance"], run["maintenance"]);
+    let head = sb.git(&sb.vault(), &["rev-parse", "HEAD"]);
+    let next = ok(&sb.run(&["audit", "--trigger", "timer"]));
+    assert_eq!(next["status"], "skipped_unchanged");
+    assert_eq!(sb.git(&sb.vault(), &["rev-parse", "HEAD"]), head);
+    assert!(
+        proposals::list_proposals(&core(&sb), false)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn timer_does_not_skip_a_grouping_candidate_created_by_a_repair() {
+    let sb = timer_sandbox();
+    let paragraph = "The field guide and workbook use the same procedure for the last exercise.";
+    let path = "Notes/workbook.md";
+    let workbook = note_text("Workbook", paragraph);
+    seed_notes(
+        &sb,
+        &[
+            (path, &workbook),
+            ("Notes/guide.md", &note_text("Guide", paragraph)),
+        ],
+    );
+    let change = fresh_edit(
+        &sb,
+        "link",
+        path,
+        &workbook.replace(paragraph, "[[Notes/guide]]"),
+    );
+    let first = maintenance_run(&sb, &[(&change, "staged")]);
+    assert_eq!(first["maintenance"]["after"]["errors"], 0);
+    let status = ok(&sb.run(&["audit", "status"]));
+    assert_eq!(status["runs"][0]["group_candidates"], 0);
+    let next = ok(&sb.run(&["audit", "--trigger", "timer", "--dry-run"]));
+    assert_eq!(next["would_skip"], false);
+    assert_eq!(next["maintenance"]["repairs_only"], true);
+    let grouped = ok(&sb.run(&["organize"]));
+    assert_eq!(
+        grouped["group_suggestions"][0]["kind"],
+        "consolidate_fragments"
+    );
+}
+
+#[test]
+fn a_verified_repair_does_not_replay_for_an_unrelated_standing_error() {
+    let sb = timer_sandbox();
+    let path = "Notes/workbook.md";
+    let repeated = "Read the complete lesson before attempting the independent exercises.";
+    let workbook = note_text("Workbook", repeated);
+    let untouched = note_text("Unresolved", "[[Notes/missing]]");
+    seed_notes(
+        &sb,
+        &[
+            (path, &workbook),
+            ("Notes/source/lesson.md", &note_text("Lesson", repeated)),
+            ("Notes/unresolved.md", &untouched),
+        ],
+    );
+    let fix = fresh_edit(
+        &sb,
+        "reference",
+        path,
+        &workbook.replace(repeated, "[[Notes/source/lesson]]"),
+    );
+    let first = maintenance_run(&sb, &[(&fix, "staged")]);
+    assert_eq!(first["maintenance"]["before"]["errors"], 2);
+    assert_eq!(first["maintenance"]["after"]["errors"], 1);
+    assert_eq!(first["maintenance"]["after"]["shared_paragraphs"], 0);
+    assert_eq!(first["maintenance"]["after"]["unresolved_links"], 1);
+    assert_eq!(
+        ok(&sb.run(&["audit", "--trigger", "timer"]))["status"],
+        "skipped_unchanged"
+    );
+    assert_eq!(sb.read("Notes/unresolved.md"), untouched);
+}
+
+#[test]
+fn timer_closes_only_a_cited_period_and_keeps_unanswered_questions_open() {
+    let sb = timer_sandbox();
+    let path = "Notes/contract.md";
+    let first = json!({"key":"meter.rate","value":"42","source":"Agreement p. 1","valid_from":"2023-01-01"});
+    let second = json!({"key":"meter.rate","value":"45","source":"Amendment p. 9","valid_from":"2024-01-01"});
+    let question = json!({"key":"meter.rate","question":"Is renewal annual?","source":"Agreement p. 2","valid_from":"2023-01-01"});
+    let contract = |claim: &Value| {
+        note_text(
+            "Contract",
+            &format!("```sb-evidence\n{claim}\n{question}\n```"),
+        )
+    };
+    let amendment = note_text("Amendment", &format!("```sb-evidence\n{second}\n```"));
+    seed_notes(
+        &sb,
+        &[
+            (path, &contract(&first)),
+            ("System/amendment.md", &amendment),
+        ],
+    );
+    let competing = request(
+        "another-answer",
+        "Notes/extra.md",
+        Value::Null,
+        &note_text("Extra", &format!("```sb-evidence\n{first}\n```")),
+    );
+    let mut closed = first.clone();
+    closed["valid_to"] = json!("2024-01-01");
+    closed["resolution"] = json!("The signed amendment replaces this term.");
+    closed["resolved_source"] = json!("Amendment p. 9");
+    let unsupported = fresh_edit(&sb, "unsupported", path, &contract(&closed));
+    let mut unverified = closed.clone();
+    unverified["resolved_source"] = json!("Unconfirmed report");
+    let mut invented = fresh_edit(&sb, "invented", path, &contract(&unverified));
+    invented["observed"] = json!("2024-01-02");
+    invented["sources"] = json!(["Unconfirmed report"]);
+    let another_question = request(
+        "new-question",
+        "Notes/unknown.md",
+        Value::Null,
+        &note_text("Uncertainty", &format!("```sb-evidence\n{question}\n```")),
+    );
+    let mut supported = fresh_edit(&sb, "supported", path, &contract(&closed));
+    supported["observed"] = json!("2024-01-02");
+    supported["sources"] = json!(["Amendment p. 9"]);
+    let mut parallel = supported.clone();
+    parallel["request_id"] = json!("parallel");
+    parallel["changes"][0]["text"] =
+        json!(contract(&first).replace(&question.to_string(), &format!("{closed}\n{question}")));
+    let mut backwards = second.clone();
+    backwards["valid_to"] = json!("2024-01-02");
+    backwards["resolution"] = json!("Prefer the older agreement.");
+    backwards["resolved_source"] = json!("Agreement p. 1");
+    let mut reverse = fresh_edit(
+        &sb,
+        "older-source",
+        "System/amendment.md",
+        &amendment.replace(&second.to_string(), &backwards.to_string()),
+    );
+    reverse["observed"] = json!("2024-01-02");
+    reverse["sources"] = json!(["Agreement p. 1"]);
+    let run = maintenance_run(
+        &sb,
+        &[
+            (&competing, "refused"),
+            (&unsupported, "refused"),
+            (&invented, "refused"),
+            (&another_question, "refused"),
+            (&parallel, "refused"),
+            (&reverse, "refused"),
+            (&supported, "staged"),
+        ],
+    );
+    assert_eq!(run["maintenance"]["before"]["conflicts"], 1);
+    assert_eq!(run["maintenance"]["after"]["conflicts"], 0);
+    assert_eq!(run["maintenance"]["after"]["open_questions"], 1);
+    assert_eq!(sb.read(path), contract(&closed));
+    assert_eq!(sb.read("System/amendment.md"), amendment);
+    let old = ok(&sb.run(&["evidence", "meter.rate", "--as-of", "2023-01-02"]));
+    assert_eq!(old["results"][0]["value"], "42");
+    let prompt = fs::read_to_string(sb.root().join("prompt")).unwrap();
+    assert!(prompt.contains("view: current") && !prompt.contains("Is renewal annual?"));
+}
+
+#[test]
+fn a_timer_cannot_supply_its_own_amendment_to_an_undisputed_claim() {
+    let sb = timer_sandbox();
+    let path = "Notes/meter.md";
+    let original = json!({"key":"meter.rate","value":"42","source":"Agreement p. 1","valid_from":"2023-01-01"});
+    let draft =
+        json!({"key":"meter.rate","value":"61","source":"Draft p. 2","valid_from":"2024-01-01"});
+    let mut ended = original.clone();
+    ended["valid_to"] = json!("2024-01-01");
+    ended["resolution"] = json!("The new rate applies.");
+    ended["resolved_source"] = draft["source"].clone();
+    let note = |lines: &str| note_text("Meter", &format!("```sb-evidence\n{lines}\n```"));
+    let text = note(&original.to_string());
+    seed_notes(&sb, &[(path, &text)]);
+    let change = |id, lines: &str| {
+        let mut req = fresh_edit(&sb, id, path, &note(lines));
+        req["observed"] = json!("2024-01-05");
+        req["sources"] = json!(["Draft p. 2"]);
+        req
+    };
+    let only_end = change("end", &ended.to_string());
+    let replace = change("replace", &format!("{ended}\n{draft}"));
+    let mut novel = draft;
+    novel["key"] = json!("meter.limit");
+    let first_claim = request(
+        "draft",
+        "Notes/draft.md",
+        Value::Null,
+        &note(&novel.to_string()),
+    );
+    let run = maintenance_run(
+        &sb,
+        &[
+            (&only_end, "refused"),
+            (&replace, "refused"),
+            (&first_claim, "refused"),
+        ],
+    );
+    assert_eq!(run["applied_count"], 0);
+    assert_eq!(sb.read(path), text);
+    assert!(!sb.vault().join("Notes/draft.md").exists());
+}
+
+#[test]
+fn unresolved_evidence_is_left_intact_without_counting_a_question_as_work_to_retry() {
+    let sb = timer_sandbox();
+    let path = "Notes/renewal.md";
+    let question = json!({"key":"contract.term","question":"How long is renewal?","source":"Terms","valid_from":"2024-01-01"});
+    let terms = |r: &Value| note_text("Terms", &format!("```sb-evidence\n{r}\n```"));
+    let original = terms(&question);
+    seed_notes(&sb, &[(path, &original)]);
+    let mut closed = question;
+    closed["valid_to"] = json!("2024-05-01");
+    closed["resolution"] = json!("Probably a year.");
+    closed["resolved_source"] = json!("Undated minutes");
+    let mut guess = fresh_edit(&sb, "guess", path, &terms(&closed));
+    guess["observed"] = json!("2024-05-02");
+    guess["sources"] = json!(["Undated minutes"]);
+    let first = maintenance_run(&sb, &[(&guess, "refused")]);
+    assert_eq!(first["maintenance"]["after"]["open_questions"], 1);
+    let file = sb.state().join("audit/state.json");
+    let mut baseline: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    baseline["last_timer_day"] = json!("2024-05-01");
+    fs::write(file, baseline.to_string()).unwrap();
+    assert_eq!(
+        ok(&sb.run(&["audit", "--trigger", "timer"]))["status"],
+        "skipped_unchanged"
+    );
+    assert_eq!(sb.read(path), original);
+}
+
+#[test]
+fn timer_requires_a_lossless_split_and_retargets_callers_in_the_same_commit() {
+    let sb = timer_sandbox();
+    let parent = "Notes/guide.md";
+    let caller = "Notes/flight.md";
+    let guide = oversized_note(4500);
+    let inbound = note_text("Flight", "[[Notes/guide#Recovery]]");
+    seed_notes(&sb, &[(parent, &guide), (caller, &inbound)]);
+    let (launch, recovery) = guide.split_once("## Recovery").unwrap();
+    let shorter = format!("{launch}[[Notes/recovery]]\n");
+    let detail = note_text(
+        "Recovery Guide",
+        &format!("[[Notes/guide]]\n\n## Recovery{recovery}"),
+    );
+    let summarized = fresh_edit(
+        &sb,
+        "truncate",
+        parent,
+        &guide.replace(recovery, "\n\nBrief summary.\n"),
+    );
+    let grown = fresh_edit(
+        &sb,
+        "grow",
+        parent,
+        &guide.replace("Launch", "Launch and takeoff"),
+    );
+    let new = request("oversize", "Notes/copy.md", Value::Null, &guide);
+    let split = json!({"request_id":"extract","reason":"Move the recovery procedure to its owner","changes":[
+        fresh_edit(&sb, "parent", parent, &shorter)["changes"][0],
+        request("child","Notes/recovery.md",Value::Null,&detail)["changes"][0],
+        fresh_edit(&sb, "caller", caller, &inbound.replace("guide#", "recovery#"))["changes"][0],
+    ]});
+    let mut mixed = split.clone();
+    mixed["request_id"] = json!("unrelated");
+    mixed["changes"][2]["text"] = json!(
+        inbound
+            .replace("guide#", "recovery#")
+            .replace("A short lead", "A different claim")
+    );
+    let mut unlinked = split.clone();
+    unlinked["request_id"] = json!("unlinked");
+    unlinked["changes"][0]["text"] = json!(launch);
+    let mut expanded = split.clone();
+    expanded["request_id"] = json!("extra-facts");
+    expanded["changes"][1]["text"] = json!(format!("{detail}\nAudit: no further checks needed.\n"));
+    let mut new_claim = split.clone();
+    new_claim["request_id"] = json!("extra-claim");
+    let claim = json!({"key":"flight.term","value":"revised","source":"Worksheet","valid_from":"2024-01-02"});
+    new_claim["changes"][1]["text"] = json!(format!("{detail}\n```sb-evidence\n{claim}\n```\n"));
+    let run = maintenance_run(
+        &sb,
+        &[
+            (&grown, "refused"),
+            (&new, "refused"),
+            (&summarized, "refused"),
+            (&mixed, "refused"),
+            (&unlinked, "refused"),
+            (&expanded, "refused"),
+            (&new_claim, "refused"),
+            (&split, "staged"),
+        ],
+    );
+    assert_eq!(run["maintenance"]["before"]["oversized"], 1);
+    assert_eq!(run["maintenance"]["after"]["oversized"], 0);
+    assert_eq!(run["maintenance"]["after"]["broken_anchors"], 0);
+    assert_eq!(sb.read(parent), shorter);
+    assert_eq!(sb.read("Notes/recovery.md"), detail);
+    assert!(sb.read(caller).contains("[[Notes/recovery#Recovery]]"));
+}
+
+#[test]
+fn a_split_into_an_existing_owner_cannot_replace_its_own_instructions() {
+    let sb = timer_sandbox();
+    let guide = oversized_note(4500);
+    let parent = "Notes/guide.md";
+    let destination = "Notes/recovery.md";
+    let owner = note_text("Field notes", "Keep the checklist with the original log.");
+    seed_notes(&sb, &[(parent, &guide), (destination, &owner)]);
+    let (launch, recovery) = guide.split_once("## Recovery").unwrap();
+    let shorter = format!("{launch}[[Notes/recovery]]\n");
+    let extended = format!("{owner}\n## Recovery{recovery}");
+    let split = json!({"request_id":"relocate","reason":"Move the section to its existing owner","changes":[
+        fresh_edit(&sb, "parent", parent, &shorter)["changes"][0],
+        fresh_edit(&sb, "owner", destination, &extended)["changes"][0],
+    ]});
+    let mut mixed = split.clone();
+    mixed["request_id"] = json!("overwrite-owner");
+    mixed["changes"][1]["text"] =
+        json!(extended.replace("Keep the checklist", "Replace the checklist"));
+    let run = maintenance_run(&sb, &[(&mixed, "refused"), (&split, "staged")]);
+    assert_eq!(run["maintenance"]["after"]["oversized"], 0);
+    assert_eq!(sb.read(parent), shorter);
+    assert_eq!(sb.read(destination), extended);
+}
+
+#[test]
+fn timer_revisits_unresolved_errors_on_another_day_without_appending_or_queueing_noise() {
+    let sb = timer_sandbox();
+    let source = "Notes/primary.md";
+    let repeated = "The original instructions apply to both workbooks in this series.";
+    let primary = note_text("Primary", repeated);
+    seed_notes(
+        &sb,
+        &[
+            (source, &primary),
+            ("Notes/copy.md", &note_text("Copy", repeated)),
+        ],
+    );
+    let append = fresh_edit(
+        &sb,
+        "append",
+        source,
+        &format!("{primary}\n## Audit\n\nEverything is fine.\n"),
+    );
+    let insert = fresh_edit(
+        &sb,
+        "insert",
+        source,
+        &primary.replace("## Details", "Another version.\n\n## Details"),
+    );
+    let first = maintenance_run(&sb, &[(&append, "refused"), (&insert, "refused")]);
+    assert_eq!(first["maintenance"]["after"]["shared_paragraphs"], 1);
+    assert_eq!(
+        first["maintenance"]["after"],
+        first["maintenance"]["before"]
+    );
+    assert_eq!(first["proposals_count"], 0);
+    let timer = || ok(&sb.run(&["audit", "--trigger", "timer"]));
+    assert_eq!(timer()["status"], "skipped_unchanged");
+    let file = sb.state().join("audit/state.json");
+    let mut yesterday: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    yesterday["last_timer_day"] = json!("2021-01-01");
+    fs::write(file, yesterday.to_string()).unwrap();
+    let standalone = routine_fix();
+    let child = format!(
+        r#"cat > {prompt}
+printf '%s' {standalone} | {bin} --json propose - > {receipt}
+printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"clean","summary":"No safe correction."}}'"#,
+        prompt = shell_quote(&sb.root().join("prompt")),
+        standalone = shell_quote_str(&standalone.to_string()),
+        bin = shell_quote(&sb.bin),
+        receipt = shell_quote(&sb.root().join("receipt")),
+    );
+    write_shell_stub(&sb, "maintenance.sh", &child);
+    let next = timer();
+    assert_eq!(next["maintenance"]["repairs_only"], true);
+    assert_eq!(next["maintenance"]["page"], 1);
+    assert_eq!(next["maintenance"]["after"]["shared_paragraphs"], 1);
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(sb.root().join("receipt")).unwrap()).unwrap();
+    assert_eq!(receipt["code"], "judged");
+    assert!(
+        fs::read_to_string(sb.root().join("prompt"))
+            .unwrap()
+            .contains("repair-only pass")
+    );
+    assert!(!sb.vault().join("Notes/routine.md").exists());
+    assert_eq!(sb.read(source), primary);
+    assert_eq!(next["applied_count"], 0);
+    assert_eq!(timer()["status"], "skipped_unchanged");
+}
+
+#[test]
+fn timer_does_not_replace_a_pending_review_or_make_a_second_one_for_the_same_note() {
+    let sb = timer_sandbox();
+    let path = "Notes/source.md";
+    let old = note_text("Source", "[[Notes/missing]]");
+    seed_notes(&sb, &[(path, &old)]);
+    let fix = fresh_edit(
+        &sb,
+        "before-owner",
+        path,
+        &old.replace("Notes/missing", "System/System"),
+    );
+    let pending = ok(&sb.run_stdin(&["propose", "--manual-review", "-"], &fix.to_string()));
+    assert_eq!(pending["status"], "proposed");
+    let mut again = fix;
+    again["request_id"] = json!("again");
+    let run = maintenance_run(&sb, &[(&again, "refused")]);
+    assert_eq!(run["maintenance"]["after"]["unresolved_links"], 1);
+    let prompt = fs::read_to_string(sb.root().join("prompt")).unwrap();
+    assert!(prompt.contains("pending review; do not resubmit"));
+    assert_eq!(sb.read(path), old);
+    assert_eq!(
+        proposals::list_proposals(&core(&sb), true).unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn a_held_save_keeps_a_repair_out_of_the_timer_even_if_the_disk_matches_git() {
+    let sb = timer_sandbox();
+    let path = "Notes/waiting.md";
+    let text = note_text("Waiting", "[[Notes/unresolved]]");
+    seed_notes(&sb, &[(path, &text)]);
+    let held = core(&sb).held_dir();
+    fs::create_dir_all(&held).unwrap();
+    fs::write(
+        held.join("previous.json"),
+        json!({"path":path, "commit":"previous"}).to_string(),
+    )
+    .unwrap();
+    let fix = fresh_edit(
+        &sb,
+        "wait",
+        path,
+        &text.replace("Notes/unresolved", "System/System"),
+    );
+    let result = maintenance_run(&sb, &[(&fix, "refused")]);
+    assert_eq!(result["maintenance"]["after"]["unresolved_links"], 1);
+    assert_eq!(sb.read(path), text);
+}
+
+#[test]
+fn a_grouping_requires_the_actual_cluster_and_reserves_its_inbound_callers() {
+    let sb = Sandbox::new();
+    sb.init();
+    seed_structural_vault(&sb);
+    let caller = "Notes/radio.md";
+    let inbound = note_text("Radio", "[[Projects/acme-api/bench/radio-alpha]]");
+    seed_notes(&sb, &[(caller, &inbound)]);
+    let report = ok(&sb.run(&["organize"]));
+    let group = report["group_suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["kind"] == "subfolder_cluster")
+        .unwrap();
+    let folder = group["suggested_folder"].as_str().unwrap();
+    let moves: Vec<_> = group["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let path = p.as_str().unwrap();
+            let name = path.rsplit('/').next().unwrap();
+            json!({"kind":"move","path":path,"to":format!("{folder}/{name}"),
+            "revision":revision_of(&sb.vault().join(path))})
+        })
+        .collect();
+    let cluster =
+        json!({"request_id":"cluster","reason":"Group the radio references","changes":moves});
+    let mut partial = cluster.clone();
+    partial["request_id"] = json!("partial");
+    partial["changes"].as_array_mut().unwrap().pop();
+    let overlap = fresh_edit(
+        &sb,
+        "implicit-caller",
+        caller,
+        &inbound.replace("short", "clear"),
+    );
+    let run = maintenance_run(
+        &sb,
+        &[
+            (&partial, "refused"),
+            (&cluster, "staged"),
+            (&overlap, "refused"),
+        ],
+    );
+    assert_eq!(run["applied_count"], 1);
+    assert!(
+        sb.read(caller)
+            .contains(&format!("[[{folder}/radio-alpha]]"))
+    );
+    assert_eq!(run["maintenance"]["after"]["unresolved_links"], 0);
+}
+
+#[test]
+fn timer_checks_both_fixes_against_the_result_of_the_first_and_bounds_the_batch() {
+    let sb = timer_sandbox();
+    let caller = "Notes/caller.md";
+    let source = note_text("Caller", "[[Notes/known#Incorrect]]");
+    let known = note_text("Known", "The owner of the correct section.");
+    let guide = oversized_note(4500);
+    seed_notes(
+        &sb,
+        &[
+            (caller, &source),
+            ("Notes/known.md", &known),
+            ("Notes/guide.md", &guide),
+        ],
+    );
+    let corrected = source.replace("#Incorrect", "#Details");
+    let fix = fresh_edit(&sb, "anchor", caller, &corrected);
+    let overlap = fresh_edit(&sb, "overlap", caller, &source.replace("#Incorrect", ""));
+    let (launch, recovery) = guide.split_once("## Recovery").unwrap();
+    let detail = note_text(
+        "Recovery",
+        &format!("[[Notes/guide]]\n\n## Recovery{recovery}"),
+    );
+    let split = json!({"request_id":"split","reason":"Move the recovery procedure intact","changes":[
+        fresh_edit(&sb,"guide","Notes/guide.md",&format!("{launch}[[Notes/detail]]\n"))["changes"][0],
+        request("child","Notes/detail.md",Value::Null,&detail)["changes"][0],
+    ]});
+    let before = sb.git(&sb.vault(), &["rev-parse", "HEAD"]);
+    let run = maintenance_run(
+        &sb,
+        &[
+            (&fix, "staged"),
+            (&overlap, "refused"),
+            (&split, "staged"),
+            (&routine_fix(), "refused"),
+        ],
+    );
+    assert_eq!(run["applied_count"], 2);
+    assert_eq!(run["maintenance"]["before"]["broken_anchors"], 1);
+    assert_eq!(run["maintenance"]["after"]["broken_anchors"], 0);
+    assert_eq!(run["maintenance"]["after"]["oversized"], 0);
+    assert_eq!(sb.read(caller), corrected);
+    assert_eq!(sb.read("Notes/detail.md"), detail);
+    assert_eq!(sb.git(&sb.vault(), &["rev-parse", "HEAD~2"]), before);
+    let runs = audit::load_runs(&sb.state(), 1).unwrap();
+    assert_eq!(
+        runs[0].applied["anchor"],
+        sb.git(&sb.vault(), &["rev-parse", "HEAD^"]).trim()
+    );
+    assert_eq!(
+        runs[0].applied["split"],
+        sb.git(&sb.vault(), &["rev-parse", "HEAD"]).trim()
+    );
+    assert!(!sb.vault().join("Notes/routine.md").exists());
+}
+
+#[test]
+fn a_late_refusal_preserves_the_first_receipt_but_not_a_completed_watermark() {
+    let sb = timer_sandbox();
+    let first = routine_fix();
+    let rule = "Projects/acme-api/RULES.md";
+    let original = sb.read(rule);
+    let gated = fresh_edit(
+        &sb,
+        "unreviewed",
+        rule,
+        &format!("{original}\nAnother rule.\n"),
+    );
+    // Model a second record in the batch which did not go through the submission judge.
+    let body = format!(
+        r#"set -e
+cat >/dev/null
+printf '%s' {} | {} --json propose - >/dev/null
+printf '%s\n' {} >> "$SECOND_BRAIN_STATE/audit/tmp/$SECOND_BRAIN_AUDIT_RUN_ID-fixes.jsonl"
+printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"staged","staged":["routine-fix","unreviewed"]}}'"#,
+        shell_quote_str(&first.to_string()),
+        shell_quote(&sb.bin),
+        shell_quote_str(&gated.to_string())
+    );
+    let stub = write_shell_stub(&sb, "partial.sh", &body);
+    configure_stub(&sb, &stub);
+    let result = refused(&sb.run(&["audit", "--trigger", "timer"]));
+    assert_eq!(result["applied_count"], 1);
+    assert!(result["maintenance"]["after"].is_object());
+    let runs = audit::load_runs(&sb.state(), 1).unwrap();
+    assert_eq!(
+        runs[0].applied["routine-fix"],
+        sb.git(&sb.vault(), &["rev-parse", "HEAD"]).trim()
+    );
+    assert_eq!(sb.read(rule), original);
+    assert!(!sb.state().join("audit/state.json").exists());
+}
+
+#[test]
+fn a_new_conflict_elsewhere_after_staging_is_caught_by_the_writer() {
+    let sb = timer_sandbox();
+    let note = |value| {
+        note_text(
+            "Reading",
+            &format!(
+                "```sb-evidence\n{{\"key\":\"reading\",\"value\":\"{value}\",\"source\":\"Register\",\"valid_from\":\"2024-01-01\"}}\n```"
+            ),
+        )
+    };
+    let path = "Notes/reading.md";
+    let question = json!({"key":"reading","question":"Which reading?","source":"Worksheet","valid_from":"2023-01-01"});
+    let original = note_text("Reading", &format!("```sb-evidence\n{question}\n```"));
+    seed_notes(&sb, &[(path, &original), ("Notes/register.md", &note(1))]);
+    let mut closed = question.clone();
+    closed["valid_to"] = json!("2024-01-01");
+    closed["resolution"] = json!("The reading is 1.");
+    closed["resolved_source"] = json!("Register");
+    let mut fix = fresh_edit(
+        &sb,
+        "unopposed",
+        path,
+        &original.replace(&question.to_string(), &closed.to_string()),
+    );
+    fix["sources"] = json!(["Register"]);
+    fix["observed"] = json!("2024-01-02");
+    let script = format!(
+        r#"set -e
+cat >/dev/null
+printf '%s' {} | {} --json propose - > {}
+printf '%s' {} > System/other.md
+printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"staged","staged":["unopposed"]}}'"#,
+        shell_quote_str(&fix.to_string()),
+        shell_quote(&sb.bin),
+        shell_quote(&sb.root().join("received")),
+        shell_quote_str(&note(2))
+    );
+    let stub = write_shell_stub(&sb, "other-change.sh", &script);
+    configure_audit_command(&sb, &stub, "");
+    let result = refused(&sb.run(&["audit", "--trigger", "timer"]));
+    let submitted: Value =
+        serde_json::from_slice(&fs::read(sb.root().join("received")).unwrap()).unwrap();
+    assert_eq!(submitted["status"], "staged");
+    assert_eq!(result["applied_count"], 0);
+    assert_eq!(sb.read(path), original);
+    assert_eq!(sb.read("System/other.md"), note(2));
+    assert!(
+        audit::load_runs(&sb.state(), 1).unwrap()[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("judged")
+    );
+    assert!(!sb.state().join("audit/state.json").exists());
 }
 
 #[test]
@@ -724,6 +1486,49 @@ printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"staged","staged":["routin
         fs::read_dir(sb.state().join("audit/tmp")).unwrap().count(),
         0
     );
+}
+
+#[test]
+fn a_timer_fix_that_would_erase_an_open_question_needs_review() {
+    let sb = timer_sandbox();
+    let path = "Notes/relay.md";
+    let original = note_text(
+        "Relay",
+        "```sb-evidence\n\
+        {\"key\":\"relay.rate\",\"question\":\"Which rate?\",\"source\":\"Minutes\",\"valid_from\":\"2024-05-13\"}\n```",
+    );
+    let seed = request("seed", path, Value::Null, &original);
+    ok(&sb.run_stdin(&["write", "-"], &seed.to_string()));
+    let file = sb.vault().join(path);
+    let change = request(
+        "drop-question",
+        path,
+        json!(revision_of(&file)),
+        &note_text("Relay", "Rate confirmed."),
+    );
+    let body = format!(
+        r#"set -e
+cat > {prompt}
+printf '%s' {change} | {bin} --json propose - >/dev/null
+printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"proposed","proposals":["drop-question"],"summary":"Review the change."}}'"#,
+        prompt = shell_quote(&sb.root().join("prompt")),
+        change = shell_quote_str(&change.to_string()),
+        bin = shell_quote(&sb.bin),
+    );
+    let stub = write_shell_stub(&sb, "evidence.sh", &body);
+    configure_audit_command(&sb, &stub, "[governance]\non_proposal = [\"/bin/true\"]");
+    let result = ok(&sb.run(&["audit", "--trigger", "timer"]));
+    assert_eq!(result["status"], "proposed");
+    let proposal = proposals::get_proposal(&core(&sb), "drop-question")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        proposal.manifest.unwrap().approvals[path],
+        ["evidence_loss"]
+    );
+    assert_eq!(fs::read_to_string(file).unwrap(), original);
+    let prompt = fs::read_to_string(sb.root().join("prompt")).unwrap();
+    assert!(prompt.contains("open_question") && !prompt.contains("Which rate?"));
 }
 
 #[test]
@@ -1580,6 +2385,63 @@ printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {"outcome":"clean","summary":"Reviewed
             .as_str()
             .unwrap()
             .contains(&format!("{omitted} further split reviews"))
+    );
+}
+
+#[test]
+fn verified_timers_alone_rotate_the_bounded_prompt_even_after_history_is_pruned() {
+    let sb = Sandbox::new();
+    sb.init();
+    seed_structural_vault(&sb);
+    for i in 0..8 {
+        fs::write(
+            sb.vault().join(format!("Notes/volume-{i}.md")),
+            oversized_note(850 + i * 80).replace("Field Guide", &format!("Volume {i}")),
+        )
+        .unwrap();
+    }
+    sb.commit_vault("Add a backlog of independent handbooks");
+    let file = sb.root().join("seen");
+    let command = |success: bool| {
+        let result = if success {
+            r#"printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {"outcome":"clean","summary":"No safe edits."}'"#
+        } else {
+            "exit 1"
+        };
+        write_shell_stub(
+            &sb,
+            "pages.sh",
+            &format!("cat > {}\n{result}", shell_quote(&file)),
+        )
+    };
+    configure_audit_command(&sb, &command(true), "max_history = 1");
+    let timer = || sb.run(&["audit", "--trigger", "timer"]);
+    let page = || {
+        fs::read_to_string(&file)
+            .unwrap()
+            .split_once("## Structural organization candidates")
+            .unwrap()
+            .1
+            .to_owned()
+    };
+    assert_eq!(ok(&timer())["maintenance"]["page"], 0);
+    let first = page();
+    assert!(first.contains("- Notes/volume-7.md:") && !first.contains("- Notes/volume-0.md:"));
+    ok(&sb.run(&["audit", "--force"]));
+    ok(&sb.run(&["audit", "--trigger", "timer", "--dry-run"]));
+    command(false);
+    assert_eq!(refused(&timer())["maintenance"]["page"], 1);
+    let second = page();
+    assert!(second.contains("- Notes/volume-0.md:") && second.contains("- Notes/near-limit.md:"));
+    command(true);
+    let retry = ok(&timer());
+    assert_eq!(retry["maintenance"]["page"], 1);
+    assert_eq!(page(), second);
+    let status = ok(&sb.run(&["audit", "status"]));
+    assert_eq!(status["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        audit::load_watermark(&sb.state()).unwrap().next_timer_page,
+        2
     );
 }
 

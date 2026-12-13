@@ -1,6 +1,6 @@
 //! A judged set of readings, and the judgement of a change set against it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use unicode_normalization::UnicodeNormalization;
@@ -9,9 +9,12 @@ use super::links;
 use super::lint::{self, PLAN_WORK};
 use super::path::{Place, place};
 use super::roles::JudgeRules;
-use super::types::{ApprovalKind, Code, Effect, FileKind, Problem, ProblemKey, Role, SliceState};
+use super::types::{
+    ApprovalKind, Area, Code, Effect, FileKind, Problem, ProblemKey, Role, SliceState,
+};
 use super::{Document, Reading, Rejected, link_occurrences, reading};
-use crate::plan_gate::{order, states};
+use crate::evidence;
+use crate::plan_gate::{Standing, order, plan_standing, states};
 use crate::wording::{quoted, quoted_ascii};
 
 /// Where a surveyed file's bytes come from.
@@ -175,6 +178,20 @@ fn within<'a>(path: &str, directories: &'a BTreeSet<String>) -> Option<&'a Strin
 impl Corpus {
     pub fn reading(&self, path: &str) -> Option<&Reading> {
         self.readings.get(path).map(Arc::as_ref)
+    }
+
+    /// Standing belongs to a snapshot: a plan's last slice can finish without a plan edit.
+    pub fn standing(&self, doc: &Document) -> Standing {
+        match doc.role() {
+            Role::Slice if doc.state().is_some_and(SliceState::is_finished) => Standing::Finished,
+            Role::Plan => {
+                let docs = states::inputs(&self.readings);
+                let slices = states::slices_of(&docs, doc.path());
+                let known: Option<Vec<_>> = slices.iter().map(|s| s.state()).collect();
+                known.as_deref().map_or(Standing::Active, plan_standing)
+            }
+            _ => Standing::Active,
+        }
     }
 
     /// Whether the path holds a document no problem rejects.
@@ -492,6 +509,8 @@ pub fn survey_listing(
 /// The judgement of a change set.
 #[derive(Debug, Clone, Default)]
 pub struct Verdict {
+    /// Whether fewer documents are isolated or fewer anchor targets are broken.
+    pub links_repaired: bool,
     /// The written documents that read.
     pub documents: BTreeMap<String, Document>,
     /// The refusing problems the change set adds anywhere in the corpus, and every rejecting
@@ -518,8 +537,7 @@ impl Verdict {
         self.problems.is_empty() && self.unjudged.is_empty()
     }
 
-    /// The changes that need the owner's approval: any change of a rule document, any change of
-    /// a written log, and every deletion.
+    /// The changes that need the owner's approval, including loss of dated evidence.
     pub fn gated_approvals(&self) -> BTreeMap<String, BTreeSet<ApprovalKind>> {
         let mut found: BTreeMap<String, BTreeSet<ApprovalKind>> = BTreeMap::new();
         for (path, kinds) in &self.kinds {
@@ -593,9 +611,11 @@ pub fn check_candidate(
         moves,
         &BTreeSet::new(),
     )
+    .0
 }
 
 /// Blanking keeps a file in the index, but is a deletion for the other document and governance checks.
+/// Return the very corpus judged here so a timer need not parse or compose it a second time.
 pub(crate) fn check_candidate_with_blanks(
     changes: &[(String, Option<Vec<u8>>)],
     corpus: &Corpus,
@@ -603,7 +623,7 @@ pub(crate) fn check_candidate_with_blanks(
     successors: &BTreeMap<String, String>,
     moves: &BTreeMap<String, String>,
     blanked: &BTreeSet<String>,
-) -> Verdict {
+) -> (Verdict, Corpus) {
     let mut problems: Vec<Problem> = Vec::new();
     let mut written: BTreeMap<String, Option<Arc<Reading>>> = BTreeMap::new();
     for (name, data) in changes {
@@ -648,7 +668,9 @@ pub(crate) fn check_candidate_with_blanks(
     let existed_before = |path: &str| corpus.exists(path) || moved_to.contains(path);
     let mut after = corpus.replace_existing(&written, existed_before);
     let previously_isolated = super::isolation::in_corpus(corpus);
-    for path in super::isolation::in_corpus(&after) {
+    let isolated = super::isolation::in_corpus(&after);
+    let mut links_repaired = isolated.len() < previously_isolated.len();
+    for path in isolated {
         let edited = written.contains_key(&path)
             && corpus.reading(&path).and_then(Reading::revision)
                 != after.reading(&path).and_then(Reading::revision);
@@ -743,10 +765,12 @@ pub(crate) fn check_candidate_with_blanks(
     // index, while a change set may neither add one nor break a link another document holds.
     let mut destinations = successors.clone();
     destinations.extend(moves.iter().map(|(k, v)| (k.clone(), v.clone())));
-    let had_anchors = stood(
-        super::anchors::baseline(&super::anchors::in_corpus(corpus), moves, &destinations).iter(),
-    );
-    for broken in super::anchors::in_corpus(&after) {
+    let original_anchors = super::anchors::in_corpus(corpus);
+    let had_anchors =
+        stood(super::anchors::baseline(&original_anchors, moves, &destinations).iter());
+    let broken_anchors = super::anchors::in_corpus(&after);
+    links_repaired |= broken_anchors.len() < original_anchors.len();
+    for broken in broken_anchors {
         let problem = broken.problem;
         if !existing(&problem, &had_anchors) {
             problems.push(problem);
@@ -846,7 +870,8 @@ pub(crate) fn check_candidate_with_blanks(
         .filter(|(_, r)| r.is_none())
         .map(|(p, _)| p.clone())
         .collect();
-    Verdict {
+    let verdict = Verdict {
+        links_repaired,
         documents,
         problems: dedup(problems),
         reported: dedup(reported),
@@ -855,7 +880,8 @@ pub(crate) fn check_candidate_with_blanks(
         kinds,
         size,
         deleted,
-    }
+    };
+    (verdict, after)
 }
 
 /// A problem for each name a change set creates that is one, where a file system ignores case,
@@ -946,6 +972,55 @@ fn rewritten(
         .collect()
 }
 
+/// Preserve the record's search partition and source standing, not its path or line.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ScopedRecord {
+    system: bool,
+    finished: bool,
+    historical: bool,
+    record: evidence::Record,
+}
+
+fn records(corpus: &Corpus, path: &str) -> impl Iterator<Item = ScopedRecord> {
+    corpus
+        .reading(path)
+        .and_then(Reading::document)
+        .filter(|doc| !doc.evidence.records.is_empty())
+        .into_iter()
+        .flat_map(|doc| {
+            let system = doc.place.area() == Some(Area::System);
+            let finished = corpus.standing(doc) == Standing::Finished;
+            let historical = evidence::historical_source(doc.role().as_str(), finished);
+            doc.evidence
+                .records
+                .iter()
+                .map(move |(_, record)| ScopedRecord {
+                    system,
+                    finished,
+                    historical,
+                    record: record.clone(),
+                })
+        })
+}
+
+/// A sourced resolution also preserves the formerly open record. Adding an end date
+/// alone to a standing claim needs review: it would silently remove it from the queue.
+/// Use the whole request so splitting or moving a note does not look like erasure.
+fn retained_records(after: &Corpus, changed: &BTreeSet<String>) -> HashSet<ScopedRecord> {
+    let mut kept = HashSet::new();
+    for mut item in changed.iter().flat_map(|p| records(after, p)) {
+        if item.record.resolution.is_some() {
+            kept.insert(item.clone());
+            item.record.resolution = None;
+            item.record.resolved_source = None;
+            kept.insert(item.clone());
+            item.record.valid_to = None;
+        }
+        kept.insert(item);
+    }
+    kept
+}
+
 /// The kinds of change of each changed path that need the principal's approval, as the role cards
 /// name them. A path in `rewritten` changed only by the rewrite of its links is no change of a
 /// written log.
@@ -958,6 +1033,14 @@ pub fn approvals(
     let before_docs = states::inputs(&before.readings);
     let after_docs = states::inputs(&after.readings);
     let mut found: BTreeMap<String, BTreeSet<ApprovalKind>> = BTreeMap::new();
+    let parents: BTreeMap<_, _> = changed
+        .iter()
+        .filter_map(|p| states::parent_plan(p).map(|plan| (p, plan)))
+        .filter(|(_, plan)| !changed.contains(plan))
+        .collect();
+    let affected = changed.iter().chain(parents.values()).cloned().collect();
+    let kept = std::cell::LazyCell::new(|| retained_records(after, &affected));
+    let loses = |path: &String| records(before, path).any(|item| !kept.contains(&item));
     for path in changed {
         let held = before.reading(path);
         let now = after.reading(path);
@@ -965,6 +1048,9 @@ pub fn approvals(
             continue;
         };
         let kinds = found.entry(path.clone()).or_default();
+        if loses(path) || parents.get(path).is_some_and(loses) {
+            kinds.insert(ApprovalKind::EvidenceLoss);
+        }
         if role == Role::Rules {
             kinds.insert(ApprovalKind::RuleChange);
         }

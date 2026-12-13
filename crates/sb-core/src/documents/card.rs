@@ -45,6 +45,9 @@ fn approval_meaning(kind: ApprovalKind) -> &'static str {
         ApprovalKind::Deletion => "deleting or retiring the document",
         ApprovalKind::RuleChange => "any change to a rule document",
         ApprovalKind::LogChange => "changing or deleting a committed log",
+        ApprovalKind::EvidenceLoss => {
+            "removing dated evidence, changing its visibility or closing a claim without a sourced resolution"
+        }
         _ => "a change the principal approves",
     }
 }
@@ -58,6 +61,7 @@ pub fn approvals(role: Role) -> Vec<ApprovalKind> {
         _ => {}
     }
     kinds.push(ApprovalKind::Deletion);
+    kinds.push(ApprovalKind::EvidenceLoss);
     kinds
 }
 
@@ -170,6 +174,28 @@ pub(crate) fn card_for(role: Role, path: &str, limits: SizeLimits) -> String {
     }
     for s in m.optional_sections {
         lines.push(format!("- `## {s}`, optional."));
+    }
+    lines.push(format!(
+        "- Optional dated claims: put one JSON object per line in a top-level `{}` fence. \
+         Use a stable lowercase `key`, `source`, `valid_from` (YYYY-MM-DD) and either `value` \
+         or `question`. Facts may set `kind` to {}. Keep disagreements. To resolve a record, \
+         add an exclusive `valid_to`, `resolution` and `resolved_source`. A source is not a body link.",
+        crate::evidence::INFO,
+        crate::evidence::KINDS.join(", ")
+    ));
+    match role {
+        Role::Log => lines.push(
+            "- Log records are historical. Put a continuing fact in the note that owns it.".into(),
+        ),
+        Role::Plan | Role::Slice => lines.push(
+            "- Finished records are historical. Finishing the last slice also affects the plan. \
+             Move continuing facts to their owning notes in the same change."
+                .into(),
+        ),
+        Role::Note | Role::Account => lines.push(
+            "- `verified` dates the check of this document, not the start or end of a fact.".into(),
+        ),
+        _ => {}
     }
     lines.push(format!(
         "- New documents may contain at most {} characters, frontmatter included. The soft limit is {} characters. {}",

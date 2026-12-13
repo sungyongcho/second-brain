@@ -40,7 +40,7 @@ use sb_core::metrics::{Client, Metrics, Transport};
 use sb_core::proposals;
 use sb_core::session;
 use sb_core::turn::{ApprovedVia, Core, CoreOptions, Faults, Outcome, Refusal, RefusalCode};
-use sb_search::{Filters, PullRequest, SearchRequest};
+use sb_search::{Filters, PullRequest, SearchRequest, evidence};
 use second_brain::{mcp, tools};
 use serde_json::{Value as Json, json};
 
@@ -306,6 +306,28 @@ enum Command {
     },
     /// Errors, advisories and informational document sizes for the Vault or one owner.
     Health { owner: Option<String> },
+    /// Dated, sourced claims and questions. Omit the key to list all eligible records.
+    Evidence {
+        /// Exact property key, e.g. contract.price.
+        key: Option<String>,
+        /// Effective day, not the date the file was edited (default: today in UTC).
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        as_of: Option<String>,
+        /// Include all periods (timeline) or only unresolved items (queue).
+        #[arg(long, default_value = "current", value_parser = evidence::VIEWS)]
+        view: String,
+        /// A path or whole-segment prefix. System is opt-in, as for search.
+        #[arg(long)]
+        scope: Option<String>,
+        #[arg(long)]
+        area: Option<String>,
+        #[arg(long)]
+        include_finished: bool,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long, default_value_t = evidence::DEFAULT_LIMIT)]
+        limit: usize,
+    },
     /// Graph- and causality-aware split and grouping suggestions for the Vault or one owner.
     Organize {
         owner: Option<String>,
@@ -337,6 +359,9 @@ enum Command {
         /// The query (several words are joined with spaces).
         #[arg(required = true, num_args = 1..)]
         query: Vec<String>,
+        /// Day for dated evidence, not a filter on file edits (default: today in UTC).
+        #[arg(long, value_name = "YYYY-MM-DD")]
+        as_of: Option<String>,
         /// A path prefix, matched on whole segments.
         #[arg(long)]
         scope: Option<String>,
@@ -358,7 +383,7 @@ enum Command {
         #[arg(long)]
         role: Option<String>,
     },
-    /// Stage-2 reader: whole documents, one section, or a line span.
+    /// Stage-2 reader: whole documents, navigation maps, one section, or a line span.
     #[command(alias = "read")]
     Pull {
         /// One path for a single pull; several paths for a batch.
@@ -370,6 +395,17 @@ enum Command {
         /// A heading breadcrumb such as "Server > Setup" (single-path pulls only).
         #[arg(long, conflicts_with = "lines")]
         section: Option<String>,
+        /// Only the navigation map, optionally for a span of lines.
+        #[arg(long, conflicts_with = "section")]
+        map: bool,
+        /// Day for evidence in a whole-note map (default: today in UTC).
+        #[arg(
+            long,
+            requires = "map",
+            conflicts_with = "lines",
+            value_name = "YYYY-MM-DD"
+        )]
+        as_of: Option<String>,
         /// A 1-based inclusive line span, `A:B` (single-path pulls only).
         #[arg(long, value_name = "A:B", value_parser = parse_lines)]
         lines: Option<(usize, usize)>,
@@ -1023,11 +1059,37 @@ fn read_tool(ctx: &Ctx, command: &Command) -> Result<Output, Failure> {
             tools::context(ctx, owner.as_deref(), *index_only)
         }
         Command::Health { owner } => tools::health(ctx, owner.as_deref()),
+        Command::Evidence {
+            key,
+            as_of,
+            view,
+            scope,
+            area,
+            include_finished,
+            offset,
+            limit,
+        } => tools::evidence(
+            ctx,
+            &evidence::Request {
+                key: key.clone(),
+                as_of: tools::as_of(as_of.as_deref())?,
+                view: view.clone(),
+                filters: Filters {
+                    scope: scope.clone(),
+                    area: area.clone(),
+                    include_finished: *include_finished,
+                    ..Filters::default()
+                },
+                offset: *offset,
+                limit: *limit,
+            },
+        ),
         Command::History { path, limit } => tools::history(ctx, path, *limit),
         Command::Rules { paths, known } => tools::rules(ctx, paths, known),
         Command::List { prefix, role } => tools::list(ctx, prefix, role.as_deref(), 0, None),
         Command::Search {
             query,
+            as_of,
             scope,
             area,
             role,
@@ -1038,6 +1100,7 @@ fn read_tool(ctx: &Ctx, command: &Command) -> Result<Output, Failure> {
             ctx,
             &SearchRequest {
                 query: query.join(" "),
+                as_of: tools::as_of(as_of.as_deref())?,
                 filters: Filters {
                     scope: scope.clone(),
                     area: area.clone(),
@@ -1052,10 +1115,13 @@ fn read_tool(ctx: &Ctx, command: &Command) -> Result<Output, Failure> {
             paths,
             revision,
             section,
+            map,
+            as_of,
             lines,
             include_rules,
             known_rule,
         } => {
+            let as_of = tools::as_of(as_of.as_deref())?;
             if let Some((first, last)) = lines {
                 if *first == 0 {
                     return Err(Failure::new(
@@ -1082,6 +1148,8 @@ fn read_tool(ctx: &Ctx, command: &Command) -> Result<Output, Failure> {
                     revision: revision.clone(),
                     section: section.clone(),
                     lines: *lines,
+                    map: *map,
+                    as_of,
                 };
                 return if *include_rules {
                     tools::pull_with_rules(ctx, &req, true, known_rule)
@@ -1099,6 +1167,8 @@ fn read_tool(ctx: &Ctx, command: &Command) -> Result<Output, Failure> {
                 .iter()
                 .map(|path| PullRequest {
                     path: path.clone(),
+                    map: *map,
+                    as_of,
                     ..PullRequest::default()
                 })
                 .collect();
@@ -1253,6 +1323,7 @@ fn tool_name(command: &Command) -> Option<&'static str> {
         Command::Status => "status",
         Command::Context { .. } => "context",
         Command::Health { .. } => "health",
+        Command::Evidence { .. } => "evidence",
         Command::Organize { .. } => "organize",
         Command::History { .. } => "history",
         Command::Recover => "recover",

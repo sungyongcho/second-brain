@@ -41,9 +41,11 @@ second-brain --vault ~/vault history Notes/topic.md --limit 20
 echo '{"request_id": "...", "reason": "...", "changes": [...]}' | second-brain --vault ~/vault write -
 second-brain --vault ~/vault recover
 second-brain --vault ~/vault search slow search queries [--scope Projects/acme] \
-    [--area ...] [--role ...] [--tag ...] [--limit 5] [--include-finished]
+    [--area ...] [--role ...] [--tag ...] [--limit 5] [--include-finished] [--as-of YYYY-MM-DD]
 second-brain --vault ~/vault list Devices [--role note]
-second-brain --vault ~/vault pull <path>... [--include-rules] [--known-rule <rev>]...
+second-brain --vault ~/vault evidence [key] [--as-of YYYY-MM-DD] [--view current|timeline|queue] \
+    [--area ...] [--scope ...] [--include-finished] [--offset 0] [--limit 20]
+second-brain --vault ~/vault pull <path>... [--map [--as-of YYYY-MM-DD]] [--include-rules] [--known-rule <rev>]...
     [--revision <sha256>] [--section "A > B" | --lines 10:20]   # selectors only with one path
 echo '{"request_id": "...", "reason": "...", "changes": [...]}' | second-brain --vault ~/vault propose [--manual-review] -
 second-brain --vault ~/vault proposals [list [--all] | show <id> [--no-color]]
@@ -136,6 +138,12 @@ by a final proposal decision, including a refused approval. They count open foll
 rule: a refusal whose session or process is gone, or that outlived `followup_ttl_days`, is not
 open work. Where a process cannot be inspected (macOS has no `/proc`), a refusal without a
 session id ends only by its age.
+
+In `--json status`, use `index.index_epoch` together with `index.index_generation`
+to identify the index, not just the commit: a rebuild starts a new epoch. Check
+`index.refreshed` to see whether this read updated it. When `health.available` is
+true, `health.uncommitted_documents` counts uncommitted document findings across
+the report, not just the examples shown on the dashboard.
 
 ## Document size
 
@@ -297,7 +305,8 @@ documents at 80% or more of that limit when they contain separable topic cluster
 keeps framing material in the parent, proposes topic groups and destination paths, and lists every
 inbound heading or block link that needs updating, including occurrences in the parent. Under a
 large framing section such as a device's `## Current Configuration`, direct H3 topics can move
-while the heading and introduction stay. Role-owned sections and targets of anchors in finished
+while the heading and introduction stay. A section marked `<!-- sb-overview -->` follows
+the same rule whatever its name. Role-owned sections and targets of anchors in finished
 slices stay in place. Rules use their flat parts folder. Owner documents delegate detail into
 `<owner>/knowledge/`, and ordinary notes extract topics within the same project or device scope.
 Logs, finished slices, `Life/` records and notes with a `kept_whole` reason stay whole.
@@ -320,8 +329,8 @@ callers. Without `--json`, `organize` prints a human summary.
 `second-brain audit` (or `audit run`) starts one semantic drift audit. The audit fingerprints the
 Vault `HEAD`, the `HEAD` of every registered repository it can read, the current health
 findings and, when organization review is enabled, the deterministic structural organization
-candidates. With the default `incremental` scope, an unchanged fingerprint makes the run exit as
-`skipped_unchanged` without invoking any provider, so it uses no provider quota. `--force` runs
+candidates. With the default `incremental` scope, fully covered, unchanged inputs with no repair
+due return `skipped_unchanged` without starting a provider or using its quota. `--force` runs
 even when the fingerprint is unchanged; `--full` selects the full recent-history baseline rather
 than the incremental one after the watermark. `[audit] organize = true` is the default. It adds
 the split and grouping candidates to the prompt and fingerprint; `--no-organize` restricts one run
@@ -330,14 +339,40 @@ run.
 
 Manual runs (including the viewer) send all fixes for human review. `--trigger timer` selects
 scheduled behavior even if you type the command yourself: Core can commit routine changes after
-the provider finishes. A rule change, edit to a committed log, deletion or blanking keeps the
+the provider finishes. A rule change, edit to a committed log, evidence loss, deletion or blanking keeps the
 entire request in review. `--manual-review` on a submission or `gate_all_writes = true` also
 requires review. See [governance.md](governance.md) for the exact gates.
 
-When factual drift and structural fixes both exist, the prompt asks for two separate atomic
-requests, one of each kind. Structural fixes must preserve every fact, update listed inbound
-`#anchor` callers in the same request, use
-`move` for subfolder clustering and `delete` with `successor` for fragment consolidation.
+### Scheduled repairs
+
+The timer checks Health even when no source has changed. On a new UTC day it can retry a
+shared paragraph, a conflict, an unresolved link, a broken anchor, a missing lead, an orphan,
+a document problem or an over-limit note with a split review. A question alone, a held save
+or a path waiting for review does not trigger a retry. An incremental pass with unchanged
+Vault and repository heads is **repair only**: fix an existing issue or reorganize existing
+material, not a request to add another note.
+
+- **Duplicates:** keep one original and replace the other copies with body wikilinks to it.
+  Keep the surrounding instructions, examples and references. Rewording a copy to hide it
+  from Health is not a repair.
+- **Conflicts:** check both sources, including `System` separately when needed. Correct the
+  owning passage, not an appended erratum. A dated claim may be closed only with a sourced
+  resolution, even if no other value is on file. The source must already be committed. New
+  evidence belongs in a separate review. Without a clear replacement, leave both claims in
+  place and explain the uncertainty in the run summary. See [evidence.md](evidence.md).
+- **Size:** with organization enabled the timer also considers notes at 80% of the soft limit
+  with separable topics. A routine fix cannot grow a note already at that threshold or cross
+  the soft limit. Move the original material, link the parent to the destination and retarget
+  inbound `#anchor` callers in the same request. Do not trim facts or mark a note `kept_whole`
+  to clear an advisory.
+
+Submit a factual correction and structural work as separate, disjoint requests. If both touch
+the same note, correct the facts first and defer the split. Use `move` for a suggested cluster;
+`delete` with a `successor` for consolidation still requires approval. The timer accepts at most
+two requests per run, counting staged fixes and proposals together. It refuses overlaps with
+pending proposals, held saves and earlier staged changes, including implicit link rewrites.
+
+### Providers and results
 
 The built-in provider ids are `codex`, `claude-code`, `devin`, `antigravity` and `opencode`.
 The default `auto` uses the first usable provider in the active priority pool. Without a saved or
@@ -355,7 +390,7 @@ exported `SECOND_BRAIN_VAULT` and
 was passed explicitly.
 
 Every built-in provider connects to a `second-brain mcp --profile audit` server. That profile
-serves eight tools: the seven read tools plus `propose`; `write` and `withdraw` are absent.
+serves the eight read tools plus `propose`; `write` and `withdraw` are absent.
 Provider isolation is provider-specific:
 
 - Codex runs `codex exec --sandbox read-only` with configuration overrides that point its
@@ -384,24 +419,29 @@ Use the receipt status to choose the JSON after the prefix:
 
 List each request id exactly once in the matching array. A missing, repeated or mismatched report
 applies nothing, leaves any proposals for review and does not advance the watermark. After verification,
-the timer revalidates each staged request through the normal writer. The final status is
-`applied` for automatic fixes alone or `proposed` if there are proposals. A refused write fails
-the run without advancing the watermark. Earlier independent commits remain recorded in the
-run's `applied` map.
+the timer revalidates each staged request through the normal writer. After each commit it checks
+the published paths against Git and reads Health again before trying the next fix. The final
+status is `applied` for automatic fixes alone or `proposed` if there are proposals. `clean`
+means the provider submitted no changes, not that every finding is gone. A refused write or
+failed recheck stops the run without advancing the watermark. Earlier independent commits
+remain recorded in the run's `applied` map.
 
 Incremental coverage is bounded so one run cannot fall permanently behind: each run covers at
 most 30 Vault commits and, for each registered repository, at most 15 commits. When more commits
 are pending, the watermark advances only to the last covered commit, leaving the uncovered newer
 commits for the next run. The unchanged-input fingerprint is saved only when coverage reaches
-the current heads and the structural excerpt is complete. The prompt shows up to six split reviews
-and six grouping suggestions. It identifies sampled members and anchor callers and reports
-omissions. A full audit uses the same per-run bounds over its larger selected baseline.
+the current heads and the Health and structural excerpts are complete. Each prompt shows at most
+40 Health findings, six split reviews and six grouping suggestions. On successive verified timer
+runs these lists rotate independently. A new candidate revealed by a repair waits for another
+pass. A full audit uses the same prompt bounds.
 
 `--dry-run` is strictly read-only for audit state and telemetry: it invokes no provider and
 writes neither `<state_path>/audit/` nor `metrics.sqlite`. Its output contains the prompt and
 display-safe effective settings, never `command` or `extra_args`. `--trigger timer` prints the
-minimal non-sensitive result object (`status`, `run_id`, `applied_count`, `proposals_count` and `would_skip`),
-with command lines, extra arguments and raw provider transcripts omitted.
+minimal result object (`status`, `run_id`, `applied_count`, `proposals_count`, `maintenance`
+and `would_skip`), without the prompt, paths, free text or provider arguments. `maintenance`
+gives the zero-based page, `repairs_only` flag and before/after counts. `after` is null without
+a completed recheck. Use `audit status` or the viewer's `/audit` page for the run history.
 
 `audit providers` shows CLI and client-configuration detection, the active priority pool,
 provider capabilities and discovered model catalogs. Catalogs merge pinned `[audit.providers.<id>]
@@ -441,11 +481,25 @@ title.
 By default `search` omits `System`. A positive `unsearched.System` count means omitted
 matches: repeat the search with `--area System` or `--scope System/...`. The independent
 `--include-finished` switch adds finished records, not `System`. Check the current document
-with `pull` before citing it; a preview alone is not evidence.
+with `pull` before citing it; a preview alone is not evidence. A search miss proves no absence.
 
-`search` returns compact previews (`path`, `revision`, `best_section`, a bounded `excerpt`
+Use `evidence` for [dated records](evidence.md), not `history` (which lists Git commits).
+The default is the current UTC day. `--view timeline` includes other periods;
+`--view queue` returns active disagreements, open questions and source-local absences.
+Use an exact property key or omit it to page through all eligible records. The maximum
+page size is 100. `--area`, `--scope`, `--include-finished` and the `System` exclusion
+work like search. `unsearched.System` here counts records matching the key before the
+date and view filter. Use `next_offset` until it is null.
+
+`--as-of` sets the same effective day for `search`, `evidence` and `pull --map` (whole
+note only, not a line span). It does not select a past Git revision, change the text
+returned by a pull or filter by file date. Search words never set the effective day.
+
+`search` returns compact previews (`path`, `revision`, `best_section`, optional `evidence`
+with up to three key, state and line hints, a bounded `excerpt`
 from the winning chunk on the top five hits, `score`, `route`, `outbound_links`, plus
-`unsearched`, `vectors_used` and `index_stale`). A query keeps at most 32 distinct normalized
+`unsearched`, `vectors_used` and `index_stale`). The top-level `as_of` gives the effective
+day even when no document matches. A query keeps at most 32 distinct normalized
 tokens; later ones are dropped. `pull` (alias `read`) returns a whole document, one section or a
 line span from disk, and refuses with `stale`, `ambiguous_section`, `section_not_found` or
 `source_not_found` (with up to three candidate paths) instead of guessing. A whole document
@@ -455,12 +509,22 @@ itself does not fit, the cut ends inside it and `partial_line: true` is set; the
 `end_line` in a single pull rather than starting at `end_line + 1`. The `frontmatter` section
 runs through the closing `---`, with or without a line break after it.
 
+`pull --map` returns a navigation map and empty `text`. A full pull of a document over
+8,000 characters also carries its map. `map.previews` shows the lead and, when present,
+an overview section. To select a section in any language, put `<!-- sb-overview -->`
+on its own line first under a level-2 heading. Without a marker, conventional headings
+such as `Current State` or `Overview` can supply this excerpt. Neither the heading nor
+the excerpt asserts that the text is current. `map.within_note` summarizes up to eight dated records from that
+revision only. Consult `evidence` for other sources. Use the heading spans with `--revision`
+and `--lines A:B`, or `--map --lines A:B` to expand the outline inside that range. The
+map lists up to 30 headings and gives continuation instructions if it omits headings.
+
 When several paths are passed, `pull` returns a batch in request order. Every item independently
 succeeds or carries its structured refusal. The text of all items shares one 64 KiB budget: a
 truncated item sets the batch's `truncated` flag, and once the budget is exhausted later items
 refuse `budget_exceeded`. The same `end_line` and `partial_line` continuation rules apply to a
 truncated batch item. `--section`, `--lines` and `--revision` are single-path selectors, so a
-batch on the command line takes whole documents; the MCP `pulls` array carries per-path selectors.
+batch on the command line takes whole documents or their maps; the MCP `pulls` array carries per-path selectors.
 `--include-rules` adds the same rules answer that `rules` would return for the normalized,
 deduplicated pull paths. A `--known-rule` revision omits that already-read rule body and requires
 `--include-rules`.
@@ -468,10 +532,10 @@ deduplicated pull paths. A `--known-rule` revision omits that already-read rule 
 ## MCP server
 
 `mcp` serves tools over stdio (JSON-RPC 2.0, one message per line): the read tools
-`search_vault`, `list_documents`, `pull_note`, `context`, `rules`, `history` and `health`, plus
-`write`, `propose` and `withdraw` under the default `full` profile (ten tools). `--profile
-read-only` serves the seven read tools. `--profile audit` serves the seven read tools plus
-`propose` (eight tools), never `write` or `withdraw`; `--audit-run-id <id>` attributes proposals
+`search_vault`, `list_documents`, `pull_note`, `context`, `rules`, `history`, `health` and `evidence`, plus
+`write`, `propose` and `withdraw` under the default `full` profile (eleven tools). `--profile
+read-only` serves the eight read tools. `--profile audit` serves the eight read tools plus
+`propose`, never `write` or `withdraw`; `--audit-run-id <id>` attributes proposals
 made through that server to the named audit run.
 `agent-instructions` prints the Markdown memory block in the [agent setup guide](setup-agents.md)
 without loading a configuration or opening a Vault.

@@ -48,6 +48,19 @@ and final report against both the attributed proposals and the batch, then runs 
 unapproved write turn for each staged request. The batch holds at most two requests and 1 MiB
 in total. It is not a pending queue and is never replayed by another run.
 
+The timer uses the same [maintenance rules](cli.md#scheduled-repairs) at submission and under
+the writer lock. It checks the composed corpus, not just the bytes named by the provider. The
+parent pins the indexed Vault commit, index epoch and generation, registered repository heads
+and UTC day. Each settled turn must advance the index by one generation. A fresh scan checks
+Health, and the safe reader compares every changed path with the commit, including rewritten
+callers and the vacated paths of moves. Only that verified snapshot can start the next turn.
+The commits are independent: a later failure preserves earlier receipts but not a new watermark.
+
+`state.json` holds the last verified timer day and the next page independently of the bounded
+run history. Successful timers advance the page; manual, failed and skipped runs do not.
+The fingerprint covers the full candidate set, not the page. A verified repair can cover
+its own commit without covering skipped history or a newly exposed candidate.
+
 The run record maps automatically applied request ids to Vault commit ids in `applied`. A
 proposal carries `audit_run_id` in the JSON `DiffManifest` in `state.sqlite`. Both commit
 paths add `Audit-Run-Id`; only the approval path adds `Approved` and `Proposal-Id`. Attribution
@@ -76,7 +89,7 @@ write or recovery (`Core::open_dbs`), `metrics.sqlite` on the first counted call
 | File | What it holds | If it is lost | `synchronous` | Busy timeout | Who writes it | In `backup` |
 |---|---|---|---|---|---|---|
 | `state.sqlite` | Proposals, the request ledger, followups, the `settled_commit` checkpoint, and a cache of the acknowledgements of the record check (`acknowledgements`, `acknowledged_through`) | Pending proposals and followups are gone. `recover` inserts ledger rows again from `Request-Id` and `Input-Digest` trailers of Core commits still in history, and the acknowledgements from their `Acknowledged` trailers. It updates a proposal row only when that row is still there | `FULL` | 10 s | The writer: turns, `propose`, approval, `recover` | Yes. SQLite online backup of this file, plus a `git bundle` of the Vault |
-| `search.sqlite` | FTS5 (`notes_fts`, `chunks_fts`), the link graph, chunk text, the judge projection, `indexed_commit` | Rebuilt from the Vault by `index` or `index --rebuild`. Until then reads report `index_stale` | `NORMAL` | 10 s | The writer (`index`, step 10 of a turn, `recover`). A live read may refresh it after it takes the writer lock | No. `--verify-restore` rebuilds it |
+| `search.sqlite` | FTS5 (`notes_fts`, `chunks_fts`), the link graph, chunk text, dated records (`note_evidence`), the judge projection, `indexed_commit` | Rebuilt from the Vault by `index` or `index --rebuild`. Until then reads report `index_stale` | `NORMAL` | 10 s | The writer (`index`, step 10 of a turn, `recover`). A live read may refresh it after it takes the writer lock | No. `--verify-restore` rebuilds it |
 | `metrics.sqlite` | Per-day tool counts and per-path read and write counts. No query text and no note body | Counters start over. Calls keep working | `NORMAL` | 100 ms | CLI, MCP, the viewer and step 12 of a turn, each best-effort inside 100 ms | No |
 | `vectors.sqlite` | Little-endian `f32` BLOBs keyed by `(chunk_hash, embed_model)`. Present only with `embed` | Search uses BM25 and the graph and reports `vectors_used: false`. `embed-pending` fills it again | `NORMAL` | 5 s | `embed-pending` on an `embed` build | No |
 
@@ -189,8 +202,10 @@ write therefore records the version of its projection (`PROJECTION_VERSION` in
 version, or a generation other than its own, holds rows another build projected. Release 1
 writes no stamp and raises `index_generation` on every write, so an index it built, or wrote
 into after a newer build, is one. Such an index is rebuilt in place by the first `index`, write
-or live read, wherever a sync would have run. The schema does not change and `state.sqlite` is
-not touched.
+or live read, wherever a sync would have run. An older search index gains the derived
+`note_evidence` table on writable open. Projection 7 fills it from the Markdown, including
+unchanged notes. A read-only view of an older index reports it stale rather than changing it.
+The schema version is unchanged and `state.sqlite` is not touched.
 
 ## The record check
 
@@ -277,8 +292,21 @@ FTS5 (notes, chunks, prefix, exact). Axis 2 is Personalized PageRank on the wiki
 seeded by the top lexical documents. Axis 3, only with `embed` and a query vector, is cosine
 over the eligible chunks' BLOBs. Fusion is weighted reciprocal rank,
 `score = sum of weight / (60 + rank)`, with the weights in `crates/sb-search/src/fuse.rs`.
+The dated-claim lane can reorder existing candidates, not add a note. It matches query
+tokens to property keys and gives an extra vote to sources asserting a value on `as_of`.
+It treats both sides of a conflict alike. Query wording, note summaries and link direction
+never set the date or decide whether a claim still holds.
+
+The Markdown reader owns the fence boundaries used by validation, approval and indexing.
+One [timeline](evidence.md) classifies the selected sources for one calendar day (UTC today
+by default). Search includes eligible peers of a candidate's claims even if they did not
+rank. Evidence lookup compares before paging. Health compares within the requested owner
+or across the Vault, and the audit uses those findings. Changing the scope can therefore
+change a verdict; changing the order of the sources cannot.
 `pull` (and `read`) then reads the chosen document from disk, not from the index body. A
-revision that does not match the file refuses `stale`.
+revision that does not match the file refuses `stale`. Its optional navigation map and
+within-note picture come from those same bytes. A prose overview is a navigation hint,
+not a claim. Logs and finished sources cannot supply current claims.
 
 Ranking is checked as an outcome, not only lane by lane. `crates/sb-search/tests/accuracy.rs`
 holds natural questions with the note that answers each: 30 must rank that note first, two

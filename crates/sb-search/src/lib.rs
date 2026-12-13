@@ -2,6 +2,7 @@
 //!
 //! - [`query`]: the UTF-8-neutral query normalizer and FTS5 expressions.
 //! - [`eligible`]: the one eligible document set every axis ranks over.
+//! - [`evidence`]: dated claims, source pointers and open questions in that same scope.
 //! - [`lexical`]: Axis 1, the multi-lane FTS5 BM25 lanes (exact, prefix, exact identifier).
 //! - [`graph`]: Axis 2, the structural Markdown graph and Personalized PageRank.
 //! - `vectors` (`embed` feature): Axis 3, the pure-Rust BLOB vector store and cosine scan.
@@ -11,6 +12,7 @@
 //! - [`service`]: the tools over a configured Vault.
 
 pub mod eligible;
+pub mod evidence;
 pub mod fuse;
 pub mod graph;
 pub mod lexical;

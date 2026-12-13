@@ -1,0 +1,10 @@
+{
+  "packet": "resolve-0704264b55806b95",
+  "digest": "0704264b55806b95e58c0f432601c547517a5f1a443b0a0aead47e60f2616b1b",
+  "resolved": true,
+  "resolution": "the second warehouse uses the dock at 12 Quay Road.",
+  "valid_to": "2024-06-03",
+  "source": "meetings/review-meeting.txt",
+  "lines": [8, 10],
+  "quote": "Harbor Sample Co confirmed that the second warehouse uses the dock at 12 Quay Road."
+}

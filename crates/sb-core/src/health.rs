@@ -13,7 +13,7 @@
 //! finished plan), `doc_soft_limit` (a document over the soft size that merits a responsibility review), `broken_anchor` (a
 //! resolved link whose heading anchor is gone), `orphan_note` (no body link to or from another
 //! document; hubs, rules, `Accounts/` and `Life/` excepted), `open_followups`, and the judge's
-//! reporting findings (`document_report`).
+//! reporting findings (`document_report`), conflicting dated claims and unanswered questions.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,13 +24,15 @@ use serde_json::Value as Json;
 use crate::config::Config;
 use crate::documents::paragraphs::DUPLICATE_MIN_CHARS;
 use crate::documents::size::{SizeLimits, SizeNotice, SizeReport};
+use crate::documents::time::Date;
 use crate::documents::{Code, FileKind, SliceState, place};
-use crate::session;
+use crate::timeline::{self, Entry, State};
 use crate::turn::{CoreOptions, held_saves};
 use crate::view::{
     self, Followup, IndexStatus, QueryError, Settings, View, day_of, path_bounds, resolve_owner,
     within, within_bounds,
 };
+use crate::{evidence, session};
 
 /// One finding.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -108,6 +110,16 @@ pub fn next_step(kind: &str) -> &'static str {
             "Link the note from the document that owns its topic, or link it to one, using write."
         }
         "open_followups" => "Finish or withdraw the refused request the followup names.",
+        "evidence_conflict" => {
+            "Compare `evidence --view current` for the key in the default scope and separately \
+             with `--area System` when listed. A conflict across scopes can be absent from both \
+             queues. Pull the cited lines; close a period only with a supported valid_to, \
+             resolution and resolved_source."
+        }
+        "open_question" => {
+            "Check the cited source. Absence there is not proof of global absence. Keep the gap \
+             open until you can record valid_to, resolution and resolved_source."
+        }
         "index_not_ready" => "Run `second-brain index` to build the index.",
         _ => "Fix the problem the detail names, using write.",
     }
@@ -187,6 +199,7 @@ pub(crate) fn report_with_followups(
     if let (Some(search), true) = (&view.search, view.index.index_ready) {
         persisted_errors(search, view, owner.as_deref(), &mut errors)?;
         persisted_advisories(search, settings, now, owner.as_deref(), &mut advisories)?;
+        pending_evidence(search, now, owner.as_deref(), &mut advisories)?;
         let limits = SizeLimits::new(
             settings.soft_doc_chars,
             settings.max_doc_chars,
@@ -272,7 +285,7 @@ pub(crate) fn report_with_followups(
         information,
         errors,
         advisories,
-        index: view.index.clone(),
+        index: view.observed_index()?,
     })
 }
 
@@ -590,6 +603,66 @@ fn document_sizes(
         sizes.check(placed.role(), &path, header.as_ref(), chars, limits, true);
     }
     Ok(sizes)
+}
+
+fn pending_evidence(
+    search: &Connection,
+    now: f64,
+    owner: Option<&str>,
+    out: &mut Vec<Finding>,
+) -> rusqlite::Result<()> {
+    let rows = evidence::load(search)?
+        .into_iter()
+        .filter(|r| owner.is_none_or(|name| within(&r.path, name)));
+    let entries = timeline::classify(rows, Date::utc(now));
+    let describe = |e: &Entry| {
+        let r = &e.record;
+        let claim = r
+            .value
+            .as_ref()
+            .or(r.question.as_ref())
+            .expect("fact or question");
+        format!(
+            "{}:{} ({} from {}, source: {}): {}",
+            e.path,
+            e.line,
+            r.kind.as_deref().unwrap_or("question"),
+            r.valid_from,
+            r.source,
+            claim
+        )
+    };
+    for group in entries.chunk_by(|a, b| a.state == b.state && a.record.key == b.record.key) {
+        let first = &group[0];
+        let key = &first.record.key;
+        if first.state == State::Conflict {
+            let mut values = BTreeSet::new();
+            let alternatives = group
+                .iter()
+                .filter(|e| values.insert(e.record.value.as_deref()))
+                .map(describe)
+                .collect::<Vec<_>>();
+            let paths: BTreeSet<_> = group.iter().map(|e| e.path.clone()).collect();
+            out.push(finding(
+                "evidence_conflict",
+                paths.into_iter().collect(),
+                format!(
+                    "{key}: {} active claims disagree. {}",
+                    group.len(),
+                    alternatives.join(" vs ")
+                ),
+            ));
+        } else if first.state.pending() {
+            for e in group {
+                out.push(finding(
+                    "open_question",
+                    vec![e.path.clone()],
+                    format!("{key}: {}", describe(e)),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn persisted_advisories(

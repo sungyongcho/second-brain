@@ -349,6 +349,9 @@ fn status(config: &Config, limit: usize, json_output: bool) -> Result<Printed, F
                 run.proposals_created.len(),
                 run.summary.lines().next().unwrap_or("")
             ));
+            if let Some(measured) = run.maintenance.as_ref().and_then(|m| m.summary()) {
+                out.push_str(&format!("  {measured}\n"));
+            }
         }
     }
     Ok(Printed::Text(out))
@@ -566,6 +569,7 @@ fn run(config: &Config, args: &RunArgs, cli: &Cli) -> Result<Printed, Failure> {
             "run_id": outcome.run.id,
             "applied_count": outcome.run.applied.len(),
             "proposals_count": outcome.run.proposals_created.len(),
+            "maintenance": outcome.run.maintenance,
             "would_skip": outcome.would_skip,
         });
         return if outcome.run.status == sb_core::audit::AuditStatus::Failed {

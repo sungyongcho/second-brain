@@ -23,6 +23,7 @@ pub enum Lane {
     Exact,
     Ppr,
     Vec,
+    Current,
 }
 
 impl Lane {
@@ -35,6 +36,7 @@ impl Lane {
             Lane::Exact => 0.6,
             Lane::Ppr => 0.8,
             Lane::Vec => 1.0,
+            Lane::Current => 0.15,
         }
     }
 

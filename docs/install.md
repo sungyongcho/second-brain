@@ -3,9 +3,24 @@
 The [quick start](../README.md#quick-start) has the install command for each platform. This page
 holds what does not fit there.
 
-If you already run `audit run --trigger timer`, read the
-[Release 11 upgrade notes](releases/r11.md#moving-from-release-10) before replacing the binary.
-Routine fixes can now be committed automatically.
+## Scheduled audits
+
+An existing `audit run --trigger timer` job picks up the new behavior when its executable
+changes. Since [Release 11](releases/r11.md#moving-from-release-10), a verified routine fix can
+commit automatically. Omit `--trigger timer` for review of every audit fix, or set
+`[governance] gate_all_writes = true` to require approval for all writes.
+
+When upgrading **from Release 11 to this source build**, the timer can start a provider for
+[outstanding repairs](cli.md#scheduled-repairs) even without new commits. This can use provider
+quota. Let running audits finish and pause the schedule during the switch. Keep a private copy
+of `<state_path>/audit/state.json` if present: this build reads the old watermark, but Release 11
+does not recognize the new timer day and page fields. Do not alternate the two builds on one
+state directory.
+
+Restart viewers and reconnect MCP clients to the same build. Run `second-brain index` to refresh
+the [search projection](../SECURITY.md#schema-changes), then check `health` and `audit status`
+before resuming the schedule. `second-brain audit run --trigger timer --dry-run` reports the
+skip decision and the current counts without starting a provider or printing the prompt.
 
 ## Release binaries
 

@@ -16,21 +16,31 @@
 //!   refreshed section spans, so a line span never silently returns shifted lines.
 //! - A missing document refuses with `source_not_found`, up to [`CANDIDATES`] nearest indexed
 //!   paths (never one picked silently) and a next step.
+//! - Map: a full pull of a document longer than [`MAP_MIN_CHARS`] characters carries a
+//!   [`NoteMap`] ahead of its text: the lead and an overview section as bounded previews,
+//!   and at most [`MAX_MAP_HEADINGS`] headings with their lines. The text itself is unchanged.
+//!   [`PullRequest::map`] asks for the map alone (`mode: "map"`, empty `text`) of
+//!   a document of any length; with `start_line`/`end_line` it lists the headings that start in
+//!   those lines, which is how a long outline is continued or one section is opened.
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension};
-use sb_core::documents::markdown::parse_body;
-use sb_core::documents::text::split;
-use sb_core::documents::{FileKind, place};
+use sb_core::documents::markdown::{Body, is_blank, parse_body};
+use sb_core::documents::text::{read_text, split};
+use sb_core::documents::time::Date;
+use sb_core::documents::{FileKind, Role, load_header, place, slice_state};
+use sb_core::evidence;
 use sb_core::index::chunker::FRONTMATTER;
+use sb_core::timeline::{self, State};
 use sb_core::turn::CoreOptions;
 use sb_core::vault::{ReadError, Vault, nearest_paths, revision};
 use sb_core::view::{self, QueryError};
 use serde::Serialize;
 
 use crate::eligible::{self, IdSet};
+use crate::evidence::effective_day;
 use crate::search::{SearchError, Section};
 
 /// The most bytes full-note mode returns.
@@ -41,7 +51,15 @@ pub const MAX_BATCH_PULLS: usize = 16;
 pub const MAX_BATCH_BYTES: usize = MAX_FULL_BYTES;
 /// The most candidate paths a missing document gets.
 pub const CANDIDATES: usize = 3;
-
+/// A full pull of a document with more characters (Unicode scalar values) than this carries a
+/// [`NoteMap`].
+pub const MAP_MIN_CHARS: usize = 8_000;
+/// The most headings a map lists.
+pub const MAX_MAP_HEADINGS: usize = 30;
+/// The most characters of one breadcrumb in a map.
+pub const MAX_MAP_BREADCRUMB_CHARS: usize = 120;
+/// The most characters of one preview in a map.
+pub const MAX_MAP_PREVIEW_CHARS: usize = 320;
 /// A pull request.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PullRequest {
@@ -49,6 +67,8 @@ pub struct PullRequest {
     pub revision: Option<String>,
     pub section: Option<String>,
     pub lines: Option<(usize, usize)>,
+    pub map: bool,
+    pub as_of: Option<Date>,
 }
 
 /// A pulled document or part of one.
@@ -58,12 +78,17 @@ pub struct Pulled {
     pub revision: String,
     /// The disk revision is the one at `HEAD`.
     pub committed: bool,
-    /// `full`, `section` or `lines`.
+    /// `full`, `section`, `lines` or `map`.
     pub mode: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub breadcrumb: Option<String>,
     pub start_line: usize,
     pub end_line: usize,
+    /// The document's map, ahead of the text: on a full pull of a document longer than
+    /// [`MAP_MIN_CHARS`] characters, and on every map pull.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub map: Option<NoteMap>,
+    /// Empty in `map` mode.
     pub text: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
@@ -74,6 +99,92 @@ pub struct Pulled {
     pub outbound_links: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inbound_links: Option<Vec<String>>,
+}
+
+/// Where to read in a long document: bounded previews of its lead and its overview
+/// section, and its headings with their lines. Every line number is 1-based and inclusive, and
+/// holds for the `revision` the pull reports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NoteMap {
+    /// The lines of the whole document.
+    pub total_lines: usize,
+    /// The characters (Unicode scalar values) of the whole document.
+    pub total_chars: usize,
+    /// Dated statements in this disk revision only, not a Vault-wide verdict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub within_note: Option<Box<Picture>>,
+    /// The lead, then the overview section, each when the document has it. A map of a line
+    /// span leaves them out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub previews: Vec<MapPreview>,
+    /// At most [`MAX_MAP_HEADINGS`] headings, in document order.
+    pub headings: Vec<MapHeading>,
+    /// The headings that start in the mapped lines, listed or not.
+    pub total_headings: usize,
+    /// `headings` leaves some of them out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// The deepest heading level listed, when deeper headings are left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_level: Option<usize>,
+    /// The line of the first heading past the listed ones, when the list stopped at
+    /// [`MAX_MAP_HEADINGS`]: a map from this line continues it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_line: Option<usize>,
+    /// How to list what `headings` leaves out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Picture {
+    pub as_of: String,
+    pub total: usize,
+    pub pending: usize,
+    pub records: Vec<Statement>,
+    pub next_step: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Statement {
+    pub state: State,
+    pub line: usize,
+    #[serde(flatten)]
+    pub record: evidence::Record,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+/// The start of the lead or overview section, copied from the document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MapPreview {
+    /// `lead`: the paragraph under the title. `section`: a navigation hint, not a dated claim.
+    pub kind: &'static str,
+    /// The section's breadcrumb; the lead has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub breadcrumb: Option<String>,
+    /// The whole lead paragraph or section, heading line included: pull these lines for the
+    /// rest when `truncated`.
+    pub start_line: usize,
+    pub end_line: usize,
+    /// At most [`MAX_MAP_PREVIEW_CHARS`] characters, cut after a whole line where one fits.
+    pub text: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+/// One heading of a map. `start_line`/`end_line` are its section's span, as a `section` pull of
+/// the breadcrumb returns it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MapHeading {
+    pub breadcrumb: String,
+    pub level: usize,
+    pub start_line: usize,
+    pub end_line: usize,
+    /// The breadcrumb is longer than [`MAX_MAP_BREADCRUMB_CHARS`] characters and lost leading
+    /// parts, or the end of the heading itself: pull the section by its lines.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shortened: bool,
 }
 
 /// A structured refusal.
@@ -123,13 +234,16 @@ pub struct PullBatch {
 /// Every heading section of a text: breadcrumb and 1-based inclusive lines, trailing blank
 /// lines dropped, in document order.
 pub fn sections(text: &str) -> Vec<Section> {
-    let at = split(text);
-    let body = parse_body(text, at.body_start());
+    sections_of(text, &parse_body(text, split(text).body_start()))
+}
+
+/// The sections of a parsed body: one for each of its headings, in the same order.
+fn sections_of(text: &str, body: &Body) -> Vec<Section> {
     let starts: Vec<usize> = std::iter::once(0)
         .chain(text.match_indices('\n').map(|(i, _)| i + 1))
         .filter(|&i| i < text.len())
         .collect();
-    let line_of_end = |byte: usize| starts.iter().filter(|&&s| s < byte).count();
+    let line_of_end = |byte: usize| starts.partition_point(|&s| s < byte);
     let line_text = |n: usize| {
         let s = starts[n - 1];
         let e = starts.get(n).map_or(text.len(), |e| e - 1);
@@ -272,9 +386,14 @@ pub fn normalize_path(input: &str) -> Result<String, SearchError> {
 }
 
 fn validate_selectors(req: &PullRequest) -> Result<(), SearchError> {
-    if req.section.is_some() && req.lines.is_some() {
+    if req.as_of.is_some() && (!req.map || req.lines.is_some()) {
         return Err(SearchError::InvalidRequest(
-            "pass either section or start_line/end_line, not both".to_owned(),
+            "as_of requires a whole-note map".into(),
+        ));
+    }
+    if req.section.is_some() && (req.lines.is_some() || req.map) {
+        return Err(SearchError::InvalidRequest(
+            "section cannot be combined with map or start_line/end_line".to_owned(),
         ));
     }
     if let Some((first, last)) = req.lines {
@@ -290,10 +409,6 @@ fn validate_selectors(req: &PullRequest) -> Result<(), SearchError> {
         }
     }
     Ok(())
-}
-
-fn validate_batch_selectors(req: &PullRequest) -> Result<(), SearchError> {
-    validate_selectors(req)
 }
 
 /// The live repository and the one `HEAD` a batch pins on first use.
@@ -330,17 +445,17 @@ impl<'a> LiveHead<'a> {
 
 /// Correct the committed flag when the live index cannot vouch for this row.
 fn correct_committed(
-    view: &view::View,
+    index: &view::IndexStatus,
     path: &str,
     document: &mut Document,
     head: &mut LiveHead<'_>,
 ) -> Result<(), SearchError> {
-    let fresh_row = !view.index.index_stale
-        && view.index.index_ready
-        && document.indexed_head_revision.is_some();
+    let fresh_row =
+        !index.index_stale && index.index_ready && document.indexed_head_revision.is_some();
     if fresh_row {
         return Ok(());
     }
+    document.indexed_finished = None;
     let committed = head.blob_at(path)?.map(|bytes| revision(&bytes));
     document.committed = committed.as_deref() == Some(document.revision.as_str());
     Ok(())
@@ -351,10 +466,12 @@ pub fn pull_note(opts: &CoreOptions, req: &PullRequest) -> Result<PullOutcome, S
     let path = normalize_path(&req.path)?;
     validate_selectors(req)?;
     let view = view::open_live(opts)?;
+    let _snapshot = view.read_snapshot()?;
     let vault = Vault::open(&opts.vault_path).map_err(QueryError::from)?;
     let mut loaded = load_document(&vault, view.search.as_ref(), &path)?;
     if let DocumentLoad::Document(document) = &mut loaded {
-        correct_committed(&view, &path, document, &mut LiveHead::new(opts))?;
+        let index = view.observed_index()?;
+        correct_committed(&index, &path, document, &mut LiveHead::new(opts))?;
     }
     outcome_of(view.search.as_ref(), &path, req, &loaded, false)
 }
@@ -364,10 +481,11 @@ pub fn pull_notes(opts: &CoreOptions, reqs: &[PullRequest]) -> Result<PullBatch,
     validate_batch_len(reqs)?;
     let view = view::open_live(opts)?;
     let _snapshot = view.read_snapshot()?;
+    let index = view.observed_index()?;
     let vault = Vault::open(&opts.vault_path).map_err(QueryError::from)?;
     let mut head = LiveHead::new(opts);
     pull_notes_impl(&vault, view.search.as_ref(), reqs, |path, document| {
-        correct_committed(&view, path, document, &mut head)
+        correct_committed(&index, path, document, &mut head)
     })
 }
 
@@ -385,14 +503,35 @@ fn refusal(code: &'static str, path: &str, detail: String, next_step: &str) -> P
 struct Document {
     revision: String,
     text: String,
+    body: Box<Body>,
+    /// One section for each heading of `body`, in the same order.
     sections: Vec<Section>,
     frontmatter: OnceCell<Option<Section>>,
     committed: bool,
+    indexed_finished: Option<bool>,
+    evidence: OnceCell<evidence::Reading>,
     /// The indexed row's `head_revision`; the outer `None` means no row (or no index).
     indexed_head_revision: Option<Option<String>>,
 }
 
 impl Document {
+    fn historical_source(&self, path: &str) -> Option<bool> {
+        // A raw pull can still show a rejected document for repair. It cannot vouch
+        // for a dated claim that the document judge would not admit to the index.
+        if !self.body.issues.is_empty() || read_text(self.text.as_bytes()).is_err() {
+            return None;
+        }
+        let header = load_header(&self.text, split(&self.text)).ok()?;
+        let role = place(path).ok()?.role?;
+        let finished = match role {
+            // A plan's standing depends on other documents. Never guess it from the plan.
+            Role::Plan => self.indexed_finished?,
+            Role::Slice => slice_state(&header)?.is_finished(),
+            _ => false,
+        };
+        Some(evidence::historical_source(role.as_str(), finished))
+    }
+
     /// The frontmatter span, chunked at most once for this cached document.
     fn frontmatter_section(&self) -> Option<Section> {
         self.frontmatter
@@ -436,17 +575,21 @@ fn load_document(
             )));
         }
     };
-    let all = sections(&text);
-    let indexed_head_revision: Option<Option<String>> = match index {
+    let body = parse_body(&text, split(&text).body_start());
+    let all = sections_of(&text, &body);
+    let indexed: Option<(Option<String>, Option<bool>)> = match index {
         Some(conn) => conn
             .query_row(
-                "SELECT head_revision FROM notes WHERE path = ?1",
-                [path],
-                |r| r.get(0),
+                "SELECT head_revision, CASE WHEN revision = ?2 THEN standing = 'finished' END \
+                 FROM notes WHERE path = ?1",
+                [path, &rev],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?,
         None => None,
     };
+    let indexed_finished = indexed.as_ref().and_then(|(_, finished)| *finished);
+    let indexed_head_revision = indexed.map(|(head, _)| head);
     let committed = indexed_head_revision
         .as_ref()
         .and_then(|head| head.as_deref())
@@ -454,9 +597,12 @@ fn load_document(
     Ok(DocumentLoad::Document(Document {
         revision: rev,
         text,
+        body: Box::new(body),
         sections: all,
         frontmatter: OnceCell::new(),
         committed,
+        indexed_finished,
+        evidence: OnceCell::new(),
         indexed_head_revision,
     }))
 }
@@ -517,6 +663,299 @@ fn lines_outside(
     r
 }
 
+/// A line span that ends past the document: an item refusal in a batch, an invalid request
+/// alone.
+fn past_end(
+    path: &str,
+    revision: &str,
+    (first, last): (usize, usize),
+    total: usize,
+    batch: bool,
+) -> Result<Option<PullRefusal>, SearchError> {
+    if last <= total {
+        return Ok(None);
+    }
+    if batch {
+        return Ok(Some(lines_outside(path, revision, first, last, total)));
+    }
+    Err(SearchError::InvalidRequest(format!(
+        "lines {first}:{last} are outside 1:{total} of {path}"
+    )))
+}
+
+fn longer_than_map_min(text: &str) -> bool {
+    text.len() > MAP_MIN_CHARS && text.chars().nth(MAP_MIN_CHARS).is_some()
+}
+
+/// A text without its outer whitespace, cut to `max` characters: after its last whole line
+/// within them, or inside its first line when that alone is longer. The flag says it was cut.
+fn bounded(text: &str, max: usize) -> (String, bool) {
+    let text = text.trim();
+    let Some((cut, _)) = text.char_indices().nth(max) else {
+        return (text.to_owned(), false);
+    };
+    let head = &text[..cut];
+    let head = head.rfind('\n').map_or(head, |at| &head[..at]);
+    (head.trim_end().to_owned(), true)
+}
+
+/// The heading above each heading, by its index in `body.headings`.
+fn parents(body: &Body) -> Vec<Option<usize>> {
+    let mut stack: Vec<usize> = Vec::new();
+    body.headings
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            while stack
+                .last()
+                .is_some_and(|&above| body.headings[above].level >= h.level)
+            {
+                stack.pop();
+            }
+            let parent = stack.last().copied();
+            stack.push(i);
+            parent
+        })
+        .collect()
+}
+
+/// The breadcrumb of heading `i` within [`MAX_MAP_BREADCRUMB_CHARS`] characters: whole, else
+/// the heading with as many of its nearest parents as fit, else the start of the heading. The
+/// flag says it is not the whole breadcrumb.
+fn map_breadcrumb(body: &Body, parents: &[Option<usize>], whole: &str, i: usize) -> (String, bool) {
+    if whole.chars().count() <= MAX_MAP_BREADCRUMB_CHARS {
+        return (whole.to_owned(), false);
+    }
+    let own = &body.headings[i].text;
+    let mut used = own.chars().count();
+    if used > MAX_MAP_BREADCRUMB_CHARS {
+        return (own.chars().take(MAX_MAP_BREADCRUMB_CHARS).collect(), true);
+    }
+    let mut shown = own.clone();
+    let mut above = parents[i];
+    while let Some(parent) = above {
+        let text = &body.headings[parent].text;
+        let more = text.chars().count() + " > ".len();
+        if used + more > MAX_MAP_BREADCRUMB_CHARS {
+            break;
+        }
+        shown = format!("{text} > {shown}");
+        used += more;
+        above = parents[parent];
+    }
+    (shown, true)
+}
+
+/// The paragraph right under the title, as Core's judge reads the lead.
+fn lead_preview(text: &str, body: &Body) -> Option<MapPreview> {
+    let title = body.title()?;
+    let first = body
+        .lines
+        .get(title.index + 1..)?
+        .iter()
+        .find(|l| !is_blank(l.text(text)))?;
+    let paragraph = body.paragraphs.iter().find(|p| p.start == first.start)?;
+    let whole = &text[paragraph.start..paragraph.end];
+    let (shown, truncated) = bounded(whole, MAX_MAP_PREVIEW_CHARS);
+    Some(MapPreview {
+        kind: "lead",
+        breadcrumb: None,
+        start_line: paragraph.line,
+        end_line: paragraph.line + line_count(whole).max(1) - 1,
+        text: shown,
+        truncated,
+    })
+}
+
+fn section_preview(document: &Document, parents: &[Option<usize>]) -> Option<MapPreview> {
+    let (text, body) = (&document.text, document.body.as_ref());
+    let (i, content) = body.overview(text)?;
+    let section = &document.sections[i];
+    let (shown, truncated) = bounded(content, MAX_MAP_PREVIEW_CHARS);
+    Some(MapPreview {
+        kind: "section",
+        breadcrumb: Some(map_breadcrumb(body, parents, &section.breadcrumb, i).0),
+        start_line: section.start_line as usize,
+        end_line: section.end_line as usize,
+        text: shown,
+        truncated,
+    })
+}
+
+/// The map of a document, or of the headings that start within a line span of it.
+///
+/// More than [`MAX_MAP_HEADINGS`] headings are cut by depth first: every heading down to the
+/// deepest level that fits, so the list still covers all the mapped lines. When that leaves
+/// fewer than two, the list holds the first [`MAX_MAP_HEADINGS`] headings of the next level
+/// down instead and `next_line` continues it. Either way a map of a listed span lists more.
+fn note_map(document: &Document, path: &str, span: Option<(usize, usize)>, day: Date) -> NoteMap {
+    let (text, body, sections) = (&document.text, document.body.as_ref(), &document.sections);
+    let total_lines = line_count(text);
+    let parents = parents(body);
+    let previews = match span {
+        Some(_) => Vec::new(),
+        None => lead_preview(text, body)
+            .into_iter()
+            .chain(section_preview(document, &parents))
+            .collect(),
+    };
+    let level = |i: usize| body.headings[i].level;
+    let inside: Vec<usize> = (0..sections.len())
+        .filter(|&i| {
+            span.is_none_or(|(first, last)| {
+                (first..=last).contains(&(sections[i].start_line as usize))
+            })
+        })
+        .collect();
+    let total_headings = inside.len();
+    let mut levels: Vec<usize> = inside.iter().map(|&i| level(i)).collect();
+    levels.sort_unstable();
+    levels.dedup();
+    let down_to = |l: usize| inside.iter().filter(|&&i| level(i) <= l).count();
+    let mut max_level = None;
+    let mut next_line = None;
+    let listed: Vec<usize> = if total_headings <= MAX_MAP_HEADINGS {
+        inside.clone()
+    } else {
+        let fits = levels
+            .iter()
+            .copied()
+            .take_while(|&l| down_to(l) <= MAX_MAP_HEADINGS)
+            .last()
+            .filter(|&l| down_to(l) >= 2);
+        let cut = fits.is_none();
+        let deepest = fits.unwrap_or_else(|| {
+            levels
+                .iter()
+                .copied()
+                .find(|&l| down_to(l) > MAX_MAP_HEADINGS)
+                .expect("more headings than a map lists")
+        });
+        max_level = (levels.last() != Some(&deepest)).then_some(deepest);
+        let mut shallow = inside.iter().copied().filter(|&i| level(i) <= deepest);
+        if cut {
+            let listed: Vec<usize> = shallow.by_ref().take(MAX_MAP_HEADINGS).collect();
+            next_line = shallow.next().map(|i| sections[i].start_line as usize);
+            listed
+        } else {
+            shallow.collect()
+        }
+    };
+    let last_line = span.map_or(total_lines, |(_, last)| last);
+    let mut steps = Vec::new();
+    if let Some(line) = next_line {
+        steps.push(format!(
+            "{} of {total_headings} headings are listed. Pull the map of lines \
+             {line}:{last_line} to list the headings that follow, or pull those lines.",
+            listed.len()
+        ));
+    }
+    if let Some(l) = max_level {
+        steps.push(format!(
+            "Headings below level {l} are not listed. Pull the map of a listed heading's \
+             start_line:end_line to list the headings inside it, or pull that section."
+        ));
+    }
+    NoteMap {
+        total_lines,
+        total_chars: text.chars().count(),
+        within_note: if span.is_none() {
+            picture(document, path, day).map(Box::new)
+        } else {
+            None
+        },
+        previews,
+        truncated: listed.len() < total_headings,
+        headings: listed
+            .into_iter()
+            .map(|i| {
+                let section = &sections[i];
+                let (breadcrumb, shortened) =
+                    map_breadcrumb(body, &parents, &section.breadcrumb, i);
+                MapHeading {
+                    breadcrumb,
+                    level: level(i),
+                    start_line: section.start_line as usize,
+                    end_line: section.end_line as usize,
+                    shortened,
+                }
+            })
+            .collect(),
+        total_headings,
+        max_level,
+        next_line,
+        next_step: (!steps.is_empty()).then(|| steps.join(" ")),
+    }
+}
+
+fn picture(document: &Document, path: &str, day: Date) -> Option<Picture> {
+    let reading = document
+        .evidence
+        .get_or_init(|| evidence::read_body(&document.text, &document.body));
+    if reading.records.is_empty() {
+        return None;
+    }
+    let entries = timeline::within_note(
+        reading.records.iter().cloned(),
+        path,
+        &document.revision,
+        day,
+        document.historical_source(path)?,
+    );
+    let pending = entries.iter().filter(|e| e.state.pending()).count();
+    let total = entries.len();
+    // Keep a place for gaps and past values even in a document full of current claims.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut picks = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        if seen.insert(e.state) {
+            picks.push(i);
+        }
+    }
+    for i in 0..total.min(8) {
+        if picks.len() < 8 && !picks.contains(&i) {
+            picks.push(i);
+        }
+    }
+    let records = entries
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| picks.contains(i))
+        .map(|(_, e)| {
+            let mut record = e.record;
+            let mut truncated = false;
+            for text in [
+                Some(&mut record.source),
+                record.value.as_mut(),
+                record.question.as_mut(),
+                record.resolution.as_mut(),
+                record.resolved_source.as_mut(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Some((cut, _)) = text.char_indices().nth(96) {
+                    text.truncate(cut);
+                    truncated = true;
+                }
+            }
+            Statement {
+                state: e.state,
+                line: e.line,
+                record,
+                truncated,
+            }
+        })
+        .collect();
+    Some(Picture {
+        as_of: day.to_string(),
+        total,
+        pending,
+        records,
+        next_step: "Read the lines before citing. Check evidence by key for other sources and conflicts.",
+    })
+}
+
 fn evaluate_document(
     index: Option<&Connection>,
     path: &str,
@@ -550,13 +989,27 @@ fn evaluate_document(
         breadcrumb: None,
         start_line: 1,
         end_line: total.max(1),
+        map: None,
         text: String::new(),
         truncated: false,
         partial_line: false,
         outbound_links: None,
         inbound_links: None,
     };
-    if let Some(wanted) = &req.section {
+    if req.map {
+        let span = req.lines;
+        if let Some((first, last)) = span
+            && let Some(r) = past_end(path, rev, (first, last), total, batch)?
+        {
+            return Ok(PullOutcome::Refused(r));
+        }
+        pulled.mode = "map";
+        if let Some((first, last)) = span {
+            pulled.start_line = first;
+            pulled.end_line = last;
+        }
+        pulled.map = Some(note_map(document, path, span, effective_day(req.as_of)));
+    } else if let Some(wanted) = &req.section {
         let mut found = matching_sections(all, wanted);
         // `search_vault` names the frontmatter chunk (ord 0) `frontmatter`: resolve it to the
         // same span when no heading claims the name.
@@ -598,15 +1051,8 @@ fn evaluate_document(
             }
         }
     } else if let Some((first, last)) = req.lines {
-        if last > total {
-            if batch {
-                return Ok(PullOutcome::Refused(lines_outside(
-                    path, rev, first, last, total,
-                )));
-            }
-            return Err(SearchError::InvalidRequest(format!(
-                "lines {first}:{last} are outside 1:{total} of {path}"
-            )));
+        if let Some(r) = past_end(path, rev, (first, last), total, batch)? {
+            return Ok(PullOutcome::Refused(r));
         }
         pulled.mode = "lines";
         pulled.start_line = first;
@@ -624,6 +1070,9 @@ fn evaluate_document(
             pulled.partial_line = !selected.is_empty() && !selected.ends_with('\n');
         }
         pulled.text = selected.to_owned();
+        if longer_than_map_min(text) {
+            pulled.map = Some(note_map(document, path, None, effective_day(None)));
+        }
         let (outbound, inbound) = match index {
             Some(conn) => (
                 index_strings(
@@ -715,7 +1164,7 @@ fn pull_notes_impl(
     validate_batch_len(reqs)?;
     let mut requests = Vec::with_capacity(reqs.len());
     for req in reqs {
-        validate_batch_selectors(req)?;
+        validate_selectors(req)?;
         requests.push((req, normalize_path(&req.path)?));
     }
 

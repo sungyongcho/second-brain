@@ -431,6 +431,7 @@ pub enum ApprovalKind {
     Deletion,
     RuleChange,
     LogChange,
+    EvidenceLoss,
     /// Every write under `[governance] gate_all_writes = true`.
     ManualReview,
 }
@@ -447,24 +448,26 @@ impl ApprovalKind {
             ApprovalKind::Deletion => "deletion",
             ApprovalKind::RuleChange => "rule_change",
             ApprovalKind::LogChange => "log_change",
+            ApprovalKind::EvidenceLoss => "evidence_loss",
             ApprovalKind::ManualReview => "manual_review",
         }
     }
 
     /// The kinds a local write is gated on: a rule document change, a written log change,
-    /// every deletion, and every write in strict mode (`manual_review`).
+    /// evidence loss, every deletion, and every write in strict mode (`manual_review`).
     pub fn is_gated(self) -> bool {
         matches!(
             self,
             ApprovalKind::RuleChange
                 | ApprovalKind::LogChange
+                | ApprovalKind::EvidenceLoss
                 | ApprovalKind::Deletion
                 | ApprovalKind::ManualReview
         )
     }
 
     /// Every kind.
-    pub const ALL: [ApprovalKind; 9] = [
+    pub const ALL: [ApprovalKind; 10] = [
         ApprovalKind::Posting,
         ApprovalKind::Revival,
         ApprovalKind::Hold,
@@ -473,6 +476,7 @@ impl ApprovalKind {
         ApprovalKind::Deletion,
         ApprovalKind::RuleChange,
         ApprovalKind::LogChange,
+        ApprovalKind::EvidenceLoss,
         ApprovalKind::ManualReview,
     ];
 

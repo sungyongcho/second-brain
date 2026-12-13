@@ -33,8 +33,16 @@ pub enum LockError {
 /// A held writer lock; dropping it releases the lock.
 #[derive(Debug)]
 pub struct WriterLock {
-    _file: File,
+    file: File,
     path: PathBuf,
+}
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // Closing this descriptor alone can leave the lock held by a child between fork and exec.
+        // SAFETY: the guard still owns the open descriptor that acquired the flock.
+        unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+    }
 }
 
 fn open(path: &Path) -> Result<(File, PathBuf), LockError> {
@@ -91,7 +99,7 @@ impl WriterLock {
         let mut pause = Duration::from_millis(2);
         loop {
             match try_flock(&file) {
-                Ok(true) => return Ok(WriterLock { _file: file, path }),
+                Ok(true) => return Ok(WriterLock { file, path }),
                 Ok(false) => {}
                 Err(source) => return Err(LockError::Io { path, source }),
             }
@@ -108,7 +116,7 @@ impl WriterLock {
     pub fn try_acquire(common_dir: &Path) -> Result<Option<WriterLock>, LockError> {
         let (file, path) = open(&common_dir.join(LOCK_FILE))?;
         match try_flock(&file) {
-            Ok(true) => Ok(Some(WriterLock { _file: file, path })),
+            Ok(true) => Ok(Some(WriterLock { file, path })),
             Ok(false) => Ok(None),
             Err(source) => Err(LockError::Io { path, source }),
         }
@@ -130,18 +138,11 @@ mod tests {
         assert!(WriterLock::try_acquire(dir.path()).unwrap().is_none());
         let err = WriterLock::acquire(dir.path(), Duration::from_millis(30)).unwrap_err();
         assert!(matches!(err, LockError::Busy { .. }));
+        // A concurrent fork retains this open file description until the child execs.
+        let inherited = held.file.try_clone().unwrap();
         drop(held);
-        let deadline = std::time::Instant::now() + Duration::from_millis(200);
-        loop {
-            if WriterLock::try_acquire(dir.path()).unwrap().is_some() {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "released writer lock stays busy"
-            );
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        assert!(WriterLock::try_acquire(dir.path()).unwrap().is_some());
+        drop(inherited);
         // A directory lock adds nothing to the directory and excludes a second holder.
         let other = tempfile::tempdir().unwrap();
         let held = WriterLock::acquire_dir(other.path(), WRITER_WAIT).unwrap();

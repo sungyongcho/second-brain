@@ -10,6 +10,8 @@
 //! - [`vault`][]: the safe walk and reader of the Vault working tree.
 //! - [`git`][] and [`lock`][]: Git subprocess plumbing and the Vault-scoped writer lock.
 //! - [`index`][]: the canonical chunker and the synchronous `search.sqlite` projection.
+//! - [`evidence`][]: the sourced, dated records of a note's `sb-evidence` blocks, their
+//!   validation and their rows in the index.
 //! - [`session`][]: session identity and followups.
 //! - [`turn`][]: the atomic write turn, publication and crash recovery.
 //! - [`view`][]: the read side shared by [`health`][] and [`context`][]: index freshness,
@@ -27,6 +29,7 @@ pub mod config;
 pub mod context;
 pub mod digest;
 pub mod documents;
+pub mod evidence;
 pub mod fs_exchange;
 pub mod git;
 pub mod health;
@@ -43,6 +46,7 @@ pub mod scaffold;
 pub mod session;
 pub mod sqlite;
 pub mod storage;
+pub mod timeline;
 pub mod turn;
 pub mod vault;
 pub mod view;

@@ -218,6 +218,14 @@ jobs:
           cd "$RUNNER_TEMP"
           env -i PATH="$RUNNER_TEMP/bin:/usr/bin:/bin" TMPDIR="$RUNNER_TEMP" \
             sh "$RUNNER_TEMP/walkthrough.sh" "$RUNNER_TEMP/bin/second-brain"
+      - name: Distilled request waits for review (scripts and release binary)
+        # Normalizes and distills a synthetic source under $RUNNER_TEMP with the real scripts, then
+        # sends the request to a new Vault there with `propose --manual-review`: the proposal must
+        # stay pending and the Vault and its index unchanged.
+        run: |
+          cd "$RUNNER_TEMP"
+          env -i PATH="/usr/bin:/bin" TMPDIR="$RUNNER_TEMP" \
+            python3 -B "$GITHUB_WORKSPACE/tests/smoke/distill.py" "$GITHUB_WORKSPACE/target/release/second-brain"
       - name: Docker image (CLI and stdio MCP) smoke
         run: |
           docker build -t second-brain:ci .
@@ -232,7 +240,7 @@ jobs:
             | docker run --rm -i -v sb-ci:/data second-brain:ci mcp > mcp.out
           tools=$(jq -r 'select(.id == 2) | .result.tools[].name' mcp.out | sort | tr '\n' ' ')
           echo "MCP tools served by the container: $tools"
-          test "$tools" = "context health history list_documents propose pull_note rules search_vault withdraw write "
+          test "$tools" = "context evidence health history list_documents propose pull_note rules search_vault withdraw write "
           # The image is built without the viewer: `ui` must not exist.
           if docker run --rm -v sb-ci:/data second-brain:ci ui; then
             echo "::error::the container must not offer the viewer"

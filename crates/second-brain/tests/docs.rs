@@ -1,6 +1,6 @@
 //! Documentation checks: the published docs stay true to the binary and the repository.
 //!
-//! - `docs/mcp-tools.md` matches what the compiled binary renders and serves (ten tools), and
+//! - `docs/mcp-tools.md` matches what the compiled binary renders and serves, and
 //!   the server's `initialize` instructions name the Release 4 reading and writing workflow.
 //! - Every top-level subcommand in `second-brain --help` appears in the `docs/cli.md` synopsis.
 //! - `init-vault` writes exactly `examples/starter-vault/`, byte for byte.
@@ -205,6 +205,7 @@ fn the_mcp_reference_matches_the_live_binary() {
         "search_vault",
         "list_documents",
         "pull_note",
+        "evidence",
         "rules",
         "write",
         "propose",
@@ -230,7 +231,7 @@ fn the_mcp_reference_matches_the_live_binary() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(served.len(), 10, "{served:?}");
+    assert_eq!(served.len(), 11, "{served:?}");
 
     // The table and the per-tool sections list exactly the served tools, in order.
     let row = Regex::new(r"(?m)^\| (\d+) \| `([a-z_]+)` \|").unwrap();

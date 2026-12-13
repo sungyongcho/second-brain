@@ -141,7 +141,7 @@ fn dropped_map() -> &'static Mutex<HashMap<PathBuf, u64>> {
 
 /// The UTC day of a UNIX timestamp, `YYYY-MM-DD`.
 pub fn day_of(at: f64) -> String {
-    crate::documents::time::Date::from_days_since_epoch((at / 86_400.0).floor() as i64).to_string()
+    crate::documents::time::Date::utc(at).to_string()
 }
 
 /// The metrics database of one Vault's state directory.

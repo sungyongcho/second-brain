@@ -6,7 +6,8 @@
 //! is given plus every row the change reaches: notes linking to a changed path (incoming edges,
 //! so a link to a missing target resolves when the target appears), the parent plan of a changed
 //! slice (its `standing` flips when its last slice finishes, with or without a link from the
-//! plan), and any note whose persisted findings or standing no longer match the corpus. After a
+//! plan), and any note whose persisted findings or standing no longer match the corpus. A note's
+//! evidence records come from its own bytes alone, so they follow the note. After a
 //! sync the index equals a rebuild of the same snapshot, row for row (ids aside). That holds
 //! for rows one build projected: an index that holds rows another build projected is rebuilt
 //! ([`PROJECTION_VERSION`]).
@@ -24,9 +25,10 @@ use crate::documents::lint;
 use crate::documents::paragraphs::{ParagraphHash, paragraph_hashes};
 use crate::documents::text::split;
 use crate::documents::yaml::Value;
-use crate::documents::{Code, Document, Effect, Problem, Role, Twin, place};
+use crate::documents::{Code, Document, Effect, Problem, Twin};
+use crate::evidence::{self, Record};
 use crate::git::{GitError, Repo};
-use crate::plan_gate::{order, plan_standing, states};
+use crate::plan_gate::{order, states};
 use crate::storage::{StorageError, vault_id, with_immediate_tx};
 
 /// The most characters of a lead kept as a note's summary.
@@ -42,7 +44,7 @@ pub const SUMMARY_CHARS: usize = 300;
 /// another version, or another generation than its own, holds rows another build projected,
 /// and is rebuilt instead of synced ([`super::refresh`]). Release 1 stamps nothing and raises
 /// `index_generation` on every write: an index it built, or wrote into since, is rebuilt.
-pub const PROJECTION_VERSION: &str = "6";
+pub const PROJECTION_VERSION: &str = "7";
 
 /// Why the index was not updated.
 #[derive(Debug, thiserror::Error)]
@@ -130,6 +132,8 @@ pub struct Projection {
     pub edges: Vec<EdgeRow>,
     pub findings: Vec<FindingRow>,
     pub paragraphs: Vec<ParagraphHash>,
+    /// The valid records of the document's `sb-evidence` blocks, each with its line.
+    pub evidence: Vec<(usize, Record)>,
 }
 
 /// The next step persisted with a finding.
@@ -227,25 +231,7 @@ fn findings_of(
 /// A note's standing: a plan is finished when it has slices and all are finished; a slice is
 /// finished when completed or cancelled; anything else is active.
 pub fn standing_of(snap: &Snapshot, doc: &Document) -> &'static str {
-    match doc.role() {
-        Role::Slice => {
-            if doc.state().is_some_and(|s| s.is_finished()) {
-                "finished"
-            } else {
-                "active"
-            }
-        }
-        Role::Plan => {
-            let docs = states::inputs(&snap.corpus.readings);
-            let slices = states::slices_of(&docs, doc.path());
-            let known: Vec<_> = slices.iter().filter_map(|s| s.state()).collect();
-            if known.len() != slices.len() {
-                return "active";
-            }
-            plan_standing(&known).as_str()
-        }
-        _ => "active",
-    }
+    snap.corpus.standing(doc).as_str()
 }
 
 fn items(value: Option<&Value>) -> Vec<String> {
@@ -378,6 +364,7 @@ pub fn project(
         edges,
         findings: findings_of(snap, gate, path),
         paragraphs: paragraph_hashes(doc),
+        evidence: doc.evidence.records.clone(),
     })
 }
 
@@ -592,6 +579,7 @@ fn write_projection(tx: &Transaction<'_>, p: &Projection) -> rusqlite::Result<()
             params![id, h.ord as i64, h.hash, h.start_line as i64],
         )?;
     }
+    evidence::store(tx, id, &p.evidence)?;
     Ok(())
 }
 
@@ -765,11 +753,7 @@ pub fn sync_paths(
         }
     }
     // The parent plan of each changed slice.
-    for path in changed {
-        if place(path).is_ok_and(|p| p.role == Some(Role::Slice)) {
-            affected.insert(states::plan_of(path));
-        }
-    }
+    affected.extend(changed.iter().filter_map(|path| states::parent_plan(path)));
     // Rows that no longer match the corpus: new, gone, or with other findings or standing.
     for path in stored.keys() {
         if !admitted.contains(path) {
@@ -851,6 +835,17 @@ fn rows(conn: &Connection, sql: &str) -> rusqlite::Result<Vec<Json>> {
 /// Every logical row of the index, keyed by path rather than row id, for comparing an
 /// incremental sync with a rebuild.
 pub fn logical_dump(conn: &Connection) -> Result<Json, IndexError> {
+    // An index an earlier build created has no evidence table until it is opened for writing.
+    let evidence = if evidence::has_table(conn)? {
+        rows(
+            conn,
+            "SELECT n.path, e.ord, e.line, e.key, e.value, e.question, e.kind, e.source, \
+            e.valid_from, e.valid_to, e.observed_at, e.resolution, e.resolved_source \
+            FROM note_evidence e JOIN notes n ON n.id = e.note_id ORDER BY n.path, e.ord",
+        )?
+    } else {
+        Vec::new()
+    };
     Ok(json!({
         "notes": rows(conn, "SELECT path, folder, stem, title, role, area, scope, standing, \
             summary, aliases_text, tags_text, frontmatter_json, verified_at, char_count, \
@@ -868,6 +863,7 @@ pub fn logical_dump(conn: &Connection) -> Result<Json, IndexError> {
             FROM note_findings f JOIN notes n ON n.id = f.note_id ORDER BY n.path, f.ord")?,
         "paragraphs": rows(conn, "SELECT n.path, p.ord, p.para_hash, p.start_line \
             FROM note_paragraphs p JOIN notes n ON n.id = p.note_id ORDER BY n.path, p.ord")?,
+        "evidence": evidence,
         "fts": rows(conn, "SELECT n.path FROM notes_fts f JOIN notes n ON n.id = f.rowid \
             ORDER BY n.path")?,
         "meta": rows(conn, "SELECT key, value FROM meta WHERE key IN \

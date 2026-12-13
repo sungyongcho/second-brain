@@ -43,6 +43,9 @@ const IC_SKIP: &str = r#"<svg class="ic" viewBox="0 0 16 16" aria-hidden="true">
 pub(crate) const IC_DOT: &str = r#"<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3.6" fill="currentColor"/></svg>"#;
 pub(crate) const IC_CARET: &str = r#"<svg class="ic caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 
+/// The Health tile's way to every finding.
+const HEALTH_LINK: &str = r#"<a class="cta" href="/health">View findings &rarr;</a>"#;
+
 /// The dashboard, without the page frame.
 pub(crate) fn render(r: &StatusReport, now: f64) -> String {
     let mut out = String::from(
@@ -69,7 +72,7 @@ pub(crate) fn render(r: &StatusReport, now: f64) -> String {
 // ------------------------------------------------------------------ formatting
 
 /// A count with thousands separators.
-fn num(n: i64) -> String {
+pub(crate) fn num(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3 + 1);
     if n < 0 {
@@ -160,7 +163,7 @@ pub(crate) fn badge(kind: &str, text: &str) -> String {
 }
 
 /// The file name and folder of a Vault path.
-fn split_path(path: &str) -> (&str, &str) {
+pub(crate) fn split_path(path: &str) -> (&str, &str) {
     match path.rsplit_once('/') {
         Some((folder, name)) => (name, folder),
         None => (path, ""),
@@ -191,6 +194,24 @@ fn bar(frac: f64, class: &str, height: u32, label: Option<(&str, &str)>) -> Stri
     let label = label.map(|(v, l)| tip(v, l)).unwrap_or_default();
     format!(
         r#"<svg class="bar" width="100%" height="{height}" aria-hidden="true"{label}>{marks}</svg>"#
+    )
+}
+
+/// A share of the whole on a full-width track. The fill is the exact share: nothing at zero,
+/// the whole track at one. The caption beside it says the figure in words.
+fn share_meter(frac: f64, class: &str) -> String {
+    let width = if frac.is_finite() {
+        frac.clamp(0.0, 1.0) * 100.0
+    } else {
+        0.0
+    };
+    let fill = if width > 0.0 {
+        format!(r#"<rect class="{class}" width="{width:.2}%" height="6" rx="3"/>"#)
+    } else {
+        String::new()
+    };
+    format!(
+        r#"<svg class="mtr" width="100%" height="6" aria-hidden="true"><rect class="trk" width="100%" height="6" rx="3"/>{fill}</svg>"#
     )
 }
 
@@ -424,14 +445,14 @@ fn tiles(r: &StatusReport, now: f64) -> String {
         format!(
             "<div class=\"card kpi\"><div class=\"kh\"><span class=\"lbl\">Health</span>{}</div>\
              <span class=\"val\">&ndash;</span><span class=\"sub\">health is unavailable</span>\
-             <span class=\"sub\">{anomalies}</span></div>",
+             <span class=\"sub\">{anomalies}</span>{HEALTH_LINK}</div>",
             badge("warn", "Unknown"),
         )
     } else {
         format!(
             "<div class=\"card kpi\"><div class=\"kh\"><span class=\"lbl\">Health</span>{}</div>\
              <span class=\"val\">{}<small>{}</small></span><span class=\"sub\">{} &middot; {} info</span>\
-             <span class=\"sub\">{anomalies}</span></div>",
+             <span class=\"sub\">{anomalies}</span>{HEALTH_LINK}</div>",
             if h.errors == 0 {
                 badge("ok", "OK")
             } else {
@@ -544,12 +565,19 @@ fn traffic(w: &Window, key: &str, palette: &Palette, dropped: i64) -> String {
         );
     }
     let failing = w.tools.values().filter(|t| t.errors > 0).count();
+    // Each figure is a label, a value and a caption in words; the two shares also draw a meter
+    // on a row of their own, so the four columns keep one rhythm.
     let mut out = format!(
         "<div class=\"{key}\"><div class=\"figs\">\
-         <div class=\"fig\"><span class=\"lbl\">Calls</span><span class=\"num\">{}</span><span class=\"sub\">{}</span></div>\
-         <div class=\"fig\"><span class=\"lbl\">Succeeded</span><span class=\"num\">{}<small>{}</small></span><span class=\"sub\">{}</span></div>\
-         <div class=\"fig\"><span class=\"lbl\">Failed</span><span class=\"num\">{}<small>{}</small></span><span class=\"sub\">{}</span></div>\
-         <div class=\"fig\"><span class=\"lbl\">Mean latency</span><span class=\"num\">{:.1}<small>ms</small></span><span class=\"sub\">per call</span></div></div>",
+         <div class=\"fig fg-calls\"><span class=\"lbl\">Calls</span><span class=\"num\">{}</span>\
+         <span class=\"sub\">{}</span></div>\
+         <div class=\"fig fg-ok\"><span class=\"lbl\">Succeeded</span><span class=\"num\">{}</span>\
+         <span class=\"sub\">{} of calls</span>{}</div>\
+         <div class=\"fig fg-bad\"><span class=\"lbl\">Failed</span><span class=\"num\">{}</span>\
+         <span class=\"sub\">{}</span>{}</div>\
+         <div class=\"fig fg-lat\"><span class=\"lbl\">Mean latency</span>\
+         <span class=\"num\">{:.1}<small>ms</small></span><span class=\"sub\">per call</span></div></div>\
+         <p class=\"cap by\">Share of calls by client</p>",
         num(w.calls),
         count(
             usize::try_from(dropped).unwrap_or(0),
@@ -558,14 +586,18 @@ fn traffic(w: &Window, key: &str, palette: &Palette, dropped: i64) -> String {
         ),
         num(w.ok),
         share(w.ok, w.calls),
-        bar(ratio(w.ok, w.calls), "f-ok", 4, None),
+        share_meter(ratio(w.ok, w.calls), "f-ok"),
         num(w.errors),
-        share(w.errors, w.calls),
         if failing == 0 {
-            "no failures".to_owned()
+            format!("{} of calls", share(w.errors, w.calls))
         } else {
-            format!("across {}", count(failing, "tool", "tools"))
+            format!(
+                "{} &middot; {}",
+                share(w.errors, w.calls),
+                count(failing, "tool", "tools")
+            )
         },
+        share_meter(ratio(w.errors, w.calls), "f-bad"),
         mean(w.ms, w.calls),
     );
 
@@ -613,7 +645,7 @@ fn traffic(w: &Window, key: &str, palette: &Palette, dropped: i64) -> String {
     );
 
     out.push_str(
-        "<table class=\"ct\"><thead><tr><th scope=\"col\">Client</th><th scope=\"col\">Calls</th>\
+        "<div class=\"clients\"><table class=\"ct\"><thead><tr><th scope=\"col\">Client</th><th scope=\"col\">Calls</th>\
          <th scope=\"col\">Share</th><th scope=\"col\">Errors</th><th scope=\"col\">Avg</th>\
          <th scope=\"col\" class=\"trs\">Transports</th></tr></thead><tbody>",
     );
@@ -641,7 +673,7 @@ fn traffic(w: &Window, key: &str, palette: &Palette, dropped: i64) -> String {
             mean(u.ms, u.calls),
         );
     }
-    out.push_str("</tbody></table>");
+    out.push_str("</tbody></table></div>");
 
     let mut transports: Vec<(&String, &i64)> = w.transports.iter().collect();
     transports.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
@@ -879,7 +911,7 @@ fn governance(r: &StatusReport, now: f64) -> String {
              <div class=\"areas\">{}</div><details class=\"files\"><summary>{IC_CARET}{} &middot; {}</summary>\
              <ul>{}</ul></details></div>",
             escape(&proposal_url(p)),
-            escape(&p.short_id),
+            escape(&p.request_id),
             badge("warn", &p.state),
             waited(now - p.created_at),
             escape(&p.request_reason),
@@ -922,7 +954,7 @@ fn governance(r: &StatusReport, now: f64) -> String {
 }
 
 /// The character count a `doc_soft_limit` detail opens with ("The document has N characters").
-fn doc_chars(detail: &str) -> Option<usize> {
+pub(crate) fn doc_chars(detail: &str) -> Option<usize> {
     detail
         .strip_prefix("The document has ")?
         .split(' ')
@@ -998,7 +1030,8 @@ fn finding_row(f: &Finding, class: &str) -> String {
 fn health(r: &StatusReport) -> String {
     let h = &r.health;
     let mut out = String::from(
-        "<section class=\"card health\"><div class=\"ch\"><h2>Health</h2><span class=\"muted\">vault lint</span></div>",
+        "<section class=\"card health\"><div class=\"ch\"><h2>Health</h2><span class=\"muted\">vault lint</span>\
+         <a class=\"cta\" href=\"/health\">All findings &rarr;</a></div>",
     );
     if !h.available {
         let _ = write!(
@@ -1088,7 +1121,7 @@ fn health(r: &StatusReport) -> String {
     if total > shown {
         let _ = write!(
             caption,
-            "{}Showing {shown} of {total}; <code>second-brain health</code> lists every finding.",
+            "{}Showing {shown} of {total}; <a href=\"/health\">Health</a> lists every finding.",
             if caption.is_empty() { "" } else { " " }
         );
     }
@@ -1412,6 +1445,23 @@ mod tests {
         assert_eq!(bar(f64::NAN, "f-mag", 8, None).matches("<rect").count(), 0);
         // A sliver keeps its rounded end only: a square overlay would poke past it.
         assert_eq!(bar(0.02, "f-mag", 8, None).matches("<rect").count(), 1);
+    }
+
+    #[test]
+    fn share_meters_draw_the_exact_share_on_a_track() {
+        let none = share_meter(0.0, "f-bad");
+        assert!(none.contains(r#"class="trk""#), "{none}");
+        assert_eq!(none.matches("<rect").count(), 1, "{none}");
+        let all = share_meter(1.0, "f-ok");
+        assert!(
+            all.contains(r#"<rect class="f-ok" width="100.00%""#),
+            "{all}"
+        );
+        let some = share_meter(14.0 / 959.0, "f-bad");
+        assert!(
+            some.contains(r#"<rect class="f-bad" width="1.46%""#),
+            "{some}"
+        );
     }
 
     #[test]

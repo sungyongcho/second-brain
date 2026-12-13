@@ -382,6 +382,9 @@ fn why(kind: &str) -> &'static str {
     match kind {
         "rule_change" => "changes a rule document",
         "log_change" => "changes a committed log",
+        "evidence_loss" => {
+            "removes or changes the visibility of dated evidence, or closes a claim without a sourced resolution"
+        }
         "deletion" => "deletes, retires or blanks a document",
         "manual_review" => "was routed to the owner for manual review",
         "posting" => "posts a plan or a plan item",

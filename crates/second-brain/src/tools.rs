@@ -2,6 +2,7 @@
 //! closes them before it returns.
 
 use sb_core::config::Config;
+use sb_core::documents::time::{Date, parse_date};
 use sb_core::metrics::{Client, Metrics, Transport};
 use sb_core::proposals::{self, ProposeOutcome};
 use sb_core::turn::{Core, CoreOptions, TurnContext, WriteRequest};
@@ -160,9 +161,40 @@ impl Ctx {
     }
 }
 
+/// Parse once at the CLI/MCP boundary. No reader derives a date from query words.
+pub fn as_of(value: Option<&str>) -> Result<Option<Date>, Failure> {
+    value
+        .map(|s| {
+            parse_date(s).ok_or_else(|| {
+                Failure::new(
+                    "invalid_request",
+                    "as_of must be a calendar date (YYYY-MM-DD)",
+                )
+            })
+        })
+        .transpose()
+}
+
 pub fn search(ctx: &Ctx, req: &SearchRequest) -> Result<Output, Failure> {
     let found = sb_search::search_vault(&ctx.config, &ctx.options()?, req, &ctx.services)?;
-    Ok(Output::Done(with_status("ok", to_json(found))))
+    Ok(search_output(to_json(found)))
+}
+
+pub fn evidence(ctx: &Ctx, req: &sb_search::evidence::Request) -> Result<Output, Failure> {
+    let page = sb_search::evidence::lookup(&ctx.options()?, req)?;
+    Ok(search_output(to_json(page)))
+}
+
+fn search_output(mut value: Json) -> Output {
+    if value["unsearched"]["System"]
+        .as_u64()
+        .is_some_and(|count| count > 0)
+    {
+        value["scope_hint"] = json!(
+            "Matches in System were not searched. Retry with area System before reporting a gap."
+        );
+    }
+    Output::Done(with_status("ok", value))
 }
 
 pub fn list(

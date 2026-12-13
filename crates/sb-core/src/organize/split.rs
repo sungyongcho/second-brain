@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
-use crate::documents::markdown::read_heading;
+use crate::documents::markdown::{OVERVIEW_HEADINGS, marked_overview, read_heading};
 use crate::documents::path::parts_folder;
 use crate::turn::request::MAX_CHANGES;
 
@@ -14,20 +14,15 @@ pub(super) fn framing(heading: &str) -> bool {
         "Verification",
         "Sources",
         "References",
-        "Overview",
-        "Summary",
         "Done When",
         "State Changes",
-        "Current Configuration",
         "Configuration",
-        "Observed State",
         "Operations",
-        "Current State",
-        "Status",
         "Background",
         "Context",
     ]
     .iter()
+    .chain(OVERVIEW_HEADINGS)
     .any(|s| heading.eq_ignore_ascii_case(s))
 }
 
@@ -139,7 +134,11 @@ impl Outline {
                 .chain(model.sections_after_planning)
                 .chain(model.optional_sections)
                 .any(|s| h2.name.eq_ignore_ascii_case(s));
-            let frame = framing(&h2.name);
+            let end = headings.get(h2.end).map_or(end_line, |h| h.line) - 1;
+            let frame = framing(&h2.name)
+                || lines
+                    .get(h2.line..end.min(lines.len()))
+                    .is_some_and(|body| marked_overview(&body.join("\n")).is_some());
             units.push((i, required || frame, h2.name.clone()));
             if !frame || required {
                 continue;

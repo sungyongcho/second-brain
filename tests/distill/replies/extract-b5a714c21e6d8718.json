@@ -1,0 +1,26 @@
+{
+  "packet": "extract-b5a714c21e6d8718",
+  "digest": "b5a714c21e6d871848acf567a2b4abc1cc9afe9fe13d7ab0c81ce2b06d4f8668",
+  "facts": [
+    {"key": "contract.signed", "value": "13 May 2024", "valid_from": "2024-05-13", "kind": "decision",
+     "source": "supply-agreement.md", "lines": [3, 3], "quote": "signed the supply agreement on 13 May 2024"},
+    {"key": "contract.unit-price", "value": "44.00", "valid_from": "2024-05-13", "valid_to": "2024-09-09", "kind": "decision",
+     "source": "supply-agreement.md", "lines": [4, 4], "quote": "The parties agreed a unit price of 44.00 for the first term."},
+    {"key": "contract.unit-price", "value": "46.50", "valid_from": "2024-09-09", "valid_to": null, "kind": "decision",
+     "source": "supply-agreement.md", "lines": [8, 8], "quote": "An amendment signed on 9 September 2024 raised the unit price to 46.50."},
+    {"key": "contract.unit-price", "value": "45.00", "valid_from": "2024-05-20",
+     "source": "meetings/review-meeting.txt", "lines": [3, 3], "quote": "the unit price in the billing system is 45.00, not the agreed figure"},
+    {"key": "contract.renewal-date", "value": "not named in the agreement", "valid_from": "2024-05-13", "kind": "absence",
+     "source": "supply-agreement.md", "lines": [6, 6], "quote": "The agreement does not name a renewal date."},
+    {"key": "delivery.due", "value": "30 days", "valid_from": "2024-05-13",
+     "source": "supply-agreement.md", "lines": [5, 5], "quote": "Delivery is due within 30 days of each order."},
+    {"key": "delivery.due", "value": "30 days", "valid_from": "2024-05-13",
+     "source": "meetings/review-meeting.txt", "lines": [4, 4], "quote": "The agreement of 13 May 2024 allows 30 days for delivery."}
+  ],
+  "questions": [
+    {"key": "delivery.address", "question": "Which delivery address applies to the second warehouse?", "valid_from": "2024-05-20",
+     "source": "meetings/review-meeting.txt", "lines": [5, 6], "quote": "Nobody could say which delivery address applies to the second warehouse."},
+    {"key": "contract.renewal-date", "question": "When does the agreement renew?", "valid_from": "2024-05-13",
+     "source": "supply-agreement.md", "lines": [6, 6], "quote": "does not name a renewal date"}
+  ]
+}

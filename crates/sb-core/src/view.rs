@@ -132,6 +132,9 @@ pub struct IndexStatus {
     /// Whether `search.sqlite` exists and names an indexed commit.
     pub index_ready: bool,
     pub index_generation: i64,
+    /// The epoch `search.sqlite` was created or last rebuilt in. With the generation it names
+    /// one state of the index.
+    pub index_epoch: String,
     pub indexed_commit: String,
     /// The index may lag the Vault: `HEAD` moved past it, it holds rows another build
     /// projected, or a refresh could not run.
@@ -175,6 +178,22 @@ impl View {
         now: f64,
     ) -> Result<Vec<Followup>, QueryError> {
         live_followups(self.state.as_ref(), &self.proc, ttl_days, now)
+    }
+
+    /// The index as the read snapshot the caller holds sees it, so a report built from one
+    /// [`View::read_snapshot`] names the epoch and generation of the rows it read. A writer
+    /// that moved the index after this view judged it leaves the answer `index_stale`: nothing
+    /// compared the newer index with the Vault.
+    pub fn observed_index(&self) -> Result<IndexStatus, QueryError> {
+        let seen = status_of(self.search.as_ref())?;
+        let moved = seen.index_epoch != self.index.index_epoch
+            || seen.index_generation != self.index.index_generation
+            || seen.indexed_commit != self.index.indexed_commit;
+        Ok(IndexStatus {
+            index_stale: self.index.index_stale || seen.index_stale || moved,
+            refreshed: self.index.refreshed,
+            ..seen
+        })
     }
 
     /// The persisted walk facts (`meta.survey_json`).
@@ -278,6 +297,12 @@ fn status_of(search: Option<&Connection>) -> Result<IndexStatus, QueryError> {
     let Some(conn) = search else {
         return Ok(IndexStatus::default());
     };
+    // One snapshot for every field, unless the caller already holds one.
+    let _snapshot = if conn.is_autocommit() {
+        Some(conn.unchecked_transaction()?)
+    } else {
+        None
+    };
     let indexed = index::meta(conn, "indexed_commit")?.unwrap_or_default();
     let generation = index::meta(conn, "index_generation")?
         .and_then(|g| g.parse().ok())
@@ -286,6 +311,7 @@ fn status_of(search: Option<&Connection>) -> Result<IndexStatus, QueryError> {
     Ok(IndexStatus {
         index_ready,
         index_generation: generation,
+        index_epoch: index::meta(conn, "index_epoch")?.unwrap_or_default(),
         indexed_commit: indexed,
         // Rows another build projected lag this one until a rebuild.
         index_stale: index_ready && !index::projection_current(conn)?,
@@ -695,6 +721,47 @@ mod tests {
         assert_eq!(head("ref: refs/heads/./main\n"), None);
         assert_eq!(head("ref: refs\\heads\\main\n"), None);
         assert_eq!(head("ref: refs//heads/main\n"), None);
+    }
+
+    #[test]
+    fn a_held_snapshot_names_the_index_it_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "00000000-0000-4000-8000-000000000001";
+        let writer = storage::open(dir.path(), Db::Search, id).unwrap();
+        let write = |generation: &str| {
+            writer
+                .execute_batch(&format!(
+                    "INSERT OR REPLACE INTO meta(key, value) VALUES \
+                     ('indexed_commit', 'abc'), ('index_generation', '{generation}'), \
+                     ('projection_generation', '{generation}'), \
+                     ('projection_version', '{}')",
+                    index::PROJECTION_VERSION
+                ))
+                .unwrap();
+        };
+        write("1");
+        let search = storage::open_read_only(dir.path(), Db::Search, id).unwrap();
+        let view = View {
+            index: status_of(Some(&search)).unwrap(),
+            search: Some(search),
+            ..empty_view(ProcSource::default(), None)
+        };
+        assert!(view.index.index_ready && !view.index.index_stale);
+        assert!(!view.index.index_epoch.is_empty());
+        assert_eq!(view.observed_index().unwrap(), view.index);
+
+        // The first read pins the snapshot: a writer that moves the index afterwards does not
+        // change what the snapshot's reader is told it read.
+        let snapshot = view.read_snapshot().unwrap();
+        assert_eq!(view.observed_index().unwrap(), view.index);
+        write("2");
+        assert_eq!(view.observed_index().unwrap(), view.index);
+        drop(snapshot);
+        // A later read sees the moved index, which this view never compared with the Vault.
+        let moved = view.observed_index().unwrap();
+        assert_eq!(moved.index_generation, 2);
+        assert_eq!(moved.index_epoch, view.index.index_epoch);
+        assert!(moved.index_stale);
     }
 
     #[test]

@@ -379,6 +379,7 @@ fn document_problems_at_limit(doc: &Document, max: usize) -> Vec<Problem> {
     found.extend(body_problems(doc));
     found.extend(size_problem(doc.path(), &doc.text, max));
     found.extend(markdown_links(doc));
+    found.extend(crate::evidence::problems(doc.path(), &doc.evidence));
     found
 }
 

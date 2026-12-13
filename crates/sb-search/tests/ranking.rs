@@ -4,6 +4,8 @@ mod support;
 
 use std::time::{Duration, Instant};
 
+use sb_core::documents::time::Date;
+use sb_core::timeline::State;
 use sb_search::eligible::{self, Filters};
 use sb_search::fuse::Lane;
 use sb_search::graph::{self, Graph, GraphCache};
@@ -180,6 +182,182 @@ fn non_ascii_prefixes_reach_mixed_script_tokens() {
     assert_eq!(top(&fx, HANGUL_SEARCH_ENGINE), UTF8_NOTE);
     // Diacritics fold.
     assert_eq!(top(&fx, "καλημερα munchen"), UTF8_NOTE);
+}
+
+#[test]
+fn dated_hints_compare_all_eligible_sources_before_the_cut_and_never_rank_history_as_current() {
+    let note = |price: &str, end: &str| {
+        format!(
+            "# Quartz\n\nQuartz pricing.\n\n[[Notes/search-glossary]]\n\n```sb-evidence\n\
+         {{\"key\":\"quartz.price\",\"value\":\"{price}\",\"source\":\"Card {price}\",\
+         \"valid_from\":\"2021-01-01\"{end}}}\n```\n"
+        )
+    };
+    let fx = Fx::new(&[
+        ("Notes/quartz-a.md", note("30", "")),
+        ("Notes/quartz-b.md", note("35", "")),
+        (
+            "Notes/quartz-c.md",
+            note("45", ",\"valid_to\":\"2022-01-01\""),
+        ),
+        ("System/logs/2024-01-01-quartz.md", note("40", "")),
+    ]);
+    let query = |q, limit| fx.search(&req(q, limit));
+    let only = query("quartz.price", 1);
+    let hit = &only.results[0];
+    assert_eq!(
+        hit.evidence.as_ref().unwrap().records[0].state,
+        sb_core::timeline::State::Conflict
+    );
+    let found = query("quartz.price", 5);
+    assert_eq!(
+        found
+            .results
+            .iter()
+            .filter(|h| h.lanes.contains_key(&Lane::Current))
+            .count(),
+        2
+    );
+    let past = found
+        .results
+        .iter()
+        .find(|h| h.path == "Notes/quartz-c.md")
+        .unwrap();
+    assert!(!past.lanes.contains_key(&Lane::Current));
+    for (date, state, eligible) in [
+        ((2020, 12, 31), State::Future, false),
+        ((2021, 1, 1), State::Conflict, true),
+        ((2022, 1, 1), State::Historical, false),
+    ] {
+        for phrase in [
+            "quartz.price",
+            "What was the quartz price?",
+            "quartz price now",
+            "2021 prior quartz price",
+        ] {
+            let mut request = req(phrase, 12);
+            request.as_of = Date::new(date.0, date.1, date.2);
+            let response = fx.search(&request);
+            let hit = response
+                .results
+                .iter()
+                .find(|h| h.path == "Notes/quartz-c.md")
+                .unwrap();
+            let hint = hit.evidence.as_ref().unwrap();
+            assert_eq!(hint.as_of, request.as_of.unwrap().to_string());
+            assert_eq!(hint.records[0].state, state, "{phrase}");
+            assert_eq!(hit.lanes.contains_key(&Lane::Current), eligible, "{phrase}");
+        }
+    }
+    let scoped = fx.search(&req_with(
+        "quartz.price",
+        3,
+        Filters {
+            scope: Some("Notes/quartz-a.md".into()),
+            ..Filters::default()
+        },
+    ));
+    assert_eq!(
+        scoped.results[0].evidence.as_ref().unwrap().records[0].state,
+        sb_core::timeline::State::Current
+    );
+    let logged = fx.search(&req_with(
+        "quartz.price",
+        3,
+        Filters {
+            area: Some("System".into()),
+            ..Filters::default()
+        },
+    ));
+    assert_eq!(
+        logged.results[0].evidence.as_ref().unwrap().records[0].state,
+        sb_core::timeline::State::Historical
+    );
+}
+
+#[test]
+fn every_answer_names_the_one_day_it_ranked_by() {
+    let fx = Fx::new(&[(
+        "Notes/quartz.md",
+        "# Quartz\n\nQuartz pricing.\n\n[[Notes/search-glossary]]\n\n```sb-evidence\n\
+         {\"key\":\"quartz.price\",\"value\":\"30\",\"source\":\"Card\",\
+         \"valid_from\":\"2021-01-01\"}\n```\n"
+            .into(),
+    )]);
+    // Dated hints, hits without evidence, no hit and no token: each answer carries the day.
+    for (phrase, hits, hints) in [
+        ("quartz.price", true, true),
+        ("search glossary", true, false),
+        ("zzzqqqxxx", false, false),
+        ("!!!", false, false),
+    ] {
+        let mut request = req(phrase, 5);
+        request.as_of = Date::new(2020, 6, 1);
+        let dated = fx.search(&request);
+        assert_eq!(dated.as_of, "2020-06-01", "{phrase}");
+        assert_eq!(!dated.results.is_empty(), hits, "{phrase}");
+        let found: Vec<_> = dated
+            .results
+            .iter()
+            .filter_map(|h| h.evidence.as_ref())
+            .collect();
+        assert_eq!(!found.is_empty(), hints, "{phrase}");
+        assert!(found.iter().all(|e| e.as_of == dated.as_of), "{phrase}");
+        assert!(
+            found.iter().all(|e| e.records[0].state == State::Future),
+            "{phrase}"
+        );
+        assert_eq!(
+            serde_json::to_value(&dated).unwrap()["as_of"],
+            "2020-06-01",
+            "{phrase}"
+        );
+
+        // Without a request day the answer names the UTC day it used.
+        let today = || Date::utc(sb_core::session::now()).to_string();
+        let earliest = today();
+        let undated = fx.search(&req(phrase, 5));
+        assert!(
+            undated.as_of == earliest || undated.as_of == today(),
+            "{phrase}: {}",
+            undated.as_of
+        );
+        assert!(
+            undated
+                .results
+                .iter()
+                .filter_map(|h| h.evidence.as_ref())
+                .all(|e| e.as_of == undated.as_of),
+            "{phrase}"
+        );
+    }
+}
+
+#[test]
+fn text_and_links_alone_never_assign_an_effective_period() {
+    let fx = Fx::new(&[
+        (
+            "Notes/atlas-source.md",
+            "# Atlas\n\nAtlas is not current.\n\n[[Notes/atlas-target]]\n".into(),
+        ),
+        (
+            "Notes/atlas-target.md",
+            "# Atlas Target\n\nAtlas is current.\n\n[[Notes/atlas-source]]\n".into(),
+        ),
+    ]);
+    let found = fx.search(&req("current atlas", 12));
+    assert!(
+        found
+            .results
+            .iter()
+            .any(|h| h.path == "Notes/atlas-target.md")
+    );
+    assert!(
+        found
+            .results
+            .iter()
+            .all(|h| h.evidence.is_none() && !h.lanes.contains_key(&Lane::Current))
+    );
 }
 
 #[test]

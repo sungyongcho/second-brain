@@ -118,6 +118,18 @@ fn a_linked_chain_stays_together_and_framing_stays_in_the_parent() {
 }
 
 #[test]
+fn an_explicit_overview_stays_with_the_parent_whatever_its_heading() {
+    let text = topic().replace(
+        "## Launch",
+        "## Flight Deck\n\n<!-- sb-overview -->\n\nRead the checklist first.\n\n## Launch",
+    );
+    let fx = indexed(&[(TOPIC, &text)]);
+    let p = plan(&fx.db(Db::Search), TOPIC, 1000);
+    assert_eq!(p.keep_in_parent, ["Flight Deck", "Sources", "Verification"]);
+    assert_eq!(p.proposed_groups.len(), 2);
+}
+
+#[test]
 fn near_limit_requires_independent_topics_and_shared_callers_bind_sections() {
     let text = "# Reading\n\nA reading list.\n\n## One\n\nFirst.\n\n## Two\n\nSecond.\n\n## Three\n\nThird.\n";
     let fx = indexed(&[

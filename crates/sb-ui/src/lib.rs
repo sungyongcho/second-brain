@@ -13,7 +13,7 @@
 //!   consumes it atomically (a replay gets `403`), sets an in-memory session cookie
 //!   (`sb-ui-session`, `HttpOnly; SameSite=Strict; Path=/`) and answers `303 See Other` to
 //!   `/proposals`, so the token leaves the address bar and the history.
-//! - Every private route (`/`, `/proposals`, `/proposals/{id}`, `/status`, `/audit`,
+//! - Every private route (`/`, `/proposals`, `/proposals/{id}`, `/status`, `/health`, `/audit`,
 //!   `POST /proposals/{id}/approve`, `POST /proposals/{id}/reject`, `POST /audit/settings` and
 //!   `POST /audit/run`) requires a session this process issued; unknown cookies, including those
 //!   of other ports, get `403`.
@@ -25,17 +25,22 @@
 //!   because a browser then sends `Origin: null` with the viewer's own forms, which the `Origin`
 //!   check refuses.
 //! - Approve and reject call the same Core proposal engine as the CLI (`Approved: ui`).
+//! - `/health` lists every finding of `health` from the index-only view and writes nothing. Its
+//!   query narrows the list (severity, kind, text, page) and never names a document; the lines
+//!   it shows around a shared paragraph come from the index, for the places a finding of the
+//!   same report names, as escaped plain text ([`health`]).
 //! - `/audit` renders provider detection, safe audit settings, provider-pool controls and recent
 //!   runs. `POST /audit/settings` accepts provider, model, effort, fast-mode, ultracode, scope and
 //!   organize overrides; the provider routes manage the priority pool and model cache. Commands,
 //!   extra arguments, timeouts and paths stay in `config.toml`. `POST /audit/run` starts one
 //!   serialized background audit and holds off an `--until-empty` shutdown while it runs.
-
 //!
 //! The server lives behind the `server` feature (on by default). Without it the crate offers only
-//! [`status`] and [`html`], which the CLI's `status` command uses, and pulls in no HTTP stack.
+//! [`status`], [`health`] and [`html`], which the CLI's `status` command uses, and pulls in no
+//! HTTP stack.
 
 mod dashboard;
+pub mod health;
 pub mod html;
 pub mod status;
 

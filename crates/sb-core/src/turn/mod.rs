@@ -9,7 +9,7 @@
 //!    from `HEAD`, even when the caller read the dirty bytes) and `stale`;
 //! 5. compose inbound wikilink rewrites for moves and retirements (`link_unrewritable`);
 //! 6. judge the change set against the corpus, baseline-aware, with the Plan Gate (`judged`);
-//! 7. gate rule changes, written-log changes and deletions (`approval_required`);
+//! 7. gate rule changes, written-log changes, evidence loss and deletions (`approval_required`);
 //! 8. commit atomically (`commit-tree` + expected-old-OID `update-ref`): from here on the caller
 //!    always receives `committed`;
 //! 9. publish by atomic exchange, keeping a concurrent save, and advance
@@ -54,8 +54,8 @@ use crate::documents::lint::PLAN_WORK;
 use crate::documents::size::SizeNotice;
 use crate::documents::text::blank_payload;
 use crate::documents::{
-    ApprovalKind, Code, Document, Effect, JudgeRules, Problem, Reading, Role, link_occurrences,
-    parse, place,
+    ApprovalKind, Code, Corpus, Document, Effect, JudgeRules, Problem, Reading, Role,
+    link_occurrences, parse, place,
 };
 use crate::fs_exchange::{Support, probe};
 use crate::git::{
@@ -177,8 +177,8 @@ pub struct Faults {
 pub struct TurnContext {
     pub session: SessionIdentity,
     pub approval: Option<Approval>,
-    /// Attribution only. This never grants an approval.
-    pub(crate) audit_run_id: Option<String>,
+    /// A scheduled run's attribution and inspected snapshot. This never grants approval.
+    pub(crate) timer: Option<crate::audit::TimerBasis>,
     /// `<owner>/RULES.md` paths `project add` creates; each is exempt from `rule_change` only
     /// while it is new and holds exactly [`crate::scaffold::OWNER_RULES_TEMPLATE`].
     pub scaffold: BTreeSet<String>,
@@ -201,7 +201,7 @@ impl TurnContext {
         TurnContext {
             session,
             approval: None,
-            audit_run_id: None,
+            timer: None,
             scaffold: BTreeSet::new(),
             reviewed: None,
             workdir: None,
@@ -454,6 +454,10 @@ impl Core {
         ctx: &TurnContext,
         refusal: Refusal,
     ) -> Result<T, CoreError> {
+        // A failed scheduled write belongs to its audit run, not a person's followup queue.
+        if ctx.timer.is_some() {
+            return Ok(refused(refusal));
+        }
         let at = session::now();
         let paths = request.paths();
         with_immediate_tx(state, |tx| {
@@ -838,7 +842,7 @@ impl Core {
         snap: Snapshot,
         scaffold: &BTreeSet<String>,
         force_manual_review: bool,
-    ) -> Result<Result<Evaluated, Refusal>, CoreError> {
+    ) -> Result<Result<(Evaluated, Corpus), Refusal>, CoreError> {
         let named = request.paths();
         let blocked: Vec<(String, String)> = named
             .iter()
@@ -977,7 +981,7 @@ impl Core {
             }
         }
         let started = |p: &str| began.get(p).copied().unwrap_or(false);
-        let verdict = check_candidate_with_blanks(
+        let (verdict, after) = check_candidate_with_blanks(
             &composed.changes,
             &snap.corpus,
             &started,
@@ -1052,12 +1056,13 @@ impl Core {
                     .insert(ApprovalKind::ManualReview);
             }
         }
-        Ok(Ok(Evaluated {
+        let evaluated = Evaluated {
             snap,
             composed,
             verdict,
             gated,
-        }))
+        };
+        Ok(Ok((evaluated, after)))
     }
 
     /// Runs one write turn.
@@ -1222,7 +1227,26 @@ impl Core {
                 &ctx.scaffold,
                 ctx.reviewed.as_ref().is_some_and(|r| r.manual_review),
             )? {
-                Ok(ev) => ev,
+                Ok((ev, after)) => {
+                    if let Some(timer) = &ctx.timer {
+                        let submission = crate::audit::TimerSubmission {
+                            staged: &[],
+                            policy: timer.policy,
+                        };
+                        if let Some(refusal) = crate::audit::timer_refusal(
+                            self, &state, request, &ev, &after, submission,
+                        )? {
+                            return Ok(refused(refusal));
+                        }
+                        if !timer.current(&search, &ev.snap.head)? {
+                            return Ok(refused(Refusal::new(
+                                RefusalCode::Stale,
+                                "the scheduled audit's Vault, index, source heads or evidence day changed",
+                            ).paths(named)));
+                        }
+                    }
+                    ev
+                }
                 Err(refusal) => return self.refuse(&mut state, request, ctx, refusal),
             },
             Some(_) => Evaluated {
@@ -1365,8 +1389,9 @@ impl Core {
             &digest,
             &ctx.session.session,
             ctx.approval.as_ref(),
-            ctx.audit_run_id
-                .as_deref()
+            ctx.timer
+                .as_ref()
+                .map(|timer| timer.run_id.as_str())
                 .or_else(|| ctx.reviewed.as_ref()?.audit_run_id.as_deref()),
         );
         trailers.extend(acknowledgement_trailers(

@@ -221,6 +221,93 @@ fn every_command_runs_end_to_end() {
     assert_eq!(stderr(&bad)["code"], "unknown_owner");
 }
 
+#[test]
+fn status_describes_the_index_it_refreshed_and_counts_every_uncommitted_document() {
+    let env = Env::corpus();
+    let before = ok(&env.run(&["status"]));
+    assert_eq!(before["index"]["index_ready"], false);
+    assert_eq!(before["index"]["index_epoch"], "");
+    assert_eq!(before["index"]["refreshed"], false);
+
+    ok(&env.run(&["index"]));
+    let built = ok(&env.run(&["status"]));
+    let epoch = built["index"]["index_epoch"].as_str().unwrap().to_owned();
+    assert!(!epoch.is_empty());
+    assert_eq!(built["index"]["index_ready"], true);
+    assert_eq!(built["index"]["index_stale"], false);
+    assert_eq!(built["index"]["refreshed"], false);
+    assert_eq!(built["index"]["indexed_commit"], built["vault"]["head"]);
+    assert_eq!(built["health"]["available"], true);
+    assert_eq!(built["health"]["uncommitted_documents"], 0);
+
+    // More uncommitted documents than the report lists findings for.
+    for n in 1..=7 {
+        fs::write(
+            env.root().join(format!("Notes/draft-{n}.md")),
+            format!("# Draft {n}\n\nDraft {n} links [[Notes/embedding-models]].\n"),
+        )
+        .unwrap();
+    }
+    let live = ok(&env.run(&["status"]));
+    assert_eq!(live["index"]["refreshed"], true);
+    assert_eq!(live["index"]["index_stale"], false);
+    assert_eq!(live["index"]["index_epoch"], epoch.as_str());
+    assert!(
+        live["index"]["index_generation"].as_i64().unwrap()
+            > built["index"]["index_generation"].as_i64().unwrap()
+    );
+    // The graph and the findings are those of the refreshed index.
+    assert!(
+        live["graph"]["nodes"].as_u64().unwrap() >= built["graph"]["nodes"].as_u64().unwrap() + 7
+    );
+    assert_eq!(live["health"]["uncommitted_documents"], 7);
+    assert_eq!(live["health"]["top_errors"].as_array().unwrap().len(), 5);
+    let health = ok(&env.run(&["health"]));
+    assert_eq!(health["refreshed"], false);
+    assert_eq!(health["index_epoch"], epoch.as_str());
+    assert_eq!(
+        health["index_generation"],
+        live["index"]["index_generation"]
+    );
+    assert_eq!(health["error_count"], live["health"]["errors"]);
+
+    let again = ok(&env.run(&["status"]));
+    assert_eq!(again["index"]["refreshed"], false);
+    assert_eq!(again["index"], {
+        let mut index = live["index"].clone();
+        index["refreshed"] = json!(false);
+        index
+    });
+    assert_eq!(again["graph"], live["graph"]);
+    assert_eq!(again["health"]["uncommitted_documents"], 7);
+
+    ok(&env.run(&["index", "--rebuild"]));
+    let rebuilt = ok(&env.run(&["status"]));
+    assert_ne!(rebuilt["index"]["index_epoch"], epoch.as_str());
+    assert!(!rebuilt["index"]["index_epoch"].as_str().unwrap().is_empty());
+}
+
+#[test]
+fn search_names_the_day_it_ranked_by_even_without_a_result() {
+    let env = Env::corpus();
+    ok(&env.run(&["index"]));
+    let today = || sb_core::documents::time::Date::utc(sb_core::session::now()).to_string();
+    for query in ["embedding models", "zzzqqqxxx", "!!!"] {
+        let dated = ok(&env.run(&["search", query, "--as-of", "2021-06-01"]));
+        assert_eq!(dated["as_of"], "2021-06-01", "{query}");
+        let earliest = today();
+        let undated = ok(&env.run(&["search", query]));
+        let day = undated["as_of"].as_str().unwrap();
+        assert!(day == earliest || day == today(), "{query}: {day}");
+        assert_eq!(
+            undated["results"].as_array().unwrap().is_empty(),
+            query != "embedding models",
+            "{query}"
+        );
+        assert_eq!(undated["vectors_used"], false, "{query}");
+    }
+}
+
 /// Two notes written through the binary repeat a line of links and copy a paragraph that says
 /// 40 characters of its own beside a link: `health` reports the copy and not the line of links.
 #[test]

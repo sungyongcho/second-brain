@@ -12,6 +12,7 @@ use sb_core::proposals::diff::MAX_ROWS;
 use sb_core::proposals::{MAX_DECISION_REASON_CHARS, Proposal, Tag};
 
 use crate::dashboard::{badge, parse_utc, time_tag};
+use crate::health::HealthPage;
 use crate::status::StatusReport;
 
 /// Escapes text for HTML element content and quoted attribute values.
@@ -91,7 +92,7 @@ fn page(title: &str, current: &str, body: &str, countdown: Countdown) -> String 
          <link rel=\"stylesheet\" href=\"/static/app.css\">\n\
          <script src=\"/static/app.js\"></script>\n</head>\n<body>\n\
          <header class=\"bar\"><span class=\"brand\"><img src=\"/static/logo.svg\" width=\"34\" height=\"34\" alt=\"\">\
-         <span class=\"name\">Second Brain</span></span><nav>{}{}{}</nav>\
+         <span class=\"name\">Second Brain</span></span><nav aria-label=\"Main\">{}{}{}{}</nav>\
          <div class=\"view-controls\">\
          <div id=\"viewer-zoom\" role=\"group\" aria-label=\"Content zoom\" hidden>\
          <button type=\"button\" id=\"zoom-out\" aria-label=\"Zoom out\" title=\"Zoom out\">&minus;</button>\
@@ -101,6 +102,7 @@ fn page(title: &str, current: &str, body: &str, countdown: Countdown) -> String 
          </header>\n<main>\n{notice}{body}\n</main>\n</body>\n</html>\n",
         link("/proposals", "Proposals"),
         link("/status", "Status"),
+        link("/health", "Health"),
         link("/audit", "Audit"),
         title = escape(title),
         notice = countdown.notice(),
@@ -361,12 +363,31 @@ pub fn result_page(title: &str, ok: bool, detail: &str, countdown: Countdown) ->
     )
 }
 
-/// `/status`: the dashboard of [`crate::dashboard`], rendered at `now` (UNIX seconds).
+/// `/status`: the dashboard for this [`StatusReport`], rendered at `now` (UNIX seconds).
 pub fn status_page(r: &StatusReport, now: f64, countdown: Countdown) -> String {
     page(
         "Status",
         "/status",
         &crate::dashboard::render(r, now),
+        countdown,
+    )
+}
+
+/// `/health`: the findings of [`crate::health`].
+pub fn health_page(view: &HealthPage, countdown: Countdown) -> String {
+    page("Health", "/health", &crate::health::render(view), countdown)
+}
+
+/// `/health` when the findings could not be read.
+pub fn health_unavailable_page(detail: &str, countdown: Countdown) -> String {
+    page(
+        "Health unavailable",
+        "/health",
+        &format!(
+            "<h1>Health unavailable</h1><p class=\"error\" role=\"alert\">{}</p>\
+             <p><a href=\"/status\">Back to Status</a></p>",
+            escape(detail)
+        ),
         countdown,
     )
 }
@@ -1328,7 +1349,10 @@ fn audit_providers_section(view: &AuditView<'_>) -> String {
             },
         );
         out.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><span class=\"badge {}\">{}</span> <span class=\"meta\">{}</span></td><td>{}</td></tr>",
+            "<tr><td>{}</td><td data-label=\"Binary\">{}</td>\
+             <td data-label=\"CLI found\">{}</td><td data-label=\"Client config\">{}</td>\
+             <td><span class=\"badge {}\">{}</span> <span class=\"meta\">{}</span></td>\
+             <td data-label=\"Models\">{}</td></tr>",
             escape(&format!("{} ({})", provider.label, provider.id)),
             escape(&provider.binary),
             yes_no(provider.binary_found),
@@ -1349,10 +1373,19 @@ fn utc_time(text: &str, fmt: &str) -> String {
     parse_utc(text).map_or_else(|| escape(text), |at| time_tag(at, fmt))
 }
 
-fn run_badge(status: AuditStatus) -> String {
-    let (kind, text) = match status {
+fn run_badge(run: &AuditRun) -> String {
+    let (kind, text) = match run.status {
         AuditStatus::Running => ("warn", "running"),
         AuditStatus::SkippedUnchanged => ("off", "skipped: unchanged"),
+        AuditStatus::Clean
+            if run
+                .maintenance
+                .as_ref()
+                .and_then(|m| m.after)
+                .is_some_and(|after| after.errors > 0 || after.conflicts > 0) =>
+        {
+            ("warn", "no fixes")
+        }
         AuditStatus::Clean => ("ok", "clean"),
         AuditStatus::Applied => ("ok", "applied"),
         AuditStatus::Proposed => ("acc", "proposed"),
@@ -1477,6 +1510,9 @@ fn runs_section(view: &AuditView<'_>) -> String {
             .map(|d| format!(" &middot; {d}"))
             .unwrap_or_default();
         let mut receipts = String::new();
+        if let Some(measured) = run.maintenance.as_ref().and_then(|m| m.summary()) {
+            receipts.push_str(&format!("<a href=\"/health\">{}</a>", escape(&measured)));
+        }
         for (id, sha) in &run.applied {
             receipts.push_str(&format!(
                 "<span>Applied <code>{}</code> at <code title=\"{}\">{}</code></span>",
@@ -1489,7 +1525,7 @@ fn runs_section(view: &AuditView<'_>) -> String {
             "<li class=\"run\"><div class=\"r1\">{}{}<span class=\"muted\">{}{}{} &middot; {} scope</span>\
              <span class=\"engine\">{}</span></div><div class=\"r2\"><span class=\"muted\">{}</span>{receipts}{}</div>\
              <p class=\"reason\">{}</p></li>",
-            run_badge(run.status),
+            run_badge(run),
             utc_time(&run.started_at, "dhm"),
             escape(&run.trigger),
             if run.forced { " (forced)" } else { "" },
@@ -1605,7 +1641,7 @@ pub fn audit_page(view: AuditView<'_>) -> String {
     let run_help = if full_scope {
         "Full audits always invoke the selected provider to inspect the Vault and registered repositories. Manual runs send all fixes to Proposals for review."
     } else {
-        "Incremental audits skip provider invocation (zero quota) when neither the Vault, registered repositories, nor health findings changed since the last audit. Manual runs send all fixes to Proposals for review."
+        "Incremental audits skip the provider when all inputs are covered and unchanged. Scheduled runs can revisit outstanding repairs on a new day. Manual runs send all fixes to Proposals for review."
     };
     let run_buttons = if full_scope {
         format!(
@@ -1620,7 +1656,7 @@ pub fn audit_page(view: AuditView<'_>) -> String {
         .map(|run| {
             format!(
                 "<div class=\"lastrun\"><span class=\"lbl\">Last run</span>{}{}<span class=\"muted\">{} &middot; {} applied &middot; {}</span></div>",
-                run_badge(run.status),
+                run_badge(run),
                 utc_time(&run.started_at, "dhm"),
                 escape(&run.trigger),
                 run.applied.len(),
@@ -1888,6 +1924,7 @@ mod tests {
             errors: 1,
             advisories: 1,
             information: 15,
+            uncommitted_documents: 0,
             top_errors: vec![Finding {
                 kind: "broken_anchor".into(),
                 paths: vec!["Notes/a.md".into()],
@@ -1932,7 +1969,7 @@ mod tests {
             "+809",
             r#"class="meter""#,
             r#"class="ar err""#,
-            r#"<a class="chip" href="/proposals/req-1">abc123</a>"#,
+            r#"<a class="chip" href="/proposals/req-1">req-1</a>"#,
             "The 30-day window currently matches the 7-day one.",
             r#"<span class="tag">WIP</span>Record &lt;release&gt;"#,
             r#"<time datetime="2026-12-03T15:35:09Z" data-fmt="hm">15:35</time>"#,
@@ -2006,6 +2043,7 @@ mod tests {
             changed_repos: 1,
             health_errors: 0,
             health_advisories: 0,
+            maintenance: None,
             proposals_created: vec!["proposal-1".to_owned()],
             applied: BTreeMap::new(),
             summary: "One verified fix was proposed.".to_owned(),
@@ -2351,6 +2389,35 @@ mod tests {
         assert!(populated.contains("An audit is currently running in the background."));
         assert_eq!(populated.matches(" disabled>Run").count(), 1);
         assert_eq!(populated.matches(" disabled>Force").count(), 1);
+    }
+
+    #[test]
+    fn no_submissions_does_not_mean_the_remaining_conflict_was_resolved() {
+        let mut run = audit_run("timer");
+        run.trigger = "timer".into();
+        run.status = AuditStatus::Clean;
+        run.proposals_created.clear();
+        let counts = sb_core::audit::HealthCounts {
+            conflicts: 1,
+            ..Default::default()
+        };
+        run.maintenance = Some(sb_core::audit::Maintenance {
+            page: 2,
+            repairs_only: true,
+            before: counts,
+            after: Some(counts),
+        });
+        let page = render_audit(
+            &[],
+            &AuditSettings::default(),
+            &effective_audit(),
+            &AuditWatermark::default(),
+            &[run],
+            &[],
+            false,
+        );
+        assert!(page.contains("no fixes"));
+        assert!(page.contains(r#"<a href="/health">Health check: conflicts: 1 to 1</a>"#));
     }
 
     #[test]

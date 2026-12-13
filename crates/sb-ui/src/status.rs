@@ -1,12 +1,14 @@
 //! The `status` report shared by `second-brain status` and the viewer's `/status` page.
 //!
-//! It reads `search.sqlite`, `state.sqlite` and `metrics.sqlite` read-only, asks Git for the
-//! version, `HEAD`, the settled ref and the recent commits, and runs `health` for its finding
-//! counts. It never takes the writer lock itself.
+//! It asks Git for the version, `HEAD`, the settled ref and the recent commits, and reads
+//! `state.sqlite` and `metrics.sqlite` read-only. Everything about the index comes from one
+//! live view and one read snapshot of `search.sqlite`: the view may first refresh a lagging
+//! index under the non-blocking writer lock, as `health` does, and the index identity, the
+//! graph, the vector coverage and the `health` findings then describe that same index.
 
 use std::collections::HashSet;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use sb_core::config::Config;
 use sb_core::documents::size::SizeLimits;
 use sb_core::git::{CORE_EMAIL, SETTLED_REF, trailers};
@@ -49,11 +51,12 @@ pub struct VaultState {
     pub settled_at_head: bool,
 }
 
-/// How much of the index has a vector.
+/// How much of the index has a vector the active model can score.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct VectorCoverage {
     pub present: bool,
     pub model: Option<String>,
+    /// The body chunks with a vector of the active model in its recorded dimension.
     pub embedded_chunks: usize,
     pub total_chunks: usize,
     pub coverage: f64,
@@ -100,6 +103,8 @@ pub struct HealthCounts {
     pub errors: usize,
     pub advisories: usize,
     pub information: usize,
+    /// The `uncommitted` findings of the whole report: documents whose bytes Git does not hold.
+    pub uncommitted_documents: usize,
     pub top_errors: Vec<Finding>,
     pub top_advisories: Vec<Finding>,
     pub unavailable_reason: Option<String>,
@@ -195,20 +200,22 @@ fn vector_coverage(storage: &Storage, search: Option<&Connection>) -> VectorCove
             ..VectorCoverage::default()
         };
     };
-    let model: Option<String> = vectors
-        .query_row(
-            "SELECT value FROM meta WHERE key = 'active_model'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()
-        .ok()
-        .flatten();
+    let meta = |key: &str| -> Option<String> {
+        vectors
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    };
+    let model = meta("active_model");
+    // A query vector has the active dimension, so only a stored vector of that dimension can
+    // be scored against it.
+    let dim: Option<i64> = meta("active_dim").and_then(|d| d.parse().ok());
     let mut have: HashSet<String> = HashSet::new();
-    if let Some(model) = &model
-        && let Ok(mut stmt) =
-            vectors.prepare("SELECT chunk_hash FROM vec_chunks WHERE embed_model = ?1")
-        && let Ok(rows) = stmt.query_map([model], |r| r.get::<_, String>(0))
+    if let (Some(model), Some(dim)) = (&model, dim)
+        && let Ok(mut stmt) = vectors
+            .prepare("SELECT chunk_hash FROM vec_chunks WHERE embed_model = ?1 AND embed_dim = ?2")
+        && let Ok(rows) = stmt.query_map(params![model, dim], |r| r.get::<_, String>(0))
     {
         have.extend(rows.flatten());
     }
@@ -269,7 +276,17 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
     let (_, sqlite) = sb_core::sqlite::sqlite_version();
     let head = core.repo().head()?;
     let settled = core.repo().resolve_ref(SETTLED_REF)?;
-    let view = view::open_index_only(&opts.vault_path, &opts.state_path, opts.proc.clone())?;
+    // A live view that cannot open leaves `health` unavailable; the rest reads the index as
+    // it is.
+    let (view, live_error) = match view::open_live(opts) {
+        Ok(view) => (view, None),
+        Err(e) => (
+            view::open_index_only(&opts.vault_path, &opts.state_path, opts.proc.clone())?,
+            Some(e),
+        ),
+    };
+    let _snapshot = view.read_snapshot()?;
+    let index = view.observed_index()?;
     let graph = match view.search() {
         Ok(conn) => Some(sb_search::graph::summary(conn)?),
         Err(_) => None,
@@ -327,13 +344,21 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
         .filter(|c| c.author == "core" && c.approved.is_some() != c.proposal_id.is_some())
         .map(|c| c.commit.clone())
         .collect();
-    drop(view);
-    let health = match health::health_with(opts, &Settings::from_config(config), None, now) {
+    let report = match live_error {
+        Some(e) => Err(e),
+        None => health::report(&view, &Settings::from_config(config), None, now),
+    };
+    let health = match report {
         Ok(report) => HealthCounts {
             available: true,
             errors: report.error_count,
             advisories: report.advisory_count,
             information: report.information_count,
+            uncommitted_documents: report
+                .errors
+                .iter()
+                .filter(|f| f.kind == "uncommitted")
+                .count(),
             top_errors: report.errors.into_iter().take(NOTE_LEN).collect(),
             top_advisories: report.advisories.into_iter().take(NOTE_LEN).collect(),
             unavailable_reason: None,
@@ -343,9 +368,6 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
             ..HealthCounts::default()
         },
     };
-    let index = view::open_index_only(&opts.vault_path, &opts.state_path, opts.proc.clone())?
-        .index
-        .clone();
     Ok(StatusReport {
         status: "ok",
         versions: Versions {
@@ -565,7 +587,8 @@ mod tests {
         let vectors = storage.open(Db::Vectors).unwrap();
         vectors
             .execute(
-                "INSERT INTO meta(key, value) VALUES ('active_model', 'synthetic-384')",
+                "INSERT INTO meta(key, value) VALUES ('active_model', 'synthetic-384'), \
+                 ('active_dim', '1')",
                 [],
             )
             .unwrap();
@@ -576,10 +599,23 @@ mod tests {
                 [],
             )
             .unwrap();
-        drop(vectors);
         let cov = vector_coverage(&storage, Some(&search));
         assert!(cov.present);
         assert_eq!((cov.embedded_chunks, cov.total_chunks), (1, 1));
         assert!((cov.coverage - 1.0).abs() < f64::EPSILON);
+
+        // The same row is no coverage once the active model has another dimension, or none
+        // on record: no query vector could be scored against it.
+        vectors
+            .execute("UPDATE meta SET value = '2' WHERE key = 'active_dim'", [])
+            .unwrap();
+        let cov = vector_coverage(&storage, Some(&search));
+        assert_eq!((cov.embedded_chunks, cov.total_chunks), (0, 1));
+        assert_eq!(cov.model.as_deref(), Some("synthetic-384"));
+        vectors
+            .execute("DELETE FROM meta WHERE key = 'active_dim'", [])
+            .unwrap();
+        let cov = vector_coverage(&storage, Some(&search));
+        assert_eq!((cov.embedded_chunks, cov.total_chunks), (0, 1));
     }
 }

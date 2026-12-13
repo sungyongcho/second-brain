@@ -327,7 +327,8 @@
     "cancellation",
     "deletion",
     "rule_change",
-    "log_change"
+    "log_change",
+    "evidence_loss"
   ],
   "lead_max_chars": 300,
   "roles": [

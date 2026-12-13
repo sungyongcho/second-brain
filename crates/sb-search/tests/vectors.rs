@@ -501,3 +501,88 @@ fn vectors_used_is_false_when_no_eligible_chunks_have_vectors() {
     assert_eq!(resp.stats.vector_rows, 0);
     assert!(!resp.vectors_used);
 }
+
+#[test]
+fn vectors_used_is_false_when_no_stored_vector_has_the_query_dimension() {
+    let fx = Fx::search_fixture();
+    // The store holds 8-dimension vectors under the name of the 384-dimension encoder.
+    embed_pending(
+        &fx.storage(),
+        &SyntheticEmbedder::named("synthetic-384", 8),
+        32,
+    )
+    .unwrap();
+    let services = Services::with_embedder(Box::new(SyntheticEmbedder::new()));
+    let request = req("embedding vectors blob", 5);
+    let resp =
+        sb_search::search_vault(&embedded_config(&fx), &fx.options(), &request, &services).unwrap();
+    // The rows were read, none could be scored, and the answer is the one without vectors.
+    assert!(resp.stats.vector_rows > 0);
+    assert!(!resp.vectors_used);
+    assert!(
+        resp.results
+            .iter()
+            .all(|h| !h.lanes.contains_key(&sb_search::fuse::Lane::Vec))
+    );
+    assert!(!resp.results.is_empty());
+    assert_eq!(paths(&resp), paths(&fx.search(&request)));
+
+    // Another model's rows and one row that already has the right dimension must survive.
+    embed_pending(&fx.storage(), &SyntheticEmbedder::named("other-8", 8), 32).unwrap();
+    let body = body_chunks(&fx);
+    let db = fx.db(Db::Vectors);
+    let kept: String = db
+        .query_row(
+            "SELECT min(chunk_hash) FROM vec_chunks WHERE embed_model = 'synthetic-384'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let marker = vectors::encode(&vec![0.5f32; DIM]);
+    db.execute(
+        "UPDATE vec_chunks SET embed_dim = ?1, embedding = ?2 \
+         WHERE embed_model = 'synthetic-384' AND chunk_hash = ?3",
+        rusqlite::params![DIM as i64, marker, kept],
+    )
+    .unwrap();
+    let snapshot = |model: &str| -> Vec<(String, i64, Vec<u8>, f64)> {
+        let mut stmt = db
+            .prepare(
+                "SELECT chunk_hash, embed_dim, embedding, created_at FROM vec_chunks \
+                 WHERE embed_model = ?1 ORDER BY chunk_hash",
+            )
+            .unwrap();
+        stmt.query_map([model], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    };
+    let other = snapshot("other-8");
+    assert_eq!(other.len() as i64, body);
+
+    // Embedding with the real dimension encodes the incompatible rows again, and only those.
+    let report = embed_pending(&fx.storage(), &SyntheticEmbedder::new(), 32).unwrap();
+    assert_eq!(report.pending as i64, body - 1);
+    assert_eq!(report.inserted as i64, body - 1);
+    let recovered = snapshot("synthetic-384");
+    assert_eq!(recovered.len() as i64, body);
+    for (hash, dim, blob, _) in &recovered {
+        assert_eq!(*dim, DIM as i64);
+        assert_eq!(decode(blob).unwrap().len(), DIM);
+        assert_eq!(*blob == marker, *hash == kept);
+    }
+    assert_eq!(snapshot("other-8"), other);
+
+    // A second run finds nothing to do and rewrites nothing.
+    let again = embed_pending(&fx.storage(), &SyntheticEmbedder::new(), 32).unwrap();
+    assert_eq!((again.pending, again.inserted, again.batches), (0, 0, 0));
+    assert_eq!(snapshot("synthetic-384"), recovered);
+    assert_eq!(snapshot("other-8"), other);
+
+    // The lane now scores the stored vectors.
+    let resp =
+        sb_search::search_vault(&embedded_config(&fx), &fx.options(), &request, &services).unwrap();
+    assert!(resp.vectors_used);
+}

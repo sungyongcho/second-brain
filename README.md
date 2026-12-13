@@ -23,12 +23,12 @@ rule changes and deletions wait for a human to approve the exact diff.
   <img src="assets/ui-proposal-light.png" alt="Proposal 1 of 3: what changes, why the rule needs review, the exact diff and the Approve and Reject buttons.">
 </picture>
 
-> Release 11 is the last numbered release in this checkout. Dated evidence, navigation maps,
-> the Health page and scheduled Health repairs are **unreleased**: build from this source to
-> use them. No Markdown migration is required.
-> **Already running a timer?** Release 11 introduced automatic routine commits. This build can
-> also revisit outstanding repairs without new commits. Check the [upgrade notes](docs/install.md#scheduled-audits)
-> before replacing the binary.
+> [Release 11](docs/releases/r11.md) adds dated evidence, navigation maps, a Health page and
+> scheduled repairs. Existing notes need no conversion.
+>
+> **Already running a timer?** `--trigger timer` can now commit routine fixes without a
+> proposal and revisit outstanding repairs even without new commits. Read the
+> [upgrade notes](docs/install.md#scheduled-audits) before replacing the binary.
 
 ## Why agent memory rots
 

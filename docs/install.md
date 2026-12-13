@@ -5,22 +5,23 @@ holds what does not fit there.
 
 ## Scheduled audits
 
-An existing `audit run --trigger timer` job picks up the new behavior when its executable
-changes. Since [Release 11](releases/r11.md#moving-from-release-10), a verified routine fix can
-commit automatically. Omit `--trigger timer` for review of every audit fix, or set
-`[governance] gate_all_writes = true` to require approval for all writes.
+An existing `audit run --trigger timer` job picks up [Release 11](releases/r11.md#moving-from-release-10)
+on its next run. It can commit verified routine fixes and use provider quota for
+[outstanding repairs](cli.md#scheduled-repairs) even without new commits. Omit `--trigger timer`
+for review of every audit fix, or set `gate_all_writes = true` under `[governance]` to require
+approval for all writes.
 
-When upgrading **from Release 11 to this source build**, the timer can start a provider for
-[outstanding repairs](cli.md#scheduled-repairs) even without new commits. This can use provider
-quota. Let running audits finish and pause the schedule during the switch. Keep a private copy
-of `<state_path>/audit/state.json` if present: this build reads the old watermark, but Release 11
-does not recognize the new timer day and page fields. Do not alternate the two builds on one
-state directory.
-
-Restart viewers and reconnect MCP clients to the same build. Run `second-brain index` to refresh
-the [search projection](../SECURITY.md#schema-changes), then check `health` and `audit status`
-before resuming the schedule. `second-brain audit run --trigger timer --dry-run` reports the
-skip decision and the current counts without starting a provider or printing the prompt.
+1. Pause the schedule, let any running audit finish and settle outstanding proposals. Keep a
+   private copy of `<state_path>/audit/state.json` if present. Release 11 reads the previous
+   watermark, but older builds do not understand the new timer day and page fields. Do not
+   alternate builds on one state directory.
+2. Replace the binary. Restart viewers and reconnect MCP clients before writing. This also
+   applies to pre-release builds that already reported `release 11`: `second-brain evidence
+   --help` and the `evidence` tool on a fresh connection distinguish the new interface.
+3. Run `second-brain index` to refresh the [search projection](../SECURITY.md#schema-changes)
+   from Markdown. Check `second-brain health` and `second-brain audit status` before resuming
+   the schedule. `second-brain audit run --trigger timer --dry-run` reports the skip decision
+   and current counts without starting a provider or printing the prompt.
 
 ## Release binaries
 

@@ -614,6 +614,8 @@ fn write_shell_stub(sb: &Sandbox, name: &str, body: &str) -> std::path::PathBuf 
     stub
 }
 
+const NOOP_NOTIFICATION: &str = "[governance]\non_proposal = [\"true\"]";
+
 fn configure_audit_command(sb: &Sandbox, stub: &std::path::Path, extra: &str) {
     let mut config = fs::OpenOptions::new()
         .append(true)
@@ -1441,7 +1443,7 @@ printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"staged","staged":["routin
         request = shell_quote_str(&fix.to_string()),
     );
     let stub = write_shell_stub(&sb, "scheduled.sh", &body);
-    configure_audit_command(&sb, &stub, "[governance]\non_proposal = [\"/bin/true\"]");
+    configure_audit_command(&sb, &stub, NOOP_NOTIFICATION);
     let before = sb.git(&sb.vault(), &["rev-parse", "HEAD"]);
     let out = ok(&sb.run(&["audit", "run", "--trigger", "timer"]));
     assert_eq!(out["status"], "applied", "{out}");
@@ -1516,7 +1518,7 @@ printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"proposed","proposals":["d
         bin = shell_quote(&sb.bin),
     );
     let stub = write_shell_stub(&sb, "evidence.sh", &body);
-    configure_audit_command(&sb, &stub, "[governance]\non_proposal = [\"/bin/true\"]");
+    configure_audit_command(&sb, &stub, NOOP_NOTIFICATION);
     let result = ok(&sb.run(&["audit", "--trigger", "timer"]));
     assert_eq!(result["status"], "proposed");
     let proposal = proposals::get_proposal(&core(&sb), "drop-question")
@@ -1574,7 +1576,7 @@ printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"proposed","proposals":["c
         receipt = shell_quote(&sb.root().join("receipt")),
     );
     let stub = write_shell_stub(&sb, "mixed.sh", &body);
-    configure_audit_command(&sb, &stub, "[governance]\non_proposal = [\"/bin/true\"]");
+    configure_audit_command(&sb, &stub, NOOP_NOTIFICATION);
     let output = sb.run(&["audit", "--trigger", "timer"]);
     let receipt: Value =
         serde_json::from_slice(&fs::read(sb.root().join("receipt")).unwrap()).unwrap();

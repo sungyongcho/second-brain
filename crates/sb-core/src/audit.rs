@@ -5119,9 +5119,10 @@ mod tests {
     #[test]
     fn a_save_just_after_the_health_read_stops_the_batch_without_losing_the_commit() {
         let vault = TempVault::materialize(&workspace_root().join("examples/starter-vault"));
+        let root = fs::canonicalize(vault.path()).unwrap();
         let state = tempfile::tempdir().unwrap();
         let config = Config::from_paths(
-            vault.path(),
+            &root,
             Some(state.path()),
             &crate::config::Environment::from_process(),
         )
@@ -5156,7 +5157,7 @@ mod tests {
                 text: format!("# Inspection\n\nThe {id} check passed.\n\n[[System/System]]\n"),
             }],
         });
-        let file = vault.path().join("Notes/first.md");
+        let file = root.join("Notes/first.md");
         let result = apply_fixes(&core, &mut run, &fixes, &before, || {
             let checked = scan()?;
             fs::write(&file, "An editor's save").unwrap();
@@ -5165,7 +5166,7 @@ mod tests {
         assert!(matches!(result, Err(AuditError::Process(e)) if e.contains("published document")));
         assert_eq!(run.applied["first"], core.repo().head().unwrap());
         assert_eq!(fs::read_to_string(file).unwrap(), "An editor's save");
-        assert!(!vault.path().join("Notes/second.md").exists());
+        assert!(!root.join("Notes/second.md").exists());
     }
 
     #[test]

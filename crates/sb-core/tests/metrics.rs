@@ -10,6 +10,12 @@ use sb_core::metrics::{self, CallOutcome, Client, Metrics, Transport};
 use sb_core::storage::Db;
 use support::*;
 
+/// Time enough for a call whose row is asserted: within the budget of a real call, 100 ms, a slow
+/// disk may drop it by design.
+fn patient() -> Instant {
+    Instant::now() + Duration::from_secs(30)
+}
+
 fn dropped(fx: &Fixture) -> i64 {
     fx.db(Db::Metrics)
         .query_row(
@@ -193,7 +199,14 @@ fn outcomes_and_the_audits_own_calls_are_counted_apart() {
     let conn = fx.db(Db::Metrics);
     let metrics = Metrics::new(fx.core().storage().unwrap());
     let call = |client, tool, outcome: CallOutcome| {
-        assert!(metrics.record_call(Transport::McpStdio, client, tool, &outcome, Duration::ZERO));
+        assert!(metrics.record_call_by(
+            patient(),
+            Transport::McpStdio,
+            client,
+            tool,
+            &outcome,
+            Duration::ZERO
+        ));
     };
     let refused = |code: &str| CallOutcome::Refused(code.into());
     call(Client::Codex, "search_vault", CallOutcome::Ok);
@@ -272,7 +285,8 @@ fn the_counters_of_an_earlier_build_carry_over() {
     drop(conn);
     let metrics = Metrics::new(fx.core().storage().unwrap());
     assert!(metrics.open_read_only().is_none());
-    assert!(metrics.record_call(
+    assert!(metrics.record_call_by(
+        patient(),
         Transport::Cli,
         Client::Cli,
         "search",

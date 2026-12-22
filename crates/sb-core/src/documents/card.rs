@@ -65,6 +65,20 @@ pub fn approvals(role: Role) -> Vec<ApprovalKind> {
     kinds
 }
 
+/// What no approval allows: Core refuses it in a proposal as in a write.
+fn never(role: Role) -> Option<&'static str> {
+    match role {
+        Role::Slice => Some(
+            "A finished slice is never deleted, moved or changed, and none is retired with a \
+             successor: no approval allows it.",
+        ),
+        Role::Plan | Role::Todo => {
+            Some("It is never retired with a successor: no approval allows that.")
+        }
+        _ => None,
+    }
+}
+
 /// What the owner decides about a document of a role although Core commits it without asking.
 fn owners_word(role: Role) -> Option<&'static str> {
     match role {
@@ -236,7 +250,12 @@ pub(crate) fn card_for(role: Role, path: &str, limits: SizeLimits) -> String {
     lines.push("## Needs approval".to_owned());
     lines.push(String::new());
     for kind in approvals(role) {
-        lines.push(format!("- {}: {}.", kind.as_str(), approval_meaning(kind)));
+        let mut line = format!("- {}: {}.", kind.as_str(), approval_meaning(kind));
+        if let Some(words) = never(role).filter(|_| kind == ApprovalKind::Deletion) {
+            line.push(' ');
+            line.push_str(words);
+        }
+        lines.push(line);
     }
     if let Some(words) = owners_word(role) {
         lines.push(String::new());
@@ -270,6 +289,10 @@ mod tests {
             assert_eq!(a, card(role, 8000, 16000));
             assert!(a.starts_with(&format!("# Role: {}\n", role.as_str())));
             assert!(a.contains("- deletion: deleting or retiring the document."));
+            assert_eq!(
+                a.contains("no approval allows"),
+                matches!(role, Role::Slice | Role::Plan | Role::Todo)
+            );
             // What the owner decides and Core does not gate is named where it can happen.
             assert_eq!(
                 a.contains("## Needs the owner's word"),

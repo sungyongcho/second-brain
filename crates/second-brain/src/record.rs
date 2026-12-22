@@ -101,10 +101,28 @@ pub struct Asked {
     /// ones of the checkout, whoever made them.
     pub own: bool,
     pub count: usize,
-    /// The newest, at most [`standing::NAMED`].
-    pub first: Vec<CommitLine>,
-    /// Every one of them that has to be remembered as asked for.
+    /// The newest: all of the session's own, or at most [`standing::NAMED`] of a checkout's.
+    pub lines: Vec<CommitLine>,
+    /// The commits to remember as asked for: the session's own, or the `HEAD` of a checkout.
     pub commits: Vec<String>,
+}
+
+impl Asked {
+    /// The newest commits a message or `record status` names.
+    fn first(&self) -> &[CommitLine] {
+        &self.lines[..self.lines.len().min(standing::NAMED)]
+    }
+
+    /// Without the commits of its own that the session was asked for before. A checkout is asked
+    /// about as a whole.
+    pub fn only(mut self, new: &[String]) -> Asked {
+        self.commits.retain(|commit| new.contains(commit));
+        if self.own {
+            self.lines.retain(|line| new.contains(&line.commit));
+            self.count = self.lines.len();
+        }
+        self
+    }
 }
 
 /// What `caller` owes a record or a reason for in the repository of a located checkout.
@@ -129,7 +147,7 @@ pub fn asked(
             own: true,
             count: owed.len(),
             commits: owed.iter().map(|line| line.commit.clone()).collect(),
-            first: owed.into_iter().take(standing::NAMED).collect(),
+            lines: owed,
         });
     }
     let stands =
@@ -142,7 +160,7 @@ pub fn asked(
             .filter(|_| stands.unrecorded_commits > 0)
             .into_iter()
             .collect(),
-        first: stands.first_commits,
+        lines: stands.first_commits,
     })
 }
 
@@ -231,7 +249,7 @@ pub fn status(
         out["asked_at_stop"] = json!({
             "by": if asked.own { "author" } else { "checkout" },
             "count": asked.count,
-            "first": asked.first,
+            "first": asked.first(),
         });
         out["status"] = json!("ok");
         return Ok(Output::Done(out));
@@ -370,7 +388,7 @@ pub fn message(located: &Located, asked: &Asked) -> String {
              (owner {owner}):"
         )
     };
-    list_commits(&mut out, asked.count, &asked.first);
+    list_commits(&mut out, asked.count, asked.first());
     out.push_str(
         "\nIs the work not finished, or does the session that started this one record it? Then \
          end the turn again, without a reason: a commit is asked for once in a session, and the \
@@ -443,7 +461,7 @@ mod tests {
             own,
             count: 3,
             commits: Vec::new(),
-            first: (0..2)
+            lines: (0..2)
                 .map(|i| CommitLine {
                     commit: format!("{i}").repeat(40),
                     subject: format!("Subject {i} \u{1b}[2J"),

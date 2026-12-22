@@ -607,13 +607,22 @@ fn stop_asks_the_session_that_made_the_commit() {
     let given = run_as(&sb, &repo, "one", &skip, "");
     assert_eq!(given["status"], "committed", "{given}");
     assert_eq!(owes(&sb, &repo, "one"), 0);
-    // The next commit is asked for again, and only that one.
+    // The next commit is asked for again, and only that one, also while it stays unrecorded.
     let next = commit_as(&sb, &repo, "three.rs", "Add the printer", "one");
     let reason = blocked(&stop(&sb, &repo, "one"));
     assert!(
         reason.contains(&next[..12]) && !reason.contains(&one[..12]),
         "{reason}"
     );
+    let last = commit_as(&sb, &repo, "four.rs", "Add the runner", "one");
+    let reason = blocked(&stop(&sb, &repo, "one"));
+    assert!(
+        reason.contains("made 1 commit in")
+            && reason.contains(&last[..12])
+            && !reason.contains(&next[..12]),
+        "{reason}"
+    );
+    assert_eq!(owes(&sb, &repo, "one"), 2);
 }
 
 /// A session's commits are its own in every work tree, and its record answers for them wherever it
@@ -734,6 +743,142 @@ fn a_rewritten_commit_that_was_recorded_is_not_asked_for_again() {
     );
 }
 
+/// `HEAD` of a checkout.
+fn head(sb: &Sandbox, repo: &Path) -> String {
+    sb.git(repo, &["rev-parse", "HEAD"]).trim().to_owned()
+}
+
+/// The push check's answer for `branch`, or nothing when the push passed.
+fn push_refusal(sb: &Sandbox, repo: &Path, branch: &str) -> Option<String> {
+    let out = push(sb, repo, &["-q", "origin", branch]);
+    (!out.status.success()).then(|| String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// Git drops a replaced commit after some weeks. What nobody recorded is no less unrecorded then,
+/// and what was recorded stays so.
+#[test]
+fn a_dropped_version_of_a_commit_covers_nothing() {
+    let sb = Sandbox::new();
+    let repo = project(&sb);
+    install(&sb, &repo);
+    remote(&sb, &repo);
+    let amend = |subject: &str| {
+        let args = ["commit", "-q", "--no-gpg-sign", "--amend", "-m", subject];
+        git_as(&sb, &repo, &args, "one");
+        head(&sb, &repo)
+    };
+    let prune = || {
+        let expire = ["--expire=now", "--expire-unreachable=now", "--all"];
+        sb.git(&repo, &[&["reflog", "expire"][..], &expire].concat());
+        sb.git(&repo, &["gc", "-q", "--prune=now"]);
+    };
+    let first = commit_as(&sb, &repo, "a.rs", "Add the parser", "one");
+    let amended = amend("Add the whole parser");
+    prune();
+    let gone = sb
+        .env
+        .command("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["cat-file", "-e", &first])
+        .output()
+        .unwrap();
+    assert!(!gone.status.success(), "the first version is dropped");
+    assert_eq!(owes(&sb, &repo, "one"), 1);
+    let refused = push_refusal(&sb, &repo, "main").expect("a refusal");
+    assert!(refused.contains(&amended[..12]), "{refused}");
+    // Recorded, amended and dropped: still recorded.
+    record_as(&sb, &repo, "parser", "one");
+    amend("Add the parser and its tests");
+    prune();
+    assert_eq!(owes(&sb, &repo, "one"), 0);
+    assert_eq!(push_refusal(&sb, &repo, "main"), None);
+}
+
+/// Git pairs a commit made while a rebase stops with the commit it stopped at. That is new work on
+/// top of the other, or of what the other was amended to, and nobody has recorded it.
+#[test]
+fn a_commit_made_while_a_rebase_stops_is_new() {
+    let sb = Sandbox::new();
+    let repo = project(&sb);
+    install(&sb, &repo);
+    remote(&sb, &repo);
+    let edit_last = [
+        "-c",
+        "sequence.editor=sed -i.bak -e 1s/pick/edit/",
+        "rebase",
+        "-q",
+        "-i",
+        "HEAD~1",
+    ];
+    let go_on = ["-c", "core.editor=true", "rebase", "--continue"];
+    let recorded = commit_as(&sb, &repo, "a.rs", "Add the parser", "one");
+    record_as(&sb, &repo, "parser", "one");
+    git_as(&sb, &repo, &edit_last, "one");
+    let new = commit_as(&sb, &repo, "b.rs", "Add the lexer", "one");
+    git_as(&sb, &repo, &go_on, "one");
+    assert_eq!(head(&sb, &repo), new);
+    assert_eq!(owes(&sb, &repo, "one"), 1);
+    let refused = push_refusal(&sb, &repo, "main").expect("a refusal");
+    assert!(
+        refused.contains(&new[..12]) && !refused.contains(&recorded[..12]),
+        "{refused}"
+    );
+
+    // The same after an amend at the stop: the amended commit is recorded, the next one is not.
+    record_as(&sb, &repo, "lexer", "one");
+    git_as(&sb, &repo, &edit_last, "one");
+    let amend = ["commit", "-q", "--no-gpg-sign", "--amend", "-m", "Lexer"];
+    git_as(&sb, &repo, &amend, "one");
+    let amended = head(&sb, &repo);
+    let new = commit_as(&sb, &repo, "c.rs", "Add the printer", "one");
+    git_as(&sb, &repo, &go_on, "one");
+    assert_eq!(owes(&sb, &repo, "one"), 1);
+    let refused = push_refusal(&sb, &repo, "main").expect("a refusal");
+    assert!(
+        refused.contains(&new[..12]) && !refused.contains(&amended[..12]),
+        "{refused}"
+    );
+}
+
+/// A merge is a commit of the session that merged. A fast-forward makes none, whoever made the
+/// commits it brings.
+#[test]
+fn a_merge_is_asked_for_and_a_fast_forward_is_not() {
+    let sb = Sandbox::new();
+    let repo = project(&sb);
+    install(&sb, &repo);
+    let merge = |session: &str, args: &[&str]| {
+        let all = [&["merge", "-q", "--no-edit"][..], args].concat();
+        git_as(&sb, &repo, &all, session);
+        head(&sb, &repo)
+    };
+    sb.git(&repo, &["checkout", "-q", "-b", "side"]);
+    commit_as(&sb, &repo, "a.rs", "Add the parser", "one");
+    record_as(&sb, &repo, "parser", "one");
+    sb.git(&repo, &["checkout", "-q", "-b", "work", "main"]);
+    commit_as(&sb, &repo, "b.rs", "Add the lexer", "one");
+    record_as(&sb, &repo, "lexer", "one");
+    let merged = merge("one", &["side"]);
+    let reason = blocked(&stop(&sb, &repo, "one"));
+    assert!(reason.contains(&merged[..12]), "{reason}");
+    sb.git(&repo, &["checkout", "-q", "main"]);
+    assert_eq!(merge("two", &["--ff-only", "work"]), merged);
+    passed(&stop(&sb, &repo, "two"));
+    // A squash is committed by hand, and noted then.
+    sb.git(&repo, &["checkout", "-q", "-b", "extra", "HEAD~1"]);
+    commit_as(&sb, &repo, "c.rs", "Add the printer", "three");
+    sb.git(&repo, &["checkout", "-q", "main"]);
+    assert_eq!(merge("two", &["--squash", "extra"]), merged);
+    passed(&stop(&sb, &repo, "two"));
+    let squashed = commit_as(&sb, &repo, "d.rs", "Take the printer over", "two");
+    let reason = blocked(&stop(&sb, &repo, "two"));
+    assert!(
+        reason.contains(&squashed[..12]) && !reason.contains(&merged[..12]),
+        "{reason}"
+    );
+}
+
 /// A branch that starts from what the remote already holds is asked for its own commits only,
 /// although the remote has never seen the branch.
 #[test]
@@ -787,6 +932,7 @@ fn noting_a_commit_never_gets_in_its_way() {
     commit_as(&sb, &repo, "b.rs", "Add the lexer", "one");
     for args in [
         &["hook", "post-commit"][..],
+        &["hook", "post-merge", "0"],
         &["hook", "post-rewrite", "amend"],
         &["hook", "post-commit", "--nope"],
     ] {

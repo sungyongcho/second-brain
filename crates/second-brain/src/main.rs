@@ -175,14 +175,20 @@ enum HookAction {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         args: Vec<String>,
     },
+    /// Git's post-merge hook: notes which session made the merge. Says nothing, never fails.
+    PostMerge {
+        /// `1` for a squash merge, as Git passes it.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Git's post-rewrite hook: notes which commits an amend or a rebase replaced.
     PostRewrite {
         /// The command that rewrote them, as Git passes it.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Install the check's Git hooks (pre-push, post-commit, post-rewrite) into a registered
-    /// repository, never over an existing hook.
+    /// Install the check's Git hooks (pre-push, post-commit, post-merge, post-rewrite) into a
+    /// registered repository, never over an existing hook.
     Install {
         /// A directory inside the repository (default: the working directory).
         #[arg(long, value_name = "PATH")]
@@ -1689,13 +1695,13 @@ fn hook_stop(cli: &Cli, format: gate::StopFormat) -> ExitCode {
     ExitCode::from(code)
 }
 
-/// `post-commit`, or `post-rewrite` when `rewrote`: silent, and always a success.
-fn hook_note(cli: &Cli, rewrote: bool) -> ExitCode {
+/// `post-commit`, `post-merge` and `post-rewrite`: silent, and always a success.
+fn hook_note<'a>(cli: &Cli, told: impl FnOnce() -> gate::Told<'a>) -> ExitCode {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let lines = rewrote.then(|| hook_input().unwrap_or_default());
+        let told = told();
         let cwd = std::env::current_dir().unwrap_or_default();
         let caller = Caller::current(cli.session.as_deref());
-        gate::note(load_config(cli), &cwd, &caller, lines.as_deref());
+        gate::note(load_config(cli), &cwd, &caller, told);
     }));
     ExitCode::SUCCESS
 }
@@ -1769,6 +1775,7 @@ fn gate_asked(args: &[String]) -> bool {
                         | "stop"
                         | "pre-push"
                         | "post-commit"
+                        | "post-merge"
                         | "post-rewrite"
                         | "install"
                 )
@@ -1776,7 +1783,7 @@ fn gate_asked(args: &[String]) -> bool {
             .is_some_and(|name| {
                 matches!(
                     name.as_str(),
-                    "stop" | "pre-push" | "post-commit" | "post-rewrite"
+                    "stop" | "pre-push" | "post-commit" | "post-merge" | "post-rewrite"
                 )
             })
 }
@@ -1888,10 +1895,20 @@ fn main() -> ExitCode {
         } => return hook_pre_push(&cli, args.first().map(String::as_str)),
         Command::Hook {
             action: HookAction::PostCommit { .. },
-        } => return hook_note(&cli, false),
+        } => return hook_note(&cli, || gate::Told::Commit),
+        Command::Hook {
+            action: HookAction::PostMerge { args },
+        } => {
+            let squash = args.first().is_some_and(|arg| arg == "1");
+            return hook_note(&cli, || gate::Told::Merge { squash });
+        }
         Command::Hook {
             action: HookAction::PostRewrite { .. },
-        } => return hook_note(&cli, true),
+        } => {
+            let pairs = std::cell::OnceCell::new();
+            let read = || hook_input().unwrap_or_default();
+            return hook_note(&cli, || gate::Told::Rewrites(pairs.get_or_init(read)));
+        }
         Command::Doctor { t3, t3_root } => return doctor_command(&cli, *t3, t3_root.as_deref()),
         Command::AgentInstructions => {
             print!("{}", include_str!("agent-instructions.md"));

@@ -735,9 +735,13 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
         }
         use crate::gate::GitHook;
         let (state, hook) = git_hook_state(&root, GitHook::PrePush);
-        let [commit, rewrite] =
-            [GitHook::PostCommit, GitHook::PostRewrite].map(|hook| git_hook_state(&root, hook).0);
-        hooked += usize::from([state, commit, rewrite] == ["installed"; 3]);
+        let [commit, merge, rewrite] = [
+            GitHook::PostCommit,
+            GitHook::PostMerge,
+            GitHook::PostRewrite,
+        ]
+        .map(|hook| git_hook_state(&root, hook).0);
+        hooked += usize::from([state, commit, merge, rewrite] == ["installed"; 4]);
         let stop = if user_stop("claude-code") {
             "configured"
         } else if [".claude/settings.json", ".claude/settings.local.json"]
@@ -763,6 +767,7 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
             "registered": true,
             "pre_push_hook": state,
             "post_commit_hook": commit,
+            "post_merge_hook": merge,
             "post_rewrite_hook": rewrite,
             "hook": hook,
             "claude_code_stop_hook": stop,
@@ -1361,9 +1366,10 @@ pub fn render_text(report: &Json) -> String {
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!(
-                    "pre-push hook {}, commit hooks {}/{}; stop hook: {stops}",
+                    "pre-push hook {}, commit hooks {}/{}/{}; stop hook: {stops}",
                     r["pre_push_hook"].as_str().unwrap_or("?"),
                     r["post_commit_hook"].as_str().unwrap_or("?"),
+                    r["post_merge_hook"].as_str().unwrap_or("?"),
                     r["post_rewrite_hook"].as_str().unwrap_or("?"),
                 )
             } else if r["reason"] == "vault" {

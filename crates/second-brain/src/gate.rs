@@ -5,10 +5,10 @@
 //!   it made that nothing of its own acknowledges, in every work tree, once for each commit.
 //! - `second-brain hook pre-push`: Git's pre-push hook. It refuses a push that would add a
 //!   commit no record and no reason acknowledges and the remote does not hold.
-//! - `second-brain hook post-commit` and `post-rewrite`: Git's hooks that note which session made
-//!   a commit and which commit an amended or rebased one replaces ([`sb_core::record::author`]).
-//!   They say nothing and fail no commit.
-//! - `second-brain hook install`: writes these three hooks into a registered repository.
+//! - `second-brain hook post-commit`, `post-merge` and `post-rewrite`: Git's hooks that note which
+//!   session made a commit or a merge and which commit an amended or rebased one replaces
+//!   ([`sb_core::record::author`]). They say nothing and fail no commit.
+//! - `second-brain hook install`: writes these four hooks into a registered repository.
 //!
 //! A gate reads as `record status` reads: no lock, read-only databases, bounded Git calls. It
 //! never locks its owner out: outside a registered repository it is silent, and whatever goes
@@ -247,9 +247,8 @@ pub fn stop(
     if asked.count == 0 {
         return Verdict::Pass;
     }
-    let message = record::message(&located, &asked);
     if mode == GateMode::Warn {
-        return Verdict::Warn(message);
+        return Verdict::Warn(record::message(&located, &asked));
     }
     // Once for each commit in a session: one the session was asked for ends the turn.
     let session = session
@@ -260,13 +259,15 @@ pub fn stop(
     let new: Vec<String> = asked
         .commits
         .iter()
-        .map(|commit| commit_key(&located, commit))
-        .filter(|key| !refused_before(&file, key))
+        .filter(|commit| !refused_before(&file, &commit_key(&located, commit)))
+        .cloned()
         .collect();
     if new.is_empty() {
         return Verdict::Pass;
     }
-    match remember(&file, &new) {
+    let keys: Vec<String> = new.iter().map(|c| commit_key(&located, c)).collect();
+    let message = record::message(&located, &asked.only(&new));
+    match remember(&file, &keys) {
         Ok(()) => Verdict::Refuse(message),
         // Without the memory the same commit could be asked for again: let the turn end.
         Err(e) => did_not_run(
@@ -540,17 +541,24 @@ impl Invocation {
 pub enum GitHook {
     PrePush,
     PostCommit,
+    PostMerge,
     PostRewrite,
 }
 
 impl GitHook {
-    pub const ALL: [GitHook; 3] = [GitHook::PrePush, GitHook::PostCommit, GitHook::PostRewrite];
+    pub const ALL: [GitHook; 4] = [
+        GitHook::PrePush,
+        GitHook::PostCommit,
+        GitHook::PostMerge,
+        GitHook::PostRewrite,
+    ];
 
     /// The name of the hook, for Git and for `second-brain hook`.
     pub fn name(self) -> &'static str {
         match self {
             GitHook::PrePush => "pre-push",
             GitHook::PostCommit => "post-commit",
+            GitHook::PostMerge => "post-merge",
             GitHook::PostRewrite => "post-rewrite",
         }
     }
@@ -558,6 +566,7 @@ impl GitHook {
     fn notes(self) -> &'static str {
         match self {
             GitHook::PostRewrite => "which commit an amend or a rebase replaced",
+            GitHook::PostMerge => "which session made this merge",
             _ => "which session made this commit",
         }
     }
@@ -607,22 +616,32 @@ pub const OWN_HOOK: &str = "# second-brain record check";
 /// installed hook, and the line added to another hook, stop the push.
 pub const REFUSED: u8 = 1;
 
-/// `hook post-commit` and `hook post-rewrite`: `lines` is what Git wrote to the second one's
-/// standard input. A repository is noted whether or not a hub lists it now; what fails is left
-/// to the check, which then asks by checkout or at the push.
-pub fn note(config: Result<Config, Failure>, cwd: &Path, caller: &Caller, lines: Option<&str>) {
+/// What Git told one of the hooks that note a commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told<'a> {
+    /// `post-commit`: nothing but that `HEAD` moved.
+    Commit,
+    /// `post-merge`: whether the merge was a squash.
+    Merge { squash: bool },
+    /// `post-rewrite`: the pairs on its standard input.
+    Rewrites(&'a str),
+}
+
+/// `hook post-commit`, `hook post-merge` and `hook post-rewrite`. A repository is noted whether or
+/// not a hub lists it now; what fails is left to the check, which then asks by checkout or at the
+/// push.
+pub fn note(config: Result<Config, Failure>, cwd: &Path, caller: &Caller, told: Told<'_>) {
     let (Ok(config), Some(checkout)) = (config, git_root(cwd)) else {
         return;
     };
-    match lines {
-        Some(pairs) => {
-            let _ = author::note_rewrites(&config.state_path, &checkout, pairs);
+    let (state, until) = (&config.state_path, Instant::now() + GATE_BUDGET);
+    let _ = match told {
+        Told::Commit => author::note_commit(&[], state, &checkout, caller, until).is_ok(),
+        Told::Merge { squash } => {
+            author::note_merge(&[], state, &checkout, caller, squash, until).is_ok()
         }
-        None => {
-            let deadline = Instant::now() + GATE_BUDGET;
-            let _ = author::note_commit(&[], &config.state_path, &checkout, caller, deadline);
-        }
-    }
+        Told::Rewrites(pairs) => author::note_rewrites(&[], state, &checkout, pairs, until).is_ok(),
+    };
 }
 
 /// The directory Git runs hooks from in `checkout`: `core.hooksPath` when it is set, else the
@@ -696,7 +715,7 @@ fn install_one(hooks: &Path, hook: GitHook, invocation: &Invocation) -> Result<J
                 GitHook::PostRewrite =>
                     "Add the line to that hook before anything else reads standard input: it reads \
                      the rewritten commits from it.",
-                GitHook::PostCommit => "Add the line to that hook.",
+                GitHook::PostCommit | GitHook::PostMerge => "Add the line to that hook.",
             });
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

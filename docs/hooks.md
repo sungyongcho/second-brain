@@ -186,10 +186,11 @@ reason. `git push --no-verify` and a client without a stop hook go around it.
 registered repository it asks the session for **the commits it made itself**, in every work tree of
 the repository, that no record and no reason of its own acknowledges. What another session
 committed, edited or acknowledged is nothing to it: a session that made no commit is never asked,
-and one session's record never answers for another's commit. Uncommitted edits are work in hand and
-are not asked about.
+and a record of a session known to be another one does not answer for its commit. Uncommitted edits
+are work in hand and are not asked about.
 
-It asks **once for each commit** in a session, and never when the client says it is already
+It asks **once for each commit** in a session, naming only the commits it did not ask for before,
+and never when the client says it is already
 continuing because of a stop hook (`stop_hook_active`, or Antigravity's `continuationActive`), so a
 turn always ends. The message says that a turn with unfinished work may simply end again, without a
 reason: the push gate asks before the commit leaves the machine. A turn that did not end on its own
@@ -230,13 +231,18 @@ In `~/.claude/settings.json`, beside the session-start hook:
 
 ### Whose commit it is
 
-Git names the person behind a commit and no session, so two of the Git hooks that `hook install`
-writes take notes. `post-commit` notes each new commit with what identifies the session above it.
-`post-rewrite` notes which commit an amend or a rebase replaced: what was recorded stays recorded,
-and a session that rebases another's commit does not take it over. A commit from a person's own
-shell belongs to no session and is left to the push gate. The notes of a repository are one file
-under `<state_path>/authors/`, with the older half dropped past 1 MiB; both hooks say nothing and
-never fail a commit.
+Git names the person behind a commit and no session, so three of the Git hooks that `hook install`
+writes take notes. `post-commit` notes each new commit with what identifies the session above it,
+and `post-merge` does so for a merge, which Git commits without the first hook. `post-rewrite` notes
+which commit an amend or a rebase replaced: what was recorded stays recorded, and a session that
+rebases another's commit does not take it over. A commit made while a rebase stops is new work and
+is asked for. A commit from a person's own shell belongs to no session, and Git runs none of these
+hooks for one that `git am` applies: both are left to the push gate. The notes of a repository are
+one file under `<state_path>/authors/`, with the older half dropped past 1 MiB; the hooks say nothing
+and never fail a commit.
+
+Git drops the replaced version of a commit after some weeks. From then on a rewritten commit counts
+as recorded only when a record named exactly the version it replaced.
 
 A session is known by the innermost client above the process, which matters when one client runs
 another from its shell and the inner one inherits the variables of the outer:
@@ -249,8 +255,15 @@ another from its shell and the inner one inherits the variables of the outer:
 | Devin and others | nothing | `session_id`, which the shell does not know |
 
 Where the shell names no session, the client's outermost process stands for it, and
-`T3CODE_THREAD_ID` tells the threads of T3 Code apart. `SECOND_BRAIN_SESSION` in the environment of
-the client goes before all of them. Every part is kept as a digest.
+`T3CODE_THREAD_ID` tells the threads of T3 Code apart. Claude Code runs one session in a process and
+gives it a new id at `/clear`, which its running MCP servers do not learn: there the process decides
+before the ids. `SECOND_BRAIN_SESSION` in the environment of the client goes before all of them.
+Every part is kept as a digest.
+
+A process of Codex or Antigravity can hold several conversations, and the MCP server below it does
+not say which one it writes for. Such a write acknowledges the checkout it stands in and claims no
+commit in another work tree. When the stop gate then asks for one, `second-brain record skip` in
+that work tree, from the client's shell, answers it.
 
 A repository without these notes, because `hook install` never ran in it, is asked about as a
 checkout: any session that ends a turn there is asked for its unrecorded commits, whoever made them,
@@ -270,8 +283,8 @@ is new there. A linked work tree pushes as its repository. Outside a registered 
 second-brain hook install [--repo <path>]
 ```
 
-writes the check's three Git hooks (`pre-push`, `post-commit`, `post-rewrite`) into a registered
-repository, in the directory Git runs hooks from (so `core.hooksPath` is honoured), and lists each
+writes the check's four Git hooks (`pre-push`, `post-commit`, `post-merge`, `post-rewrite`) into a
+registered repository, in the directory Git runs hooks from (so `core.hooksPath` is honoured), and lists each
 under `hooks`. It never overwrites a hook somebody else wrote: it answers `hook_exists` with the
 line to add to it, installs the others all the same, and says `already_installed` when that hook
 runs the check already. Each script runs the binary that installed it, by its absolute path, with the

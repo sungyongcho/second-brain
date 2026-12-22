@@ -1,13 +1,15 @@
 //! Which session made a commit, and which one acknowledged it.
 //!
-//! Git names the person behind a commit, never the agent session. Two hooks that `second-brain
+//! Git names the person behind a commit, never the agent session. Three hooks that `second-brain
 //! hook install` writes fill the gap: `post-commit` notes each new commit with what identifies the
-//! session that made it, and `post-rewrite` notes which commit an amended or rebased one replaces.
-//! A write that acknowledges a commit notes itself too. The notes of one repository, all its work
-//! trees together, are the lines of one file under `<state_path>/authors/`.
+//! session that made it, `post-merge` does so for a merge, which Git commits without the first
+//! hook, and `post-rewrite` notes which commit an amended or rebased one replaces. No hook says
+//! who applied a commit with `git am`. A write that acknowledges a commit notes itself too. The
+//! notes of one repository, all its work trees together, are the lines of one file under
+//! `<state_path>/authors/`.
 //!
-//! With them the stop gate asks a session for its own commits and for no other's, and one
-//! session's record never answers for another's commit. They are a local aid: the acknowledgement
+//! With them the stop gate asks a session for its own commits and for no other's, and a record
+//! claims no commit that is not surely its writer's. They are a local aid: the acknowledgement
 //! itself is the trailer in the Vault, and a repository without notes is judged by checkout.
 //!
 //! A session is known by three things, each kept as a digest ([`Caller`]). A client started from
@@ -44,46 +46,50 @@ const MAX_OWN: usize = 200;
 /// The most unacknowledged commits one look at a repository lists.
 pub(super) const WALKED: usize = 2_000;
 
-/// A client whose sessions can be told apart: its process names, and the variables its shell
-/// carries, the one that also names a subagent's root first.
+/// A client whose sessions can be told apart: its process names, the variables its shell carries,
+/// the one that also names a subagent's root first, and whether one process of it can hold several
+/// sessions.
 struct Client {
     processes: &'static [&'static str],
     variables: &'static [&'static str],
+    shared: bool,
+}
+
+/// A client whose shell names no session: the process tells its sessions apart.
+const fn unnamed(processes: &'static [&'static str]) -> Client {
+    Client {
+        processes,
+        variables: &[],
+        shared: false,
+    }
 }
 
 const CLIENTS: &[Client] = &[
+    // One session in a process. `/clear` gives it a new id, which its shells carry from then on
+    // and its running servers do not.
     Client {
         processes: &["claude"],
         variables: &["CLAUDE_CODE_SESSION_ID"],
+        shared: false,
     },
     Client {
         processes: &["codex"],
         variables: &["CODEX_THREAD_ID", "CODEX_SESSION_ID"],
+        shared: true,
     },
+    // Its servers carry no variable, and one process of the app holds every conversation.
     Client {
         processes: &["agy", "language_server"],
         variables: &[
             "ANTIGRAVITY_ROOT_CONVERSATION_ID",
             "ANTIGRAVITY_CONVERSATION_ID",
         ],
+        shared: true,
     },
-    // Its shell names no session: the process tells its sessions apart.
-    Client {
-        processes: &["devin"],
-        variables: &[],
-    },
-    Client {
-        processes: &["opencode"],
-        variables: &[],
-    },
-    Client {
-        processes: &["cursor-agent"],
-        variables: &[],
-    },
-    Client {
-        processes: &["grok"],
-        variables: &[],
-    },
+    unnamed(&["devin"]),
+    unnamed(&["opencode"]),
+    unnamed(&["cursor-agent"]),
+    unnamed(&["grok"]),
 ];
 
 /// The variable T3 Code gives every process of a thread.
@@ -98,6 +104,9 @@ pub struct Caller {
     /// The outermost process of that client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<String>,
+    /// Whether that process can hold several sessions, so that it does not tell them apart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
     /// The T3 Code thread that started the client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
@@ -147,6 +156,7 @@ impl Caller {
             Some((client, top)) => {
                 if let (Some(boot), Some(start)) = (proc.boot_id(), proc.start_time(top)) {
                     caller.process = Some(digest("process", &format!("{boot}:{top}:{start}")));
+                    caller.shared = client.shared;
                 }
                 first(client)
             }
@@ -162,7 +172,7 @@ impl Caller {
     }
 
     /// The session above this process. `explicit` is `--session`; it and `SECOND_BRAIN_SESSION`
-    /// name the session over anything the client says.
+    /// name the session over anything the client says, its process included.
     pub fn current(explicit: Option<&str>) -> Caller {
         // SAFETY: getppid has no preconditions.
         let parent = i64::from(unsafe { libc::getppid() });
@@ -172,7 +182,10 @@ impl Caller {
             .map(str::to_owned)
             .or_else(|| env("SECOND_BRAIN_SESSION").filter(|id| !id.is_empty()))
         {
-            Some(id) => caller.named(&id),
+            Some(id) => Caller {
+                shared: true,
+                ..caller.named(&id)
+            },
             None => caller,
         }
     }
@@ -185,17 +198,21 @@ impl Caller {
 
     /// Whether two processes belong to one session; `None` when nothing tells.
     pub fn same(&self, other: &Caller) -> Option<bool> {
-        if let (Some(a), Some(b)) = (&self.client, &other.client) {
-            return Some(a == b);
+        let equal = |a: &Option<String>, b: &Option<String>| Some(a.as_ref()? == b.as_ref()?);
+        let process = equal(&self.process, &other.process);
+        if process == Some(true) && !self.shared && !other.shared {
+            return Some(true);
         }
-        let threads = self.thread.as_ref().zip(other.thread.as_ref());
-        if threads.is_some_and(|(a, b)| a != b) {
-            return Some(false);
+        if let Some(same) = equal(&self.client, &other.client) {
+            return Some(same);
         }
-        if let (Some(a), Some(b)) = (&self.process, &other.process) {
-            return Some(a == b);
+        match (equal(&self.thread, &other.thread), process) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), _) => Some(true),
+            // One of the two names its session, and the process they share can hold others.
+            (None, Some(true)) if self.client.is_some() || other.client.is_some() => None,
+            (None, same) => same,
         }
-        threads.map(|_| true)
     }
 }
 
@@ -272,6 +289,28 @@ fn append(state_path: &Path, checkout: &Path, notes: &[Note]) -> io::Result<()> 
         .write_all(lines.as_bytes())
 }
 
+/// The commit `HEAD` names in a checkout with its parents, and what put it there, as the reflog
+/// says it: `commit: <subject>`, `rebase (pick): <subject>`, `merge main: Fast-forward`. `None`
+/// without a reflog.
+fn last_move(
+    env: &GitEnv,
+    checkout: &Path,
+    deadline: Instant,
+) -> Result<Option<(String, usize, String)>, ProbeError> {
+    let args = ["log", "-g", "-1", "--format=%H%x00%P%x00%gs", "HEAD"];
+    let out = probe::git(env, checkout, &args, None, deadline)?;
+    let text = String::from_utf8_lossy(&out);
+    let mut fields = text.trim_end_matches('\n').splitn(3, '\0');
+    Ok(match (fields.next(), fields.next(), fields.next()) {
+        (Some(commit), Some(parents), Some(how)) if is_commit_id(commit) => Some((
+            commit.to_owned(),
+            parents.split_whitespace().count(),
+            how.to_owned(),
+        )),
+        _ => None,
+    })
+}
+
 /// Whether a rebase is under way in a checkout: `post-commit` runs for every commit it copies.
 fn rebasing(checkout: &Path) -> bool {
     fs_git_dirs(checkout).is_some_and(|(git_dir, _)| {
@@ -282,7 +321,7 @@ fn rebasing(checkout: &Path) -> bool {
 }
 
 /// `post-commit`: notes that `by` made the commit `HEAD` names. A commit a rebase copies is left
-/// to `post-rewrite`, which knows the original.
+/// to `post-rewrite`, which knows the original; one made by hand while the rebase stops is new.
 pub fn note_commit(
     env: &GitEnv,
     state_path: &Path,
@@ -290,12 +329,18 @@ pub fn note_commit(
     by: &Caller,
     deadline: Instant,
 ) -> Result<(), ProbeError> {
-    if rebasing(checkout) {
+    if rebasing(checkout)
+        && last_move(env, checkout, deadline)?.is_none_or(|(_, _, how)| how.starts_with("rebase"))
+    {
         return Ok(());
     }
     let Some(commit) = probe::head(env, checkout, deadline)? else {
         return Ok(());
     };
+    made(state_path, checkout, commit, by)
+}
+
+fn made(state_path: &Path, checkout: &Path, commit: String, by: &Caller) -> Result<(), ProbeError> {
     let note = Note::Made {
         commit,
         by: by.clone(),
@@ -304,15 +349,55 @@ pub fn note_commit(
     append(state_path, checkout, &[note]).map_err(|e| ProbeError::Invalid(e.to_string()))
 }
 
+/// `post-merge`: notes that `by` made the merge `HEAD` names. A fast-forward makes no commit, and
+/// a squash leaves its commit to `post-commit`.
+pub fn note_merge(
+    env: &GitEnv,
+    state_path: &Path,
+    checkout: &Path,
+    by: &Caller,
+    squash: bool,
+    deadline: Instant,
+) -> Result<(), ProbeError> {
+    match last_move(env, checkout, deadline)? {
+        Some((commit, parents, how))
+            if !squash && parents > 1 && !how.contains(": Fast-forward") =>
+        {
+            made(state_path, checkout, commit, by)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// `post-rewrite`: notes which commits an amend or a rebase replaced. `pairs` is what Git writes
-/// to the hook: `<old> <new>` on each line, perhaps with more after them.
-pub fn note_rewrites(state_path: &Path, checkout: &Path, pairs: &str) -> io::Result<()> {
+/// to the hook: `<old> <new>` on each line, perhaps with more after them. A commit made while a
+/// rebase stops is paired with the one it stopped at, on which it stands: that is no replacement.
+pub fn note_rewrites(
+    env: &GitEnv,
+    state_path: &Path,
+    checkout: &Path,
+    pairs: &str,
+    deadline: Instant,
+) -> io::Result<()> {
+    let authors = Authors::load(state_path, checkout);
+    let stands_on = |commit: &str, earlier: &str| {
+        let args = ["rev-list", "-n", "1", earlier, &format!("^{commit}")];
+        probe::git(env, checkout, &args, None, deadline)
+            .is_ok_and(|out| out.trim_ascii().is_empty())
+    };
     let notes: Vec<Note> = pairs
         .lines()
         .filter_map(|line| {
             let mut ids = line.split_whitespace();
             let (from, commit) = (ids.next()?, ids.next()?);
-            (is_commit_id(from) && is_commit_id(commit) && from != commit).then(|| Note::Rewrote {
+            let valid = is_commit_id(from) && is_commit_id(commit) && from != commit;
+            let builds = || {
+                let mut earlier = authors.later(from);
+                earlier.insert(from);
+                earlier.remove(commit);
+                earlier.iter().any(|v| stands_on(commit, v))
+            };
+            (valid && !builds()).then(|| Note::Rewrote {
                 from: from.to_owned(),
                 commit: commit.to_owned(),
             })
@@ -409,6 +494,20 @@ impl Authors {
         })
     }
 
+    /// The commits known to have replaced `commit`, one after the other.
+    fn later<'a>(&'a self, commit: &str) -> BTreeSet<&'a str> {
+        let mut found = BTreeSet::new();
+        let mut next: Vec<&str> = vec![commit];
+        while let Some(this) = next.pop() {
+            for (new, old) in &self.replaced {
+                if old == this && found.insert(new.as_str()) {
+                    next.push(new);
+                }
+            }
+        }
+        found
+    }
+
     /// The session that made a commit: the one that made its oldest known version, so that
     /// amending or rebasing another session's commit does not take it over.
     fn maker(&self, commit: &str) -> Option<&Caller> {
@@ -432,7 +531,8 @@ impl Authors {
     }
 
     /// The rewritten commits among `commits` whose earlier version one of `acknowledged` covers:
-    /// what was recorded stays recorded through an amend or a rebase.
+    /// what was recorded stays recorded through an amend or a rebase. Of a version Git no longer
+    /// has nothing is known but whether it was acknowledged itself.
     pub fn settled(
         &self,
         env: &GitEnv,
@@ -448,13 +548,31 @@ impl Authors {
         if earlier.is_empty() || acknowledged.is_empty() {
             return Ok(BTreeSet::new());
         }
-        // Those the acknowledged commits do not reach are listed; the others are covered.
-        let tips: Vec<String> = earlier.iter().map(|c| (*c).to_owned()).collect();
-        let open = reachable(env, checkout, &tips, acknowledged, deadline)?;
-        let open: BTreeSet<&str> = open.iter().map(|line| line.commit.as_str()).collect();
+        // Those Git has and the acknowledged commits do not reach are listed; the others it has
+        // are covered.
+        let (mut covered, asked): (BTreeSet<&str>, Vec<&str>) = {
+            let (own, rest): (Vec<&str>, Vec<&str>) =
+                earlier.iter().partition(|c| acknowledged.contains(**c));
+            (own.into_iter().collect(), rest)
+        };
+        if !asked.is_empty() {
+            let there = existing(env, checkout, &asked, deadline)?;
+            let tips: Vec<String> = there.iter().cloned().collect();
+            let open = if tips.is_empty() {
+                Vec::new()
+            } else {
+                reachable(env, checkout, &tips, acknowledged, deadline)?
+            };
+            let open: BTreeSet<&str> = open.iter().map(|line| line.commit.as_str()).collect();
+            covered.extend(
+                asked
+                    .into_iter()
+                    .filter(|c| there.contains(*c) && !open.contains(c)),
+            );
+        }
         Ok(commits
             .iter()
-            .filter(|commit| self.versions(commit).skip(1).any(|v| !open.contains(v)))
+            .filter(|commit| self.versions(commit).skip(1).any(|v| covered.contains(v)))
             .cloned()
             .collect())
     }
@@ -508,6 +626,23 @@ impl Authors {
             .map(str::to_owned)
             .collect())
     }
+}
+
+/// Those of `commits` the repository still has: a replaced commit is pruned after some weeks.
+fn existing(
+    env: &GitEnv,
+    checkout: &Path,
+    commits: &[&str],
+    deadline: Instant,
+) -> Result<BTreeSet<String>, ProbeError> {
+    let input = commits.join("\n") + "\n";
+    let args = ["cat-file", "--batch-check=%(objectname) %(objecttype)"];
+    let out = probe::git(env, checkout, &args, Some(input.as_bytes()), deadline)?;
+    Ok(String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|line| line.strip_suffix(" commit"))
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The newest [`WALKED`] commits reachable from `tips` (every ref and the `HEAD` of every work tree
@@ -626,6 +761,50 @@ mod tests {
         assert_eq!(person.same(&hook), None);
     }
 
+    /// A process that holds several conversations does not say whose a commit is when only one
+    /// side names its conversation. One that holds a single session says so whatever id the
+    /// session has by now.
+    #[test]
+    fn a_shared_process_does_not_name_the_session() {
+        let (_dir, source) = proc(&[
+            (20, 1, "language_server"),
+            (21, 20, "bash"),
+            (30, 1, "claude"),
+            (31, 30, "zsh"),
+        ]);
+        let shell = |id: &str| caller(&source, 21, &[("ANTIGRAVITY_CONVERSATION_ID", id)]);
+        let server = caller(&source, 20, &[]);
+        assert!(server.process == shell("one").process && server.client.is_none());
+        assert_eq!(shell("one").same(&shell("two")), Some(false));
+        assert_eq!(server.same(&shell("one")), None);
+        // Within one thread of T3 Code they are one conversation.
+        let thread = ("T3CODE_THREAD_ID", "t-1");
+        let shell = caller(
+            &source,
+            21,
+            &[("ANTIGRAVITY_CONVERSATION_ID", "one"), thread],
+        );
+        assert_eq!(caller(&source, 20, &[thread]).same(&shell), Some(true));
+
+        // The server started before `/clear`, the shell after it.
+        let session = |pid, id: &str| caller(&source, pid, &[("CLAUDE_CODE_SESSION_ID", id)]);
+        assert_eq!(session(30, "old").same(&session(31, "new")), Some(true));
+        // Another process with the same id is the session resumed.
+        let resumed = Caller {
+            process: Some("another".into()),
+            ..session(31, "old")
+        };
+        assert_eq!(resumed.same(&session(30, "old")), Some(true));
+        assert_eq!(resumed.same(&session(30, "new")), Some(false));
+        // Whoever names the sessions itself tells them apart within one process.
+        let told = |id: &str| Caller {
+            shared: true,
+            ..session(31, "old").named(id)
+        };
+        assert_eq!(told("a").same(&told("b")), Some(false));
+        assert_eq!(told("a").same(&session(31, "old")), Some(false));
+    }
+
     /// Without process facts one client's variable still names the session; two do not say which
     /// client is the inner one.
     #[test]
@@ -659,9 +838,12 @@ mod tests {
             ["a3", "a2", "a1"]
         );
         assert!(authors.maker("b1").is_none());
+        assert_eq!(authors.later("a1"), BTreeSet::from(["a2", "a3"]));
+        assert!(authors.later("a3").is_empty());
         // A circle ends.
         authors.replaced.insert("a1".into(), "a3".into());
         assert!(authors.versions("a3").count() <= 4);
+        assert_eq!(authors.later("a1").len(), 3);
     }
 
     #[test]

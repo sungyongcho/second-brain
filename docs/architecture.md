@@ -279,16 +279,21 @@ either side holds nothing against the checkout). That is the checkout's standing
 status` shows; the push gate judges commits alone.
 
 **Whose commit.** `<state_path>/authors/<repository>.jsonl` holds one line for each note:
-`made` (a commit and its session, from `post-commit`), `rewrote` (a commit and the one it replaced,
-from `post-rewrite`) and `acknowledged` (a commit, the Vault commit that acknowledges it and the
-session that wrote it, from the write itself). The name is the digest of the Git common directory,
-so all work trees share it. A session is a digest of the client's session id, of the client's
-outermost process (boot id, pid and start time, from `/proc`) and of the T3 Code thread; two are one
-session when their ids agree, and without an id on both sides when neither the threads differ nor
-the processes. The commits a session owes are those it made, that a ref or a work tree still holds,
-that no counting acknowledgement reaches and that replaced none it reaches. An acknowledgement
-counts for a session when it made it or when nobody is known to have. The file is a local aid:
-without it the stop gate judges the checkout, and the trailer stays the record.
+`made` (a commit and its session, from `post-commit` and `post-merge`), `rewrote` (a commit and the
+one it replaced, from `post-rewrite`) and `acknowledged` (a commit, the Vault commit that
+acknowledges it and the session that wrote it, from the write itself). The name is the digest of the
+Git common directory, so all work trees share it. Git also pairs a commit made while a rebase stops
+with the commit it stopped at; `rewrote` leaves out a pair whose new commit stands on the old one or
+on what replaced that.
+
+A session is a digest of the client's session id, of the client's outermost process (boot id, pid
+and start time, from `/proc`) and of the T3 Code thread. Two are one session when a process that
+holds one session at a time is the same, else when their ids agree, else when neither the threads
+nor the processes differ. A process that can hold several sessions says nothing when only one of the
+two names its own. The commits a session owes are those surely its own, that a ref or a work tree
+still holds, that no counting acknowledgement reaches and that replaced none it reaches. An
+acknowledgement counts for a session unless another one is known to have made it. The file is a
+local aid: without it the stop gate judges the checkout, and the trailer stays the record.
 
 **How a gate reads.** `hook stop`, `hook pre-push` and `record status` take no lock. They read
 the hubs from a read-only `search.sqlite` and the acknowledgements from a read-only

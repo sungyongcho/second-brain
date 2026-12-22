@@ -512,6 +512,45 @@ fn a_writer_in_a_linked_work_tree_acknowledges_that_work_tree() {
     assert!(!b.standing(&app, &app).recorded);
 }
 
+/// One process of a client can serve several conversations, and its server does not say which it
+/// writes for. Its record then answers for the checkout it stands in and claims nothing in
+/// another; a writer that names its conversation claims that conversation's commits.
+#[test]
+fn a_writer_that_names_no_session_claims_nothing_elsewhere() {
+    let b = Bench::new();
+    let app = b.repo("app");
+    committed(&b.claim("req-claim", &[&app]));
+    let side = b.dir("side");
+    let to = side.to_str().unwrap();
+    b.git(&app, &["worktree", "add", "-q", "-b", "side", to]);
+    let state = b.fx.options().state_path;
+    let conversation = |id: Option<&str>| Caller {
+        client: id.map(str::to_owned),
+        process: Some("the app".into()),
+        shared: true,
+        thread: None,
+    };
+    let made = |dir: &Path, file: &str, id: &str| {
+        let commit = b.work_on(dir, file, file);
+        let by = conversation(Some(id));
+        sb_core::record::author::note_commit(&b.env(), &state, dir, &by, Bench::soon()).unwrap();
+        commit
+    };
+    let one = made(&app, "one.rs", "one");
+    let two = made(&side, "two.rs", "two");
+    let write = |id: &str, dir: Option<&Path>, by: Caller| {
+        let path = format!("Projects/acme-api/{id}.md");
+        let req = request(id, vec![put(&path, None, &note(id, "A record of work."))]);
+        let who = SessionIdentity::persistent("test-session");
+        let ctx = TurnContext::from_workdir(who, dir.map(Path::to_owned), by);
+        committed(&b.fx.core().write(&req, &ctx).unwrap());
+        let named = b.acknowledged();
+        named.into_iter().map(|a| a.commit).collect::<Vec<_>>()
+    };
+    assert_eq!(write("log-one", Some(&app), conversation(None)), [one]);
+    assert_eq!(write("log-two", None, conversation(Some("two"))), [two]);
+}
+
 #[test]
 fn an_approved_proposal_acknowledges_nothing() {
     let b = Bench::new();

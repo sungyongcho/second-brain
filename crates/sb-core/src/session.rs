@@ -27,6 +27,16 @@ pub const UNKNOWN_BOOT: &str = "unknown";
 /// The longest accepted session id.
 pub const MAX_SESSION_CHARS: usize = 256;
 
+/// The variable T3 Code gives every agent of a thread, and since its nightly of 2026-12-22 the
+/// terminals a person opens in that thread too.
+pub const T3_THREAD: &str = "T3CODE_THREAD_ID";
+
+/// Whether this is a terminal of T3 Code, where a person types. It names itself as the terminal
+/// program there and in no shell of an agent it starts.
+pub fn in_t3_terminal(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    env("TERM_PROGRAM").is_some_and(|name| name == "t3code")
+}
+
 /// Who writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionIdentity {

@@ -67,7 +67,8 @@ pub const NOT_NEEDED_NEXT_STEP: &str = "Use write directly.";
 /// - `ANTIGRAVITY_AGENT`, `ANTIGRAVITY_CONVERSATION_ID`: Antigravity, whose command tool runs in
 ///   a terminal, so that nothing else tells it from the owner.
 /// - `CURSOR_AGENT`: Cursor.
-/// - `T3CODE_THREAD_ID`: every agent T3 Code starts. Its own terminals drop the variable.
+/// - `T3CODE_THREAD_ID`: every agent T3 Code starts. Its own terminals can carry it too, and there
+///   it marks nobody ([`session::in_t3_terminal`]).
 /// - `CI` and `SECOND_BRAIN_AUDIT`: a build job and an audit's provider.
 pub const AGENT_MARKERS: [&str; 11] = [
     "AI_AGENT",
@@ -78,7 +79,7 @@ pub const AGENT_MARKERS: [&str; 11] = [
     "ANTIGRAVITY_AGENT",
     "ANTIGRAVITY_CONVERSATION_ID",
     "CURSOR_AGENT",
-    "T3CODE_THREAD_ID",
+    session::T3_THREAD,
     "CI",
     "SECOND_BRAIN_AUDIT",
 ];
@@ -104,7 +105,11 @@ pub fn confirmation_matches(typed: &str, id: &str) -> bool {
 
 /// The first coding-agent marker set in the environment.
 pub fn agent_marker(env: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+    let person = session::in_t3_terminal(env);
     AGENT_MARKERS.into_iter().find(|name| {
+        if person && *name == session::T3_THREAD {
+            return false;
+        }
         env(name).is_some_and(|v| {
             let v = v.trim();
             !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false")

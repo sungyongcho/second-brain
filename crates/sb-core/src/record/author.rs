@@ -92,9 +92,6 @@ const CLIENTS: &[Client] = &[
     unnamed(&["grok"]),
 ];
 
-/// The variable T3 Code gives every process of a thread.
-const THREAD: &str = "T3CODE_THREAD_ID";
-
 /// What identifies the session a process belongs to; all of it unknown for a person's own shell.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Caller {
@@ -107,7 +104,7 @@ pub struct Caller {
     /// Whether that process can hold several sessions, so that it does not tell them apart.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
-    /// The T3 Code thread that started the client.
+    /// The T3 Code thread that started the client; unknown in a terminal T3 Code opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
 }
@@ -128,7 +125,9 @@ impl Caller {
     pub fn resolve(env: &dyn Fn(&str) -> Option<String>, proc: &ProcSource, pid: i64) -> Caller {
         let set = |name: &str| env(name).filter(|v| !v.is_empty());
         let mut caller = Caller {
-            thread: set(THREAD).map(|id| digest("thread", &id)),
+            thread: set(session::T3_THREAD)
+                .filter(|_| !session::in_t3_terminal(env))
+                .map(|id| digest("thread", &id)),
             ..Caller::default()
         };
         let mut inner: Option<(&Client, i64)> = None;
@@ -759,6 +758,9 @@ mod tests {
         let person = caller(&source, 51, &[]);
         assert_eq!(person, Caller::default());
         assert_eq!(person.same(&hook), None);
+        // Nor does the shell of a terminal T3 Code opened in the agent's thread.
+        let typed = [("T3CODE_THREAD_ID", "t-1"), ("TERM_PROGRAM", "t3code")];
+        assert_eq!(caller(&source, 51, &typed), Caller::default());
     }
 
     /// A process that holds several conversations does not say whose a commit is when only one

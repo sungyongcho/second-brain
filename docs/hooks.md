@@ -255,10 +255,11 @@ another from its shell and the inner one inherits the variables of the outer:
 | Devin and others | nothing | `session_id`, which the shell does not know |
 
 Where the shell names no session, the client's outermost process stands for it, and
-`T3CODE_THREAD_ID` tells the threads of T3 Code apart. Claude Code runs one session in a process and
-gives it a new id at `/clear`, which its running MCP servers do not learn: there the process decides
-before the ids. `SECOND_BRAIN_SESSION` in the environment of the client goes before all of them.
-Every part is kept as a digest.
+`T3CODE_THREAD_ID` tells the threads of T3 Code apart. A terminal you open in T3 Code can carry the
+variable of its thread as well; what you do there belongs to no session. Claude Code runs one
+session in a process and gives it a new id at `/clear`, which its running MCP servers do not learn:
+there the process decides before the ids. `SECOND_BRAIN_SESSION` in the environment of the client
+goes before all of them. Every part is kept as a digest.
 
 A process of Codex or Antigravity can hold several conversations, and the MCP server below it does
 not say which one it writes for. Such a write acknowledges the checkout it stands in and claims no

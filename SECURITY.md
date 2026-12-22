@@ -54,9 +54,10 @@ By default, `approve`, `reject` and `ui` refuse `human_presence_required` unless
 standard output are an interactive terminal and none of these coding-agent environment markers
 is set: `AI_AGENT` (Claude Code, Devin), `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`,
 `CODEX_CI`, `ANTIGRAVITY_AGENT`, `ANTIGRAVITY_CONVERSATION_ID`, `CURSOR_AGENT`, `T3CODE_THREAD_ID`
-(every agent T3 Code starts, not its own terminals), `CI`, `SECOND_BRAIN_AUDIT`. The names were read
-in the shell of each client's command tool and are held in a test: some of those shells are
-terminals, so that only a marker tells the agent from the owner. `approve <id>` also asks the operator to type the proposal id (or its first
+(every agent T3 Code starts), `CI`, `SECOND_BRAIN_AUDIT`. T3 Code's own terminals can carry
+`T3CODE_THREAD_ID` too; there, where `TERM_PROGRAM` is `t3code`, it does not count and the other
+names do. The names were read in the shell of each client's command tool and are held in a test:
+some of those shells are terminals, so that only a marker tells the agent from the owner. `approve <id>` also asks the operator to type the proposal id (or its first
 twelve characters) before it commits. Bulk approval asks for the displayed queue count. Every approved commit carries `Approved: tty` or
 `Approved: ui` and `Proposal-Id` trailers, and `second-brain status` lists Core commits whose
 trailers disagree.

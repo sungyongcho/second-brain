@@ -104,6 +104,15 @@ const CLIENTS: &[Client] = &[
     },
 ];
 
+/// A terminal the owner opens in a thread of T3 Code (0.1.18-nightly.20261222), read there on
+/// 2026-12-22: it carries the thread's variable like the agent, and names T3 Code as the terminal,
+/// which no shell of an agent does.
+const T3_TERMINAL: &[(&str, &str)] = &[
+    ("CLAUDE_AGENT_SDK_VERSION", "0.3.1"),
+    ("T3CODE_THREAD_ID", "4127a5c3"),
+    ("TERM_PROGRAM", "t3code"),
+];
+
 /// What the owner's own terminal and desktop session carry, though a name here looks alike.
 const OWNER: &[&str] = &[
     "GPG_AGENT_INFO",
@@ -171,13 +180,36 @@ fn every_client_is_recognised_at_a_terminal() {
     assert_eq!(listed["proposals"][0]["state"], "pending");
 }
 
-/// The owner's terminal is not one of them: it is asked for the proposal id, and approves.
+/// An agent the owner starts in a terminal of T3 Code is recognised by its own marker.
 #[test]
-fn the_owner_still_approves_at_a_terminal() {
+fn an_agent_in_a_t3_terminal_is_recognised() {
     let sb = pending();
     let mut cmd = sb.cmd();
     cmd.args(["approve", "req-guard"])
-        .envs(OWNER.iter().map(|n| (*n, "x")));
+        .envs(T3_TERMINAL.iter().copied())
+        .env("CODEX_THREAD_ID", "x");
+    let mut tty = spawn_pty(cmd);
+    let seen = tty.read_until("human_presence_required", Duration::from_secs(20));
+    assert!(!tty.child.wait().unwrap().success());
+    assert!(seen.contains("CODEX_THREAD_ID"), "{seen}");
+}
+
+/// The owner's terminal is not one of them: it is asked for the proposal id, and approves.
+#[test]
+fn the_owner_still_approves_at_a_terminal() {
+    let desktop: Vec<_> = OWNER.iter().map(|name| (*name, "x")).collect();
+    approves_at_a_terminal(&desktop);
+}
+
+#[test]
+fn the_owner_approves_in_a_terminal_of_t3_code() {
+    approves_at_a_terminal(T3_TERMINAL);
+}
+
+fn approves_at_a_terminal(env: &[(&str, &str)]) {
+    let sb = pending();
+    let mut cmd = sb.cmd();
+    cmd.args(["approve", "req-guard"]).envs(env.iter().copied());
     let mut tty = spawn_pty(cmd);
     let asked = tty.read_until("to approve it: ", Duration::from_secs(20));
     assert!(asked.contains("Type the proposal id"), "{asked}");

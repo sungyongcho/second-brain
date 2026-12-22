@@ -835,6 +835,9 @@ impl Server {
     }
 
     fn client(&self) -> Client {
+        if self.ctx.audit_mode {
+            return Client::Audit;
+        }
         if self.fixed_client {
             return self.ctx.client;
         }
@@ -904,7 +907,10 @@ impl Server {
                 self.ctx.transport,
                 self.client(),
                 tool.name,
-                matches!(outcome, Ok(Output::Done(_))),
+                &match &outcome {
+                    Ok(output) => output.outcome(),
+                    Err(failure) => failure.outcome(),
+                },
                 began.elapsed(),
             );
         }

@@ -162,11 +162,43 @@ rule: a refusal whose session or process is gone, or that outlived `followup_ttl
 open work. Where a process cannot be inspected (macOS has no `/proc`), a refusal without a
 session id ends only by its age.
 
+`attention` lists what keeps the Vault from being called operational, one sentence each: a write
+that was interrupted and waits for `recover`, an index that is missing or behind, a health error, a
+Core commit of the last 90 days whose trailers do not say how the owner approved it
+(`approval_anomalies`), or, where a timer runs audits, more than two days without a finished
+scheduled one (`audits`). The viewer shows **Operational** only while the list is empty. Commits of
+the owner's own after the last write are ordinary: the next write settles them.
+
+`usage` counts the calls of the last 7 and 30 days. A lookup that found nothing counts as answered
+and again as `empty`; a refusal that Second Brain intends (a stale revision, a gate, a judged
+document) counts as `refused`, and a failure as `errors`. `outcomes_7d` gives them by tool and code.
+One query of `metrics.sqlite` answers the same for any window:
+
+```sql
+SELECT client = 'audit' AS audit, tool, outcome, code, sum(calls)
+FROM calls WHERE day > date('now', '-7 days') GROUP BY 1, 2, 3, 4;
+```
+
 In `--json status`, use `index.index_epoch` together with `index.index_generation`
 to identify the index, not just the commit: a rebuild starts a new epoch. Check
 `index.refreshed` to see whether this read updated it. When `health.available` is
 true, `health.uncommitted_documents` counts uncommitted document findings across
 the report, not just the examples shown on the dashboard.
+
+## Health
+
+Errors are what the Vault must not keep; advisories are hints. Health reads structure, links, dates
+and states, not whether a statement is true, so a report without an error says `no structural
+errors` in `verdict`. `never_checked` counts, by area, the current notes and account pages that carry
+no `verified` day; `Life` is left out. Two advisories point at statements that need someone:
+
+- `date_passed`: a document whose properties name its own day, `next_renewal` or `expires_at`, is due
+  the day after it, unless its `status` is `ended`, `expired`, `cancelled` or `closed`. Such a document
+  is not judged by the age of its check; every other one is, after `verified_days` (`stale_verified`).
+- `refused_fix`: what a scheduled audit found wrong and could not correct, with the rule that refused
+  its fix. It ends when the line is corrected in the note, or with `audit dismiss`.
+
+[health.md](health.md) describes the viewer's page of findings.
 
 ## Document size
 
@@ -596,7 +628,8 @@ error, not an empty answer), and `history --limit` runs from 1 to 1,000.
 
 `--client <name>` labels calls in `metrics.sqlite` (normalized to `claude-code`, `codex`,
 `antigravity`, `devin`, `cursor`, `grok`, `opencode`, `cli`, `ui` or `unknown`; `mcp` otherwise
-takes the client's `clientInfo.name`).
+takes the client's `clientInfo.name`). The calls of an audit's provider count as `audit`, whichever
+client it is.
 
 ## Configuration
 

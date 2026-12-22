@@ -295,15 +295,16 @@ INSERT OR IGNORE INTO meta(key, value) VALUES
     ('dropped_events', '0');
 
 -- Privacy-preserving aggregate counters (NEVER stores query strings or note bodies).
-CREATE TABLE IF NOT EXISTS usage_stats (
+CREATE TABLE IF NOT EXISTS calls (
     day        TEXT NOT NULL,   -- UTC YYYY-MM-DD
     transport  TEXT NOT NULL CHECK(transport IN ('cli', 'mcp_stdio', 'hook', 'ui')),
-    client     TEXT NOT NULL CHECK(client IN ('claude-code','codex','antigravity','devin','cursor','grok','opencode','cli','ui','unknown')),
+    client     TEXT NOT NULL CHECK(client IN ('claude-code','codex','antigravity','devin','cursor','grok','opencode','audit','cli','ui','unknown')),
     tool       TEXT NOT NULL,
-    ok_count   INTEGER NOT NULL DEFAULT 0,
-    err_count  INTEGER NOT NULL DEFAULT 0,
+    outcome    TEXT NOT NULL CHECK(outcome IN ('ok', 'empty', 'refused', 'error')),
+    code       TEXT NOT NULL DEFAULT '',   -- of a refusal or an error
+    calls      INTEGER NOT NULL DEFAULT 0,
     total_ms   INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (day, transport, client, tool)
+    PRIMARY KEY (day, transport, client, tool, outcome, code)
 );
 
 CREATE TABLE IF NOT EXISTS note_stats (

@@ -760,7 +760,7 @@ fn the_proposals_page_escapes_the_diff_and_posts_need_origin_and_csrf() {
     let conn = metrics.open_read_only().unwrap();
     let ui_calls: i64 = conn
         .query_row(
-            "SELECT sum(ok_count + err_count) FROM usage_stats WHERE transport = 'ui' AND client = 'ui'",
+            "SELECT sum(calls) FROM calls WHERE transport = 'ui' AND client = 'ui'",
             [],
             |r| r.get(0),
         )
@@ -1410,7 +1410,7 @@ fn a_corrupt_run_file_does_not_break_the_audit_page() {
 }
 
 #[test]
-fn a_manual_run_error_before_the_run_record_surfaces_on_the_audit_page() {
+fn a_manual_run_that_cannot_start_surfaces_on_the_audit_page() {
     let fx = Fixture::new();
     let missing = fx.state.path().join("missing-audit-provider");
     let config = custom_audit_config(&fx, &missing);
@@ -1446,12 +1446,12 @@ fn a_manual_run_error_before_the_run_record_surfaces_on_the_audit_page() {
             page.contains("audit provider custom is not usable"),
             "{page}"
         );
+        assert!(page.contains("No provider can run an audit now"), "{page}");
     });
-    assert!(
-        sb_core::audit::load_runs(&fx.state_path(), 20)
-            .unwrap()
-            .is_empty()
-    );
+    // The banner goes with the viewer; the history keeps the run.
+    let runs = sb_core::audit::load_runs(&fx.state_path(), 20).unwrap();
+    let shown: Vec<_> = runs.iter().map(|r| (&*r.trigger, r.status)).collect();
+    assert_eq!(shown, [("ui", sb_core::audit::AuditStatus::Failed)]);
 }
 
 fn sleeping_audit_stub(fx: &Fixture, release: &Path) -> PathBuf {

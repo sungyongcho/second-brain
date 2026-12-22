@@ -1,5 +1,9 @@
 //! Vault health: errors, advisories and informational document sizes from the index.
 //!
+//! Health reads form, links, dates and states. Whether a statement is true is no part of it: a
+//! report without an error says "no structural errors", counts the documents nobody ever checked,
+//! and names what the scheduled audit verified as wrong and could not fix.
+//!
 //! Errors are what the Vault must not keep: the document judge's and the Plan Gate's rejecting
 //! and blocking findings, a verbatim paragraph shared by two non-log documents when at least 40
 //! characters of it stand outside its wikilinks (`note_paragraphs` hash join; a paragraph that
@@ -9,7 +13,10 @@
 //! missing leads, and the walk's
 //! unreadable, symlinked, unclean hidden and out-of-layout entries (`meta.survey_json`).
 //!
-//! Advisories are anti-rot hints: `stale_verified` (`verified` older than `verified_days`),
+//! Advisories are anti-rot hints: `date_passed` (a document that names its own `next_renewal` or
+//! `expires_at`, whose day is over while its `status` is not an ended one), `stale_verified`
+//! (`verified` older than `verified_days`, in a document without such a date), `refused_fix` (what
+//! a scheduled audit found wrong and could not correct, while its note still says it),
 //! `stale_running_slice` (a running slice whose last commit, `notes.committed_at` and never the
 //! file's mtime, is older than `stale_slice_days`), `stale_todo_plan` (a `TODO.md` linking a
 //! finished plan), `doc_soft_limit` (a document over the soft size that merits a responsibility review), `broken_anchor` (a
@@ -27,9 +34,10 @@ use crate::config::Config;
 use crate::documents::paragraphs::DUPLICATE_MIN_CHARS;
 use crate::documents::size::{SizeLimits, SizeNotice, SizeReport};
 use crate::documents::time::Date;
-use crate::documents::{Code, FileKind, SliceState, place};
+use crate::documents::{Area, Code, FileKind, SliceState, place};
 use crate::timeline::{self, Entry, State};
 use crate::turn::{CoreOptions, held_saves};
+use crate::vault::Vault;
 use crate::view::{
     self, Followup, IndexStatus, QueryError, Settings, View, day_of, path_bounds, resolve_owner,
     within, within_bounds,
@@ -52,14 +60,27 @@ pub struct Finding {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HealthReport {
     pub owner: Option<String>,
+    /// The error count in words: what health can say of a Vault, and no more.
+    pub verdict: String,
     pub error_count: usize,
     pub advisory_count: usize,
+    /// Current notes and account pages without a `verified` day, by area; `Life` is left out.
+    pub never_checked: BTreeMap<String, usize>,
     pub errors: Vec<Finding>,
     pub advisories: Vec<Finding>,
     pub information_count: usize,
     pub information: Vec<SizeNotice>,
     #[serde(flatten)]
     pub index: IndexStatus,
+}
+
+/// What a count of errors means: health checks structure, so a clean report says only that.
+pub fn verdict(errors: usize) -> String {
+    match errors {
+        0 => "no structural errors".to_owned(),
+        1 => "1 error".to_owned(),
+        n => format!("{n} errors"),
+    }
 }
 
 /// The next step of each kind of finding without a persisted one.
@@ -98,6 +119,14 @@ pub fn next_step(kind: &str) -> &'static str {
         "stale_verified" => {
             "Check the document against its sources again and set verified to the day of that \
              check, using write."
+        }
+        "date_passed" => {
+            "Check whether it renewed or ended. Then set the next date, or status ended with its \
+             last day, using write; when no source shows it, say so and clear the date."
+        }
+        "refused_fix" => {
+            "Correct the statement with write; the finding ends with it. When the note is right \
+             after all, `second-brain audit dismiss <request-id> --reason <why>` closes it."
         }
         "stale_running_slice" => {
             "Record the slice's progress or move it to its next state with a State Changes \
@@ -176,11 +205,56 @@ pub fn report(
     owner: Option<&str>,
     now: f64,
 ) -> Result<HealthReport, QueryError> {
-    report_with_followups(view, settings, owner, now, None, true)
+    let mut report = report_with_followups(view, settings, owner, now, None, true)?;
+    let owner = report.owner.clone();
+    report
+        .advisories
+        .extend(refused_fixes(view).into_iter().filter(|f| {
+            owner
+                .as_deref()
+                .is_none_or(|owner| f.paths.iter().any(|p| within(p, owner)))
+        }));
+    report.advisories.sort();
+    report.advisory_count = report.advisories.len();
+    Ok(report)
 }
 
-/// [`report`], reusing already-loaded `followups` when a caller (such as `context`) has read
-/// them from `state.sqlite` in the same turn.
+/// What a scheduled audit verified as wrong and could not fix, as long as a note it names still
+/// says it. Only those notes are read, and nothing is written.
+fn refused_fixes(view: &View) -> Vec<Finding> {
+    // A record that cannot be read is the audit's to report, not a reason to answer nothing.
+    let open = crate::audit::refused::load_open(&view.state_path).unwrap_or_default();
+    if open.is_empty() {
+        return Vec::new();
+    }
+    let Ok(vault) = Vault::open(&view.vault_path) else {
+        return Vec::new();
+    };
+    let current = |path: &str| {
+        let read = vault.read(path).ok()?;
+        String::from_utf8(read.data).ok()
+    };
+    open.iter()
+        .filter(|fix| fix.stands(&current))
+        .map(|fix| {
+            let mut found = finding(
+                "refused_fix",
+                fix.note_paths(),
+                format!(
+                    "The scheduled audit found this wrong on {} and its fix {} was refused ({}: \
+                     {}): {}",
+                    fix.since, fix.request_id, fix.rule, fix.reason, fix.finding
+                ),
+            );
+            found.code = Some(fix.rule.clone());
+            found
+        })
+        .collect()
+}
+
+/// [`report`] without the refused fixes, reusing already-loaded `followups` when a caller (such
+/// as `context`) has read them from `state.sqlite` in the same turn. The audit builds its prompt
+/// from this one, where the refused fixes stand apart.
 pub(crate) fn report_with_followups(
     view: &View,
     settings: &Settings,
@@ -198,7 +272,9 @@ pub(crate) fn report_with_followups(
     let mut errors = Vec::new();
     let mut advisories = Vec::new();
     let mut information = Vec::new();
+    let mut never_checked = BTreeMap::new();
     if let (Some(search), true) = (&view.search, view.index.index_ready) {
+        never_checked = unchecked(search, owner.as_deref())?;
         persisted_errors(search, view, owner.as_deref(), &mut errors)?;
         persisted_advisories(search, settings, now, owner.as_deref(), &mut advisories)?;
         pending_evidence(search, now, owner.as_deref(), &mut advisories)?;
@@ -287,8 +363,10 @@ pub(crate) fn report_with_followups(
     advisories.dedup();
     Ok(HealthReport {
         owner,
+        verdict: verdict(errors.len()),
         error_count: errors.len(),
         advisory_count: advisories.len(),
+        never_checked,
         information_count: information.len(),
         information,
         errors,
@@ -306,6 +384,44 @@ fn query<T>(
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map(params, map)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The current notes and account pages nobody dated a check of, by area. `Life` keeps what its
+/// owner enjoys, which no source confirms.
+fn unchecked(
+    search: &Connection,
+    owner: Option<&str>,
+) -> Result<BTreeMap<String, usize>, QueryError> {
+    let (lo, hi) = path_bounds(owner);
+    let rows = query(
+        search,
+        "SELECT area, count(*) FROM notes WHERE path >= ?1 AND path < ?2 \
+             AND +role IN ('note', 'account') AND +standing = 'active' \
+             AND verified_at IS NULL AND area <> ?3 GROUP BY area",
+        rusqlite::params![lo, hi, Area::Life.as_str()],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize)),
+    )?;
+    Ok(rows.into_iter().collect())
+}
+
+/// The days a document names for its own next check, `(property, value, day)`, and whether its
+/// status says it is over.
+fn own_dates(frontmatter: &str) -> (Vec<(&'static str, String, i64)>, bool) {
+    let json: Json = serde_json::from_str(frontmatter).unwrap_or(Json::Null);
+    let dates = ["next_renewal", "expires_at"]
+        .into_iter()
+        .filter_map(|key| {
+            let text = json[key].as_str()?;
+            Some((key, text.to_owned(), day_of(text)?))
+        })
+        .collect();
+    let over = json["status"].as_str().is_some_and(|status| {
+        matches!(
+            status.trim().to_ascii_lowercase().as_str(),
+            "ended" | "expired" | "cancelled" | "canceled" | "closed"
+        )
+    });
+    (dates, over)
 }
 
 fn link_place(place: &Option<String>, line: i64) -> String {
@@ -707,14 +823,37 @@ fn persisted_advisories(
     }
 
     let today = (now / 86_400.0).floor() as i64;
-    for (path, verified) in query(
+    for (path, verified, frontmatter) in query(
         search,
-        "SELECT path, verified_at FROM notes \
-         WHERE path >= ?1 AND path < ?2 AND verified_at IS NOT NULL ORDER BY path",
+        "SELECT path, verified_at, frontmatter_json FROM notes \
+         WHERE path >= ?1 AND path < ?2 AND +role <> 'log' AND (verified_at IS NOT NULL \
+             OR instr(frontmatter_json, 'next_renewal') OR instr(frontmatter_json, 'expires_at')) \
+         ORDER BY path",
         [&lo, &hi],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        },
     )? {
-        if let Some(day) = day_of(&verified)
+        // A document that names its own day falls due on that day, not some days after a check.
+        let (dates, over) = own_dates(&frontmatter);
+        if !dates.is_empty() {
+            for (key, text, day) in dates {
+                if day < today && !over {
+                    advisories.push(finding(
+                        "date_passed",
+                        vec![path.clone()],
+                        format!("{key} {text} has passed and no ended status stands beside it."),
+                    ));
+                }
+            }
+            continue;
+        }
+        if let Some(verified) = verified
+            && let Some(day) = day_of(&verified)
             && today - day > i64::from(settings.verified_days)
         {
             advisories.push(finding(

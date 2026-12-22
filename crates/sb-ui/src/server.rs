@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use sb_core::audit::{self, AuditRunRequest};
 use sb_core::config::Config;
-use sb_core::metrics::{Client, Metrics, Transport};
+use sb_core::metrics::{CallOutcome, Client, Metrics, Transport};
 use sb_core::organize;
 use sb_core::proposals;
 use sb_core::turn::{ApprovedVia, Core, CoreOptions, Outcome};
@@ -340,7 +340,12 @@ impl Ui {
 
     fn record(&self, tool: &str, ok: bool, began: Instant) {
         if let Some(m) = Metrics::for_vault(&self.config.state_path, &self.config.vault_path) {
-            m.record_call(Transport::Ui, Client::Ui, tool, ok, began.elapsed());
+            let outcome = if ok {
+                CallOutcome::Ok
+            } else {
+                CallOutcome::Error(String::new())
+            };
+            m.record_call(Transport::Ui, Client::Ui, tool, &outcome, began.elapsed());
         }
     }
 }

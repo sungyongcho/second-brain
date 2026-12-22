@@ -22,6 +22,10 @@ boundary.
 - **Pages.** A page lists 50 findings. **Previous** and **Next** reach the rest and keep the
   filters, so every finding of the report is on some page.
 
+Without an error the page says **No structural errors**, and no more: Health reads structure, links,
+dates and states, not whether a statement is true. Under the counts it names, by area, how many
+current notes and account pages carry no `verified` day.
+
 An informational size notice has no kind in `health`. The page lists it as `document_size`.
 To see what the last scheduled audit actually changed, open **Audit**. Its Health check
 compares the counts before the run with the last completed recheck. **No fixes** means that
@@ -79,6 +83,18 @@ a live provider finds the right fix.
   is not a split. If a later independent fix fails, the first commit is still listed in Audit
   and the run does not advance its completion point.
 
+## Dates and audit findings
+
+`date_passed` names a document whose own `next_renewal` or `expires_at` is over while its `status`
+does not say it ended, such as a subscription nobody looked at since its renewal. Set the next date,
+or the end, and the finding is gone. A document with such a date is not listed under
+`stale_verified`, however old its check is.
+
+`refused_fix` names what a scheduled audit verified as wrong and could not fix, the day it was first
+found, the refused request and the rule that refused it. It stays until the line is corrected in the
+note, by anyone, or until `second-brain audit dismiss <request-id> --reason <why>` closes a finding
+that was none.
+
 ## Evidence conflicts and open questions
 
 `evidence_conflict` and `open_question` are ordinary findings on this page. Each has its own
@@ -101,8 +117,9 @@ paths and advice.
 ## What the page reads
 
 `GET /health` is read-only. It reads the index through the index-only view: it runs no Git
-command, walks no Vault file, takes no writer lock, writes no index row and records no usage
-metric. It has no form that posts and no action that changes a document.
+command, walks no folder, takes no writer lock, writes no index row and records no usage metric.
+The one thing it reads from the Vault itself is the notes a refused audit fix names, to see whether
+they still say what was found wrong. It has no form that posts and no action that changes a document.
 
 Because it reads the index as it stands, the list is as current as the last index refresh. When
 `HEAD` has moved past the indexed commit, the page says that the index lags the Vault. Opening

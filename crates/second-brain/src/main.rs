@@ -36,7 +36,7 @@ use std::time::Instant;
 use clap::{Parser, Subcommand};
 use sb_core::config::{Config, Environment};
 use sb_core::history;
-use sb_core::metrics::{Client, Metrics, Transport};
+use sb_core::metrics::{CallOutcome, Client, Metrics, Transport};
 use sb_core::proposals;
 use sb_core::session;
 use sb_core::turn::{ApprovedVia, Core, CoreOptions, Faults, Outcome, Refusal, RefusalCode};
@@ -1889,10 +1889,12 @@ fn main() -> ExitCode {
     }
     let began = Instant::now();
     let result = run(&cli);
-    let ok = matches!(
-        result,
-        Ok(Printed::Text(_)) | Ok(Printed::Output(Output::Done(_)))
-    );
+    let outcome = match &result {
+        Ok(Printed::Text(_)) => CallOutcome::Ok,
+        Ok(Printed::RefusedText(_)) => CallOutcome::Refused(String::new()),
+        Ok(Printed::Output(output)) => output.outcome(),
+        Err(failure) => failure.outcome(),
+    };
     if !audit_dry_run(&cli.command)
         && let Some(tool) = tool_name(&cli.command)
         && let Ok(config) = load_config(&cli)
@@ -1900,9 +1902,13 @@ fn main() -> ExitCode {
     {
         metrics.record_call(
             Transport::Cli,
-            client_label(&cli, Client::Cli),
+            if tools::audit_mode_env() {
+                Client::Audit
+            } else {
+                client_label(&cli, Client::Cli)
+            },
             tool,
-            ok,
+            &outcome,
             began.elapsed(),
         );
     }

@@ -3,7 +3,7 @@
 
 use sb_core::config::Config;
 use sb_core::documents::time::{Date, parse_date};
-use sb_core::metrics::{Client, Metrics, Transport};
+use sb_core::metrics::{CallOutcome, Client, Metrics, Transport};
 use sb_core::proposals::{self, ProposeOutcome};
 use sb_core::turn::{Core, CoreOptions, TurnContext, WriteRequest};
 use sb_core::view::Settings;
@@ -40,6 +40,27 @@ pub enum Output {
     Refused(Json),
 }
 
+impl Output {
+    /// What the call counter keeps of this answer.
+    pub fn outcome(&self) -> CallOutcome {
+        match self {
+            Output::Done(value) if found_nothing(value) => CallOutcome::Empty,
+            Output::Done(_) => CallOutcome::Ok,
+            Output::Refused(value) => {
+                CallOutcome::Refused(value["code"].as_str().unwrap_or_default().to_owned())
+            }
+        }
+    }
+}
+
+/// Whether an answer is a lookup's empty page, and not a page past the last match.
+fn found_nothing(value: &Json) -> bool {
+    ["results", "documents"]
+        .iter()
+        .any(|rows| value[*rows].as_array().is_some_and(Vec::is_empty))
+        && value["total"].as_u64().unwrap_or(0) == 0
+}
+
 /// A command that failed.
 #[derive(Debug)]
 pub struct Failure {
@@ -57,6 +78,11 @@ impl Failure {
 
     pub fn to_json(&self) -> Json {
         json!({ "status": "error", "code": self.code, "detail": self.detail })
+    }
+
+    /// What the call counter keeps of this failure.
+    pub fn outcome(&self) -> CallOutcome {
+        CallOutcome::Error(self.code.clone())
     }
 }
 

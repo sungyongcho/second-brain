@@ -353,6 +353,125 @@ fn stale_verified_after_ninety_days() {
     assert_eq!(of_kind(&report.advisories, "stale_verified").len(), 1);
 }
 
+/// A document that names its own renewal or end falls due on that day, whenever it was checked,
+/// and one that is over falls due no more.
+#[test]
+fn a_document_falls_due_on_the_day_it_names() {
+    let subscription = |properties: &str| {
+        format!(
+            "---\nverified: 2026-01-01\n{properties}---\n# Plan\n\nWhat the plan costs and when \
+             it renews.\n"
+        )
+    };
+    let at = |name: &str| format!("Accounts/ai/{name}/example/subscription.md");
+    let cases = [
+        ("renewing", "status: active\nnext_renewal: 2026-01-20\n"),
+        (
+            "ending",
+            "status: active\nexpires_at: 2026-01-20T10:00:00Z\n",
+        ),
+        ("unsaid", "next_renewal: 2026-01-20\n"),
+        ("later", "status: active\nnext_renewal: 2027-01-20\n"),
+        ("over", "status: ended\nexpires_at: 2026-01-20\n"),
+        ("dateless", "status: active\nnext_renewal:\nexpires_at:\n"),
+    ]
+    .map(|(name, properties)| (at(name), subscription(properties)));
+    let extra: Vec<(&str, &str)> = cases
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    let fx = indexed(&extra);
+    let due = |days: f64, kind: &str| {
+        let mut found = paths_of(&health_at(&fx, None, days).advisories, kind).concat();
+        found.retain(|p| p.starts_with("Accounts/ai/"));
+        found
+    };
+    // 2026-01-20 is day 19: due from the day after.
+    assert!(due(19.0, "date_passed").is_empty());
+    let passed = [at("ending"), at("renewing"), at("unsaid")];
+    assert_eq!(due(20.0, "date_passed"), passed);
+    // Only the document without a date of its own waits for the age of its check.
+    assert_eq!(due(100.0, "stale_verified"), [at("dateless")]);
+    assert_eq!(due(100.0, "date_passed"), passed);
+    // Renewed: the next date ends the finding.
+    fx.edit(
+        &at("renewing"),
+        &subscription("status: active\nnext_renewal: 2026-06-20\n"),
+    );
+    fx.human_commit("Record the renewal");
+    assert_eq!(due(20.0, "date_passed"), [at("ending"), at("unsaid")]);
+}
+
+/// A clean report claims structure and no more, and counts what nobody ever checked. `Life`,
+/// logs, hubs and finished work are no such documents.
+#[test]
+fn health_says_what_it_did_not_check() {
+    let fx = indexed(&[
+        (
+            "Notes/unchecked.md",
+            "# Unchecked\n\nSee [[Notes/embedding-models]].\n",
+        ),
+        (
+            "Notes/checked.md",
+            "---\nverified: 2026-01-01\n---\n# Checked\n\nSee [[Notes/embedding-models]].\n",
+        ),
+    ]);
+    let count = |owner| health_at(&fx, owner, 1.0).never_checked;
+    let before = count(None);
+    let search = fx.db(Db::Search);
+    let expected: i64 = search
+        .query_row(
+            "SELECT count(*) FROM notes WHERE area = 'Notes' AND role = 'note' \
+             AND verified_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(before["Notes"] as i64, expected);
+    assert!(!before.contains_key("Life"), "{before:?}");
+    assert_eq!(health_at(&fx, None, 1.0).verdict, "no structural errors");
+    let owned = count(Some("Projects/acme-api"));
+    assert!(owned.keys().all(|area| area == "Projects"), "{owned:?}");
+    fx.edit(
+        "Notes/unchecked.md",
+        "---\nverified: 2026-01-01\n---\n# Unchecked\n\nSee [[Notes/no-such-note]].\n",
+    );
+    fx.human_commit("Date the check");
+    let report = health_at(&fx, None, 1.0);
+    assert_eq!(report.never_checked["Notes"], before["Notes"] - 1);
+    assert_eq!(report.verdict, "1 error");
+}
+
+/// An interrupted write is one that left Core's commit unsettled; the owner's own commits after a
+/// settled write are none.
+#[test]
+fn a_view_tells_an_interrupted_write_from_the_owners_commit() {
+    let fx = indexed(&[]);
+    let interrupted = || sb_core::view::open_live(&fx.options()).unwrap().interrupted;
+    assert!(!interrupted());
+    let settled = fx.git_ref(sb_core::git::SETTLED_REF).unwrap();
+    fx.edit(
+        "Notes/mine.md",
+        "# Mine\n\nSee [[Notes/embedding-models]].\n",
+    );
+    fx.human_commit("Add a note by hand");
+    assert!(!interrupted());
+    let written = committed(&fx.write(&request(
+        "one",
+        vec![put(
+            "Notes/theirs.md",
+            None,
+            "# Theirs\n\nSee [[Notes/mine]].\n",
+        )],
+    )))
+    .commit_sha
+    .clone();
+    assert!(!interrupted());
+    fx.git(&["update-ref", sb_core::git::SETTLED_REF, &settled]);
+    assert_eq!(fx.head(), written);
+    assert!(interrupted());
+}
+
 #[test]
 fn the_soft_limit_flags_from_one_character_over() {
     let at = sized("At Limit", "alpha", 8_000);

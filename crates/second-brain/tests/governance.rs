@@ -464,7 +464,7 @@ fn metrics_never_store_queries_or_bodies() {
     let pulled = ok(&env.run(&["pull", "Notes/search-glossary.md"]));
     let body = pulled["text"].as_str().unwrap().to_owned();
     let mut cells = Vec::new();
-    for table in ["meta", "usage_stats", "note_stats"] {
+    for table in ["meta", "calls", "note_stats"] {
         let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
         let columns = stmt.column_count();
         let mut rows = stmt.query([]).unwrap();
@@ -484,7 +484,7 @@ fn metrics_never_store_queries_or_bodies() {
     let first_line = body.lines().find(|l| l.len() > 30).expect("a body line");
     assert!(!all.contains(first_line), "a body line leaked");
     let tools: Vec<(String, String, String)> = conn
-        .prepare("SELECT transport, client, tool FROM usage_stats ORDER BY tool")
+        .prepare("SELECT transport, client, tool FROM calls ORDER BY tool")
         .unwrap()
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .unwrap()
@@ -627,13 +627,30 @@ fn the_full_profile_serves_eleven_tools_and_round_trips_writes() {
     // Each call is counted under the client's normalized label.
     let counted: i64 = conn
         .query_row(
-            "SELECT sum(ok_count + err_count) FROM usage_stats \
-             WHERE transport = 'mcp_stdio' AND client = 'claude-code'",
+            "SELECT sum(calls) FROM calls WHERE transport = 'mcp_stdio' AND client = 'claude-code'",
             [],
             |r| r.get(0),
         )
         .unwrap();
     assert_eq!(counted, 8);
+    // Beside the count stands what refused it or why it failed.
+    let mut codes: Vec<String> = conn
+        .prepare("SELECT outcome || ' ' || code FROM calls WHERE code <> ''")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    codes.sort();
+    codes.dedup();
+    assert_eq!(
+        codes,
+        [
+            "error invalid_request",
+            "refused approval_required",
+            "refused stale"
+        ]
+    );
     // The read-only profile lists eight tools.
     let (responses, _) = env.mcp(
         &["--profile", "read-only"],

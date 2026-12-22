@@ -1763,7 +1763,7 @@ impl Core {
 
     /// Step 12: `note_stats` in `metrics.sqlite`, best effort within [`METRICS_DEADLINE`]: a
     /// write per written path, a move carries its counts to the new path, a removal drops the
-    /// row. Callers count the call itself in `usage_stats`.
+    /// row. Callers count the call itself in `calls`.
     fn count_writes(&self, entries: &[(String, Option<Entry>)], moves: &BTreeMap<String, String>) {
         let Ok(storage) = self.storage() else { return };
         let metrics = crate::metrics::Metrics::new(storage);

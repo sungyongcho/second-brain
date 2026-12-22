@@ -1117,14 +1117,81 @@ fn load_history_in(dirs: &PinnedDirs, limit: usize) -> Result<RunHistory, AuditE
     Ok(history)
 }
 
-/// Loads run records newest first, capped by `limit`, while skipping unreadable run files.
+/// Loads run records newest first, capped by `limit`, while skipping unreadable run files. A
+/// record that says `running` without a process behind it reads as failed: nothing else would
+/// ever end it.
 pub fn load_run_history(state_path: &Path, limit: usize) -> Result<RunHistory, AuditError> {
     let dirs = match open_dirs(state_path, false) {
         Ok(dirs) => dirs,
         Err(error) if dirs_not_found(&error) => return Ok(RunHistory::default()),
         Err(error) => return Err(error),
     };
-    load_history_in(&dirs, limit)
+    let asked = now_nanos();
+    let mut history = load_history_in(&dirs, limit)?;
+    let open = |run: &AuditRun| run.status == AuditStatus::Running;
+    if history.runs.iter().any(open) {
+        // One lock, one live run: the newest. A run that ended since the first read has its last
+        // word on disk by now, and one that started since is not judged.
+        let live = usize::from(is_running(state_path));
+        if live == 0 {
+            history = load_history_in(&dirs, limit)?;
+        }
+        for run in history
+            .runs
+            .iter_mut()
+            .filter(|run| open(run))
+            .skip(live)
+            .filter(|run| run.started_at_nanos < asked)
+        {
+            run.status = AuditStatus::Failed;
+            run.error = Some("The audit's process ended before the audit did.".to_owned());
+        }
+    }
+    Ok(history)
+}
+
+/// How the scheduled audits of a Vault stand, from its run records.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Schedule {
+    /// When the last scheduled run started, and how it ended. None when no timer ever ran one.
+    pub last_started: Option<String>,
+    pub last_status: Option<AuditStatus>,
+    /// The day a scheduled run last read its scope, or found nothing new to read.
+    pub last_finished: Option<String>,
+}
+
+/// How many days may pass after the last finished scheduled audit before one is overdue.
+pub const SCHEDULE_DAYS: i64 = 2;
+
+impl Schedule {
+    /// Whether a Vault that has scheduled audits went too long without a finished one.
+    pub fn overdue(&self, now: f64) -> bool {
+        let today = (now / 86_400.0).floor() as i64;
+        let since = |text: &String| view::day_of(text).map(|day| today - day);
+        match (&self.last_finished, &self.last_started) {
+            (Some(at), _) => since(at).is_none_or(|days| days > SCHEDULE_DAYS),
+            // Never finished: the first failure is worth saying at once.
+            (None, Some(_)) => self.last_status != Some(AuditStatus::Running),
+            (None, None) => false,
+        }
+    }
+}
+
+/// The scheduled audits of the Vault whose state is at `state_path`.
+pub fn schedule(state_path: &Path) -> Result<Schedule, AuditError> {
+    let runs = load_runs(state_path, usize::MAX)?;
+    let mut timed = runs.iter().filter(|run| run.trigger == "timer").peekable();
+    let last = timed.peek().copied();
+    let ended = timed
+        .find(|run| run.status.completed() || run.status == AuditStatus::SkippedUnchanged)
+        .map(|run| run.finished_at.clone().unwrap_or(run.started_at.clone()));
+    // The watermark outlives the pruned records of a busy history.
+    let marked = load_watermark(state_path)?.last_timer_day;
+    Ok(Schedule {
+        last_started: last.map(|run| run.started_at.clone()),
+        last_status: last.map(|run| run.status),
+        last_finished: ended.max(marked),
+    })
 }
 
 /// Loads readable run records newest first (`started_at` and nanoseconds descending), capped by `limit`.
@@ -5005,7 +5072,97 @@ fn effective_for_provider_request(
     resolved
 }
 
+/// Runs one audit and leaves a record of one that failed before it could finish its own, such as
+/// a scheduled audit without a usable provider or a current index: nobody watches a timer.
 fn run_impl(
+    config: &Config,
+    request: &AuditRunRequest,
+    lock: Option<&AuditLock>,
+) -> Result<AuditOutcome, AuditError> {
+    let mut request = request.clone();
+    let run_id = request.run_id.get_or_insert_with(new_run_id).clone();
+    let started = (now_parts().0, now_nanos());
+    let result = run_locked(config, &request, lock);
+    if let Err(error) = &result
+        && !request.dry_run
+        // A request of the wrong shape is its sender's to correct; the timer has nobody to tell.
+        && (request.trigger == "timer" || !matches!(error, AuditError::Invalid(_)))
+    {
+        // The caller gets the failure itself, whatever becomes of its record.
+        let _ = record_failure(config, &request, &run_id, started, error);
+    }
+    result
+}
+
+fn record_failure(
+    config: &Config,
+    request: &AuditRunRequest,
+    run_id: &str,
+    (started_at, started_at_nanos): (String, u128),
+    error: &AuditError,
+) -> Result<(), AuditError> {
+    let settings = load_settings(&config.state_path).unwrap_or_default();
+    let effective = effective_settings(config, &settings);
+    let dirs = open_dirs(&config.state_path, true)?;
+    let begun = load_history_in(&dirs, usize::MAX)?
+        .runs
+        .into_iter()
+        .find(|run| run.id == run_id);
+    let mut run = match begun {
+        Some(run) if run.status != AuditStatus::Running => return Ok(()),
+        Some(run) => AuditRun {
+            summary: "The audit could not finish.".to_owned(),
+            ..run
+        },
+        None => AuditRun {
+            id: run_id.to_owned(),
+            started_at,
+            started_at_nanos,
+            finished_at: None,
+            trigger: request.trigger.clone(),
+            scope: request
+                .scope
+                .clone()
+                .unwrap_or_else(|| effective.scope.clone()),
+            forced: request.forced,
+            organize: request.organize.unwrap_or(effective.organize),
+            split_candidates: 0,
+            group_candidates: 0,
+            provider: request
+                .provider
+                .clone()
+                .unwrap_or_else(|| effective.provider.clone()),
+            model: None,
+            effort: None,
+            fast: None,
+            ultracode: None,
+            status: AuditStatus::Failed,
+            vault_head: None,
+            fingerprint: None,
+            changed_vault_files: 0,
+            changed_repos: 0,
+            health_errors: 0,
+            health_advisories: 0,
+            maintenance: None,
+            proposals_created: Vec::new(),
+            applied: BTreeMap::new(),
+            refused: Vec::new(),
+            summary: "The audit could not start.".to_owned(),
+            error: None,
+        },
+    };
+    run.status = AuditStatus::Failed;
+    run.finished_at = Some(now_parts().0);
+    run.error = Some(clean_text(
+        &redact_sensitive(&error.to_string(), &effective),
+        ERROR_CHARS,
+    ));
+    write_run_in(&dirs, &run)?;
+    prune_runs_in(&dirs, effective.max_history, Some(run_id))?;
+    Ok(())
+}
+
+fn run_locked(
     config: &Config,
     request: &AuditRunRequest,
     lock: Option<&AuditLock>,
@@ -5366,6 +5523,49 @@ mod tests {
     use super::*;
     use sb_testkit::{TempVault, workspace_root};
     use std::os::unix::fs::symlink;
+
+    /// A scheduled audit is overdue more than two days after one last finished or found nothing
+    /// to read, at once when none ever finished, and never where no timer ran.
+    #[test]
+    fn a_schedule_is_overdue_two_days_after_its_last_finished_run() {
+        let state = tempfile::tempdir().unwrap();
+        let now = 1_796_312_484.0; // 2026-12-03T15:41:24Z
+        let due = || schedule(state.path()).unwrap().overdue(now);
+        assert!(!due());
+        let dirs = open_dirs(state.path(), true).unwrap();
+        let record = |id: &str, day: &str, trigger: &str, status: AuditStatus| {
+            let mut run = test_run(id, 1);
+            run.started_at = format!("2026-12-{day}T02:00:00Z");
+            run.finished_at = Some(format!("2026-12-{day}T02:10:00Z"));
+            run.trigger = trigger.into();
+            run.status = status;
+            write_run_in(&dirs, &run).unwrap();
+        };
+        record("manual", "02", "manual", AuditStatus::Failed);
+        assert!(!due(), "no timer runs here");
+        record("early", "01", "timer", AuditStatus::Failed);
+        assert!(due(), "the timer never finished one");
+        record("ended", "01", "timer", AuditStatus::Applied);
+        assert!(!due());
+        // A later failure does not hide how long ago the last good one was.
+        record("later", "03", "timer", AuditStatus::Failed);
+        assert!(!due());
+        assert!(schedule(state.path()).unwrap().overdue(now + 86_400.0));
+        record("skipped", "02", "timer", AuditStatus::SkippedUnchanged);
+        assert!(!schedule(state.path()).unwrap().overdue(now + 86_400.0));
+        // The watermark stands in for records that were pruned.
+        let pruned = tempfile::tempdir().unwrap();
+        let dirs = open_dirs(pruned.path(), true).unwrap();
+        save_watermark_in(
+            &dirs,
+            &AuditWatermark {
+                last_timer_day: Some("2026-11-30".into()),
+                ..AuditWatermark::default()
+            },
+        )
+        .unwrap();
+        assert!(schedule(pruned.path()).unwrap().overdue(now));
+    }
 
     #[test]
     fn a_save_just_after_the_health_read_stops_the_batch_without_losing_the_commit() {

@@ -266,6 +266,8 @@ pub fn title(kind: &str) -> String {
         "document_problem" => "A document breaks a rule",
         "index_not_ready" => "The index has not been built",
         "stale_verified" => "A verification date is old",
+        "date_passed" => "A renewal or end date has passed",
+        "refused_fix" => "An audit finding is not fixed",
         "stale_running_slice" => "A running slice has not moved",
         "stale_todo_plan" => "A TODO lists a finished plan",
         "doc_soft_limit" => "A document is over the soft size",
@@ -378,6 +380,8 @@ pub struct Shared {
 pub struct HealthPage {
     pub entries: Vec<Entry>,
     pub index: IndexStatus,
+    /// Current notes and account pages without a `verified` day, by area.
+    pub never_checked: BTreeMap<String, usize>,
     pub filter: Filter,
     pub selection: Selection,
     /// The context of the visible `shared_paragraph` findings, by entry index.
@@ -392,6 +396,7 @@ impl HealthPage {
         HealthPage {
             entries,
             index: report.index.clone(),
+            never_checked: report.never_checked.clone(),
             filter,
             selection,
             shared: BTreeMap::new(),
@@ -865,7 +870,7 @@ pub(crate) fn render(page: &HealthPage) -> String {
     let selection = &page.selection;
     let errors = page.total(Severity::Error);
     let pill = if errors == 0 {
-        r#"<span class="pill p-ok"><span class="dot"></span>No errors</span>"#.to_owned()
+        r#"<span class="pill p-ok"><span class="dot"></span>No structural errors</span>"#.to_owned()
     } else {
         format!(
             r#"<span class="pill p-warn"><span class="dot"></span>{}</span>"#,
@@ -885,6 +890,14 @@ pub(crate) fn render(page: &HealthPage) -> String {
         );
     }
     out.push_str(&tabs(page));
+    if !page.never_checked.is_empty() {
+        let _ = write!(
+            out,
+            "<p class=\"cap\">Current notes and account pages without a <code>verified</code> day: \
+             {}. Health reads structure and dates; it does not say whether a statement is true.</p>",
+            escape(&crate::status::by_area(&page.never_checked)),
+        );
+    }
     out.push_str("<section class=\"card\"><div class=\"ch\"><h2>Findings</h2>");
     let first = (selection.page - 1) * PAGE_LEN;
     let _ = write!(
@@ -960,6 +973,8 @@ mod tests {
     ) -> HealthReport {
         HealthReport {
             owner: None,
+            verdict: health::verdict(errors.len()),
+            never_checked: BTreeMap::new(),
             error_count: errors.len(),
             advisory_count: advisories.len(),
             information_count: information.len(),
@@ -1450,7 +1465,7 @@ mod tests {
             Filter::default(),
         );
         for needle in [
-            r#"<span class="pill p-ok"><span class="dot"></span>No errors</span>"#,
+            r#"<span class="pill p-ok"><span class="dot"></span>No structural errors</span>"#,
             r#"<span class="muted">0 findings</span>"#,
             r#"<a class="t-error zero" href="/health?severity=error"><span>Errors</span><b>0</b></a>"#,
             r#"<span class="muted" role="status">None shown</span>"#,

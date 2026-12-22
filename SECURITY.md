@@ -205,9 +205,9 @@ reason exists, never what it says.
 
 ## Observability
 
-`metrics.sqlite` keeps aggregate call counts per day, transport, bounded client label and tool
-name, and per-path read and write counts. It never stores query strings, note bodies or other
-free text. It is best effort and excluded from backups.
+`metrics.sqlite` keeps aggregate call counts per day, transport, bounded client label, tool name,
+outcome and error code, and per-path read and write counts. It never stores query strings, note
+bodies or other free text. It is best effort and excluded from backups.
 
 ## Network access
 

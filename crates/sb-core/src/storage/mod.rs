@@ -360,6 +360,9 @@ fn open_by(
                 [vault_id],
             )?;
         }
+        if db == Db::Metrics {
+            crate::metrics::adopt_usage_stats(tx)?;
+        }
         if db == Db::Search {
             tx.execute(
                 "INSERT OR IGNORE INTO meta(key, value) VALUES ('index_epoch', ?1)",

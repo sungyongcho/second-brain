@@ -1633,8 +1633,17 @@ pub fn audit_page(view: AuditView<'_>) -> String {
         None => "provider default",
     };
     let last_run = view.runs.latest;
+    let usable = if effective.provider == "auto" {
+        view.auto_target.is_some()
+    } else {
+        view.detected
+            .iter()
+            .any(|p| p.id == effective.provider && p.selectable)
+    };
     let pill = if view.running {
         r#"<span class="pill p-warn"><span class="dot"></span>Audit running</span>"#
+    } else if !usable {
+        r#"<span class="pill p-warn"><span class="dot"></span>No provider</span>"#
     } else if last_run.is_some_and(|run| run.status == AuditStatus::Failed) {
         r#"<span class="pill p-warn"><span class="dot"></span>Last run failed</span>"#
     } else {
@@ -1658,6 +1667,11 @@ pub fn audit_page(view: AuditView<'_>) -> String {
             r#"<p class="error" role="alert">The last manual audit could not start: {}</p>"#,
             escape(error)
         ));
+    }
+    if !usable {
+        body.push_str(
+            r#"<p class="error" role="alert">No provider can run an audit now, so the next scheduled audit will fail. Install one or enable it under Providers.</p>"#,
+        );
     }
     if view.running {
         body.push_str(
@@ -1919,6 +1933,7 @@ mod tests {
     fn status_report() -> StatusReport {
         StatusReport {
             status: "ok",
+            attention: Vec::new(),
             versions: crate::status::Versions {
                 release: env!("CARGO_PKG_VERSION_MAJOR").into(),
                 sqlite: "3.54.1".into(),
@@ -1932,8 +1947,12 @@ mod tests {
                 head: "abcdef1234567890".into(),
                 settled: Some("abcdef1234567890".into()),
                 settled_at_head: true,
+                interrupted: false,
             },
-            index: sb_core::view::IndexStatus::default(),
+            index: sb_core::view::IndexStatus {
+                index_ready: true,
+                ..Default::default()
+            },
             graph: None,
             vectors: Default::default(),
             pending_proposals: Vec::new(),
@@ -1944,6 +1963,7 @@ mod tests {
             approval_anomalies: Vec::new(),
             recent_reasons: Vec::new(),
             health: Default::default(),
+            audits: Default::default(),
             doc_limits: crate::status::DocLimits {
                 soft: 8_000,
                 max: 16_000,
@@ -1990,10 +2010,68 @@ mod tests {
         assert!(rendered.contains("1 approval anomaly"), "{rendered}");
     }
 
+    /// The page is "Operational" only while nothing it knows of speaks against it, and says what
+    /// does.
+    #[test]
+    fn status_page_says_what_keeps_it_from_being_operational() {
+        use sb_core::audit::{AuditStatus, Schedule};
+
+        let good = || {
+            let mut report = status_report();
+            report.health.available = true;
+            report
+        };
+        let shown = |mut report: StatusReport| {
+            report.attention = crate::status::attention(&report, NOW);
+            let page = status_page(&report, NOW, Countdown::Disabled);
+            assert_eq!(
+                page.contains("Operational"),
+                report.attention.is_empty(),
+                "{page}"
+            );
+            for reason in &report.attention {
+                assert!(page.contains(&escape(reason)), "{reason}\n{page}");
+            }
+            report.attention.join(" ")
+        };
+        assert_eq!(shown(good()), "");
+        // A commit of the owner's own, not settled yet, is ordinary.
+        let mut report = good();
+        report.vault.settled_at_head = false;
+        assert_eq!(shown(report), "");
+
+        let mut report = good();
+        report.vault.interrupted = true;
+        report.index.index_stale = true;
+        assert!(shown(report).contains("second-brain recover"));
+        let mut report = good();
+        report.index.index_stale = true;
+        assert!(shown(report).contains("The index lags the Vault"));
+        let mut report = good();
+        report.index.index_ready = false;
+        assert!(shown(report).contains("The index has not been built"));
+        let mut report = good();
+        report.health.errors = 2;
+        assert!(shown(report).contains("Health has 2 errors."));
+        let mut report = good();
+        report.health.available = false;
+        assert!(shown(report).contains("Health could not be read."));
+        let mut report = good();
+        report.approval_anomalies = vec!["a".repeat(40)];
+        assert!(shown(report).contains("1 commit does not say how the owner approved it."));
+        let mut report = good();
+        report.audits = Schedule {
+            last_started: Some("2026-12-03T02:00:00Z".into()),
+            last_status: Some(AuditStatus::Failed),
+            last_finished: Some("2026-11-29T02:10:00Z".into()),
+        };
+        assert!(shown(report).contains("No scheduled audit has finished since 2026-11-29."));
+    }
+
     #[test]
     fn status_page_renders_every_section_without_inline_style() {
         use sb_core::health::Finding;
-        use sb_core::metrics::{NoteCount, UsageRow, UsageSummary};
+        use sb_core::metrics::{NoteCount, OutcomeRow, UsageRow, UsageSummary};
 
         let mut report = status_report();
         let row = |client: &str, tool: &str, ok: i64, errors: i64| UsageRow {
@@ -2001,6 +2079,8 @@ mod tests {
             tool: tool.into(),
             transport: "cli".into(),
             ok,
+            empty: 0,
+            refused: 0,
             errors,
             total_ms: (ok + errors) * 30,
         };
@@ -2014,6 +2094,12 @@ mod tests {
             calls_7d: 3_588,
             calls_30d: 3_588,
             last_7d: rows.clone(),
+            outcomes_7d: vec![OutcomeRow {
+                tool: "search".into(),
+                outcome: "empty".into(),
+                code: String::new(),
+                calls: 7,
+            }],
             last_30d: rows,
             dropped_events: 0,
             top_read: vec![NoteCount {
@@ -2034,10 +2120,12 @@ mod tests {
         report.pending_proposals = vec![pending];
         report.health = crate::status::HealthCounts {
             available: true,
+            verdict: "1 error".into(),
             errors: 1,
             advisories: 1,
             information: 15,
             uncommitted_documents: 0,
+            never_checked: BTreeMap::from([("Notes".into(), 3), ("Projects".into(), 117)]),
             top_errors: vec![Finding {
                 kind: "broken_anchor".into(),
                 paths: vec!["Notes/a.md".into()],
@@ -2087,6 +2175,9 @@ mod tests {
             r#"<span class="tag">WIP</span>Record &lt;release&gt;"#,
             r#"<time datetime="2026-12-03T15:35:09Z" data-fmt="hm">15:35</time>"#,
             "15 d",
+            "Never checked: Projects 117, Notes 3.",
+            "120 documents never checked",
+            "Without a result: search found nothing <b>7</b>",
         ] {
             assert!(page.contains(needle), "{needle}\n{page}");
         }

@@ -6,10 +6,12 @@
 //! index under the non-blocking writer lock, as `health` does, and the index identity, the
 //! graph, the vector coverage and the `health` findings then describe that same index.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, params};
+use sb_core::audit::{self, Schedule};
 use sb_core::config::Config;
+use sb_core::documents::ApprovalKind;
 use sb_core::documents::size::SizeLimits;
 use sb_core::git::{CORE_EMAIL, SETTLED_REF, trailers};
 use sb_core::health::{self, Finding};
@@ -24,6 +26,8 @@ use serde::Serialize;
 
 /// How many recent commits, top-read and coldest notes the report lists.
 pub const LIST_LEN: usize = 10;
+/// How many days of commits the report searches for approval anomalies.
+pub const APPROVAL_DAYS: i64 = 90;
 /// How many days back the report lists the reasons given instead of a record.
 pub const REASON_DAYS: i64 = 7;
 /// How many of those reasons it lists.
@@ -47,8 +51,10 @@ pub struct VaultState {
     pub branch: String,
     pub head: String,
     pub settled: Option<String>,
-    /// `refs/second-brain/settled == HEAD`: no interrupted turn waits for recovery.
+    /// `refs/second-brain/settled == HEAD`. The next write settles commits of the owner's own.
     pub settled_at_head: bool,
+    /// A write turn was interrupted and waits for `second-brain recover`.
+    pub interrupted: bool,
 }
 
 /// How much of the index has a vector the active model can score.
@@ -100,11 +106,14 @@ pub struct ColdNote {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct HealthCounts {
     pub available: bool,
+    pub verdict: String,
     pub errors: usize,
     pub advisories: usize,
     pub information: usize,
     /// The `uncommitted` findings of the whole report: documents whose bytes Git does not hold.
     pub uncommitted_documents: usize,
+    /// Current notes and account pages without a `verified` day, by area.
+    pub never_checked: BTreeMap<String, usize>,
     pub top_errors: Vec<Finding>,
     pub top_advisories: Vec<Finding>,
     pub unavailable_reason: Option<String>,
@@ -140,6 +149,9 @@ impl DocLimits {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StatusReport {
     pub status: &'static str,
+    /// What keeps the Vault from being called operational, one sentence each; empty when nothing
+    /// does.
+    pub attention: Vec<String>,
     pub versions: Versions,
     pub vault: VaultState,
     pub index: IndexStatus,
@@ -150,23 +162,23 @@ pub struct StatusReport {
     pub usage: UsageSummary,
     pub coldest_notes: Vec<ColdNote>,
     pub recent_commits: Vec<CommitLine>,
-    /// Core commits carrying `Approved` without `Proposal-Id` (or the reverse): worth a look.
+    /// Core commits of the last [`APPROVAL_DAYS`] days whose trailers do not say how the owner
+    /// approved them: `Approved` without `Proposal-Id`, or the reverse.
     pub approval_anomalies: Vec<String>,
     /// The reasons of the last [`REASON_DAYS`] days, newest first: what was passed with one
     /// line instead of a record. From the cache, so as settled as the last write or recovery.
     pub recent_reasons: Vec<ReasonLine>,
     pub health: HealthCounts,
+    pub audits: Schedule,
     pub doc_limits: DocLimits,
 }
 
-fn recent_commits(core: &Core, limit: usize) -> Result<Vec<CommitLine>, QueryError> {
-    let out = core.repo().run(&[
-        "log",
-        "-n",
-        &limit.to_string(),
-        "--format=%x1e%H%x1f%ae%x1f%ct%x1f%B",
-        "HEAD",
-    ])?;
+/// The commits of `HEAD` that `args` select, newest first.
+fn commits(core: &Core, args: &[&str]) -> Result<Vec<CommitLine>, QueryError> {
+    let mut command = vec!["log", "--format=%x1e%H%x1f%ae%x1f%ct%x1f%B"];
+    command.extend(args);
+    command.push("HEAD");
+    let out = core.repo().run(&command)?;
     let text = String::from_utf8_lossy(&out);
     let mut lines = Vec::new();
     for record in text.split('\x1e').filter(|r| !r.trim().is_empty()) {
@@ -188,6 +200,78 @@ fn recent_commits(core: &Core, limit: usize) -> Result<Vec<CommitLine>, QueryErr
         });
     }
     Ok(lines)
+}
+
+/// Whether a Core commit's trailers leave open how the owner approved it. Builds before the first
+/// release wrote the gate itself, `Approved: <path>:<kind>`, and no proposal id.
+fn unexplained_approval(commit: &CommitLine) -> bool {
+    let earlier_form = commit.approved.as_deref().is_some_and(|via| {
+        via.rsplit_once(':').is_some_and(|(path, kind)| {
+            path.ends_with(".md") && ApprovalKind::parse(kind).is_some()
+        })
+    });
+    commit.author == "core"
+        && !earlier_form
+        && commit.approved.is_some() != commit.proposal_id.is_some()
+}
+
+fn approval_anomalies(core: &Core) -> Result<Vec<String>, QueryError> {
+    let since = format!("--since={APPROVAL_DAYS}.days");
+    let found = commits(
+        core,
+        &[
+            &since,
+            "--fixed-strings",
+            "--grep=Approved: ",
+            "--grep=Proposal-Id: ",
+        ],
+    )?;
+    Ok(found
+        .iter()
+        .filter(|c| unexplained_approval(c))
+        .map(|c| c.commit.clone())
+        .collect())
+}
+
+/// What the owner should know before trusting the page, the most pressing first.
+pub(crate) fn attention(r: &StatusReport, now: f64) -> Vec<String> {
+    let mut out = Vec::new();
+    let count =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    if r.vault.interrupted {
+        out.push(
+            "A write was interrupted before it settled. Run `second-brain recover`.".to_owned(),
+        );
+    }
+    if !r.index.index_ready {
+        out.push("The index has not been built. Run `second-brain index`.".to_owned());
+    } else if r.index.index_stale && !r.vault.interrupted {
+        out.push("The index lags the Vault, so search and Health may be out of date.".to_owned());
+    }
+    if !r.health.available {
+        out.push("Health could not be read.".to_owned());
+    } else if r.health.errors > 0 {
+        out.push(format!(
+            "Health has {}.",
+            count(r.health.errors, "error", "errors")
+        ));
+    }
+    if !r.approval_anomalies.is_empty() {
+        out.push(format!(
+            "{} not say how the owner approved it.",
+            count(r.approval_anomalies.len(), "commit does", "commits do")
+        ));
+    }
+    if r.audits.overdue(now) {
+        out.push(match &r.audits.last_finished {
+            Some(at) => format!(
+                "No scheduled audit has finished since {}.",
+                prefix(at, "YYYY-MM-DD".len())
+            ),
+            None => "No scheduled audit has finished yet.".to_owned(),
+        });
+    }
+    out
 }
 
 fn vector_coverage(storage: &Storage, search: Option<&Connection>) -> VectorCoverage {
@@ -338,12 +422,10 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
             .collect(),
         None => Vec::new(),
     };
-    let recent_commits = recent_commits(&core, LIST_LEN)?;
-    let approval_anomalies = recent_commits
-        .iter()
-        .filter(|c| c.author == "core" && c.approved.is_some() != c.proposal_id.is_some())
-        .map(|c| c.commit.clone())
-        .collect();
+    let recent_commits = commits(&core, &["-n", &LIST_LEN.to_string()])?;
+    let approval_anomalies = approval_anomalies(&core)?;
+    // A record that cannot be read is `/audit`'s to explain; it counts as no finished audit.
+    let audits = audit::schedule(&opts.state_path).unwrap_or_default();
     let report = match live_error {
         Some(e) => Err(e),
         None => health::report(&view, &Settings::from_config(config), None, now),
@@ -351,6 +433,7 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
     let health = match report {
         Ok(report) => HealthCounts {
             available: true,
+            verdict: report.verdict,
             errors: report.error_count,
             advisories: report.advisory_count,
             information: report.information_count,
@@ -359,6 +442,7 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
                 .iter()
                 .filter(|f| f.kind == "uncommitted")
                 .count(),
+            never_checked: report.never_checked,
             top_errors: report.errors.into_iter().take(NOTE_LEN).collect(),
             top_advisories: report.advisories.into_iter().take(NOTE_LEN).collect(),
             unavailable_reason: None,
@@ -368,8 +452,9 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
             ..HealthCounts::default()
         },
     };
-    Ok(StatusReport {
+    let mut report = StatusReport {
         status: "ok",
+        attention: Vec::new(),
         versions: Versions {
             release: env!("CARGO_PKG_VERSION_MAJOR").to_owned(),
             sqlite: sqlite.to_owned(),
@@ -381,6 +466,7 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
             state_path: opts.state_path.display().to_string(),
             branch: core.repo().branch().to_owned(),
             settled_at_head: settled.as_deref() == Some(head.as_str()),
+            interrupted: view.interrupted,
             head,
             settled,
         },
@@ -395,8 +481,11 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
         approval_anomalies,
         recent_reasons,
         health,
+        audits,
         doc_limits: DocLimits::from_config(config),
-    })
+    };
+    report.attention = attention(&report, now);
+    Ok(report)
 }
 
 /// The first `n` characters of `text`, never splitting one.
@@ -408,6 +497,17 @@ fn prefix(text: &str, n: usize) -> &str {
 
 fn short(text: &str) -> &str {
     prefix(text, 12)
+}
+
+/// Documents by area, `Projects 117, Devices 64`: the largest area first.
+pub fn by_area(documents: &BTreeMap<String, usize>) -> String {
+    let mut areas: Vec<(&String, &usize)> = documents.iter().collect();
+    areas.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    let areas: Vec<String> = areas
+        .iter()
+        .map(|(area, n)| format!("{area} {n}"))
+        .collect();
+    areas.join(", ")
 }
 
 /// The report as a short human-readable summary.
@@ -433,12 +533,15 @@ pub fn render_text(r: &StatusReport) -> String {
         r.vault.path,
         r.vault.branch,
         short(&r.vault.head),
-        if r.vault.settled_at_head {
-            ""
-        } else {
+        if r.vault.interrupted {
             "  (unsettled: run `second-brain recover`)"
+        } else {
+            ""
         }
     ));
+    for reason in &r.attention {
+        line(format!("Attention {reason}"));
+    }
     line(format!(
         "Index   {}",
         if !r.index.index_ready {
@@ -481,9 +584,15 @@ pub fn render_text(r: &StatusReport) -> String {
     }
     if r.health.available {
         line(format!(
-            "Health  {} errors, {} advisories, {} informational",
-            r.health.errors, r.health.advisories, r.health.information
+            "Health  {}, {} advisories, {} informational",
+            r.health.verdict, r.health.advisories, r.health.information
         ));
+        if !r.health.never_checked.is_empty() {
+            line(format!(
+                "  never checked: {}",
+                by_area(&r.health.never_checked)
+            ));
+        }
     } else {
         line(format!(
             "Health  unavailable: {}",
@@ -502,8 +611,29 @@ pub fn render_text(r: &StatusReport) -> String {
     ));
     for u in r.usage.last_7d.iter().take(8) {
         line(format!(
-            "  {:<12} {:<10} {:<14} {} ok, {} errors",
-            u.client, u.transport, u.tool, u.ok, u.errors
+            "  {:<12} {:<10} {:<14} {} ok, {} refused, {} errors",
+            u.client, u.transport, u.tool, u.ok, u.refused, u.errors
+        ));
+    }
+    for o in r.usage.outcomes_7d.iter().take(8) {
+        line(format!(
+            "  {:<12} {:<10} {}{}{}",
+            o.tool,
+            o.outcome,
+            o.calls,
+            if o.code.is_empty() { "" } else { "  " },
+            o.code
+        ));
+    }
+    if let Some(started) = &r.audits.last_started {
+        line(format!(
+            "Audits  last scheduled {} ({}), last finished {}",
+            prefix(started, 10),
+            r.audits.last_status.map_or("unknown", |s| s.as_str()),
+            r.audits
+                .last_finished
+                .as_deref()
+                .map_or("never", |at| prefix(at, 10))
         ));
     }
     if !r.usage.top_read.is_empty() {
@@ -558,6 +688,41 @@ pub fn render_text(r: &StatusReport) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a Core commit whose trailers leave the approval open is an anomaly; the form earlier
+    /// builds wrote is not one.
+    #[test]
+    fn an_approval_is_explained_by_its_trailers() {
+        let commit = |author: &str, approved: Option<&str>, id: Option<&str>| CommitLine {
+            commit: "c".repeat(40),
+            short: "cccccccccccc".into(),
+            time: 0,
+            author: author.into(),
+            subject: "Change a rule".into(),
+            approved: approved.map(Into::into),
+            proposal_id: id.map(Into::into),
+        };
+        for (author, approved, id, anomaly) in [
+            ("core", None, None, false),
+            ("core", Some("ui"), Some("req"), false),
+            ("core", Some("tty"), None, true),
+            ("core", None, Some("req"), true),
+            (
+                "core",
+                Some("System/rules/shared.md:rule_change"),
+                None,
+                false,
+            ),
+            ("core", Some("System/rules/shared.md:nonsense"), None, true),
+            ("human", Some("tty"), None, false),
+        ] {
+            assert_eq!(
+                unexplained_approval(&commit(author, approved, id)),
+                anomaly,
+                "{author} {approved:?} {id:?}"
+            );
+        }
+    }
 
     #[test]
     fn vector_coverage_counts_only_body_chunks() {

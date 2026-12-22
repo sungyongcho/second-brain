@@ -533,7 +533,7 @@ fn vectors_and_metrics_constraints() {
     let metrics = storage.open(Db::Metrics).unwrap();
     let usage = |transport: &str, client: &str| {
         metrics.execute(
-            "INSERT INTO usage_stats(day, transport, client, tool) VALUES ('2026-01-01', ?1, ?2, 'search')",
+            "INSERT INTO calls(day, transport, client, tool, outcome) VALUES ('2026-01-01', ?1, ?2, 'search', 'ok')",
             params![transport, client],
         )
     };

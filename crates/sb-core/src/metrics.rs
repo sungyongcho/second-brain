@@ -1,7 +1,8 @@
 //! Best-effort local observability in `metrics.sqlite` (`synchronous = NORMAL`,
 //! `busy_timeout = 100`).
 //!
-//! - `usage_stats` counts calls per UTC day, transport, bounded client label and tool name.
+//! - `calls` counts calls per UTC day, transport, bounded client label, tool name and outcome:
+//!   `ok`, `empty` for a lookup that found nothing, or `refused` or `error` with its code.
 //! - `note_stats` counts reads and writes per Vault path; a move carries a path's counts to its
 //!   new path and a removal drops its row.
 //! - Nothing here stores a query string, a note body or any free text a caller supplies: tool
@@ -56,13 +57,15 @@ pub enum Client {
     Cursor,
     Grok,
     Opencode,
+    /// The provider of an audit run, whichever client it is.
+    Audit,
     Cli,
     Ui,
     Unknown,
 }
 
 impl Client {
-    pub const ALL: [Client; 10] = [
+    pub const ALL: [Client; 11] = [
         Client::ClaudeCode,
         Client::Codex,
         Client::Antigravity,
@@ -70,6 +73,7 @@ impl Client {
         Client::Cursor,
         Client::Grok,
         Client::Opencode,
+        Client::Audit,
         Client::Cli,
         Client::Ui,
         Client::Unknown,
@@ -84,6 +88,7 @@ impl Client {
             Client::Cursor => "cursor",
             Client::Grok => "grok",
             Client::Opencode => "opencode",
+            Client::Audit => "audit",
             Client::Cli => "cli",
             Client::Ui => "ui",
             Client::Unknown => "unknown",
@@ -132,6 +137,72 @@ pub fn valid_tool(tool: &str) -> bool {
         && tool
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// What became of a call. A code comes from the binary's own sets, never from a caller's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallOutcome {
+    /// The call answered.
+    Ok,
+    /// A lookup answered that it found nothing.
+    Empty,
+    /// Second Brain declined the call: a stale revision, a gate, a judged document.
+    Refused(String),
+    /// The call failed, a request of the wrong shape included.
+    Error(String),
+}
+
+impl CallOutcome {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CallOutcome::Ok => "ok",
+            CallOutcome::Empty => "empty",
+            CallOutcome::Refused(_) => "refused",
+            CallOutcome::Error(_) => "error",
+        }
+    }
+
+    /// The code of a refusal or an error, empty when it has none; one that is no short
+    /// identifier is stored as `other`.
+    fn code(&self) -> &str {
+        match self {
+            CallOutcome::Ok | CallOutcome::Empty => "",
+            CallOutcome::Refused(code) | CallOutcome::Error(code) => {
+                if code.is_empty() || valid_tool(code) {
+                    code
+                } else {
+                    "other"
+                }
+            }
+        }
+    }
+}
+
+/// Moves the counters of `usage_stats`, which earlier builds kept without an outcome, into
+/// `calls` and drops the table. A failed call of that time has no code.
+pub(crate) fn adopt_usage_stats(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let old: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'usage_stats')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !old {
+        return Ok(());
+    }
+    tx.execute_batch(
+        "INSERT INTO calls(day, transport, client, tool, outcome, calls, total_ms) \
+             SELECT day, transport, client, tool, 'ok', ok_count, total_ms \
+             FROM usage_stats WHERE ok_count > 0 \
+             ON CONFLICT DO UPDATE SET calls = calls + excluded.calls, \
+                 total_ms = total_ms + excluded.total_ms; \
+         INSERT INTO calls(day, transport, client, tool, outcome, calls, total_ms) \
+             SELECT day, transport, client, tool, 'error', err_count, \
+                 CASE WHEN ok_count = 0 THEN total_ms ELSE 0 END \
+             FROM usage_stats WHERE err_count > 0 \
+             ON CONFLICT DO UPDATE SET calls = calls + excluded.calls, \
+                 total_ms = total_ms + excluded.total_ms; \
+         DROP TABLE usage_stats;",
+    )
 }
 
 fn dropped_map() -> &'static Mutex<HashMap<PathBuf, u64>> {
@@ -232,7 +303,7 @@ impl Metrics {
         transport: Transport,
         client: Client,
         tool: &str,
-        ok: bool,
+        outcome: &CallOutcome,
         elapsed: Duration,
     ) -> bool {
         self.record_call_by(
@@ -240,7 +311,7 @@ impl Metrics {
             transport,
             client,
             tool,
-            ok,
+            outcome,
             elapsed,
         )
     }
@@ -253,7 +324,7 @@ impl Metrics {
         transport: Transport,
         client: Client,
         tool: &str,
-        ok: bool,
+        outcome: &CallOutcome,
         elapsed: Duration,
     ) -> bool {
         let tool = if valid_tool(tool) { tool } else { "other" };
@@ -261,19 +332,18 @@ impl Metrics {
         let ms = elapsed.as_millis().min(i64::MAX as u128) as i64;
         self.record_by(deadline, |tx| {
             tx.execute(
-                "INSERT INTO usage_stats(day, transport, client, tool, ok_count, err_count, total_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-                 ON CONFLICT(day, transport, client, tool) DO UPDATE SET \
-                     ok_count = ok_count + excluded.ok_count, \
-                     err_count = err_count + excluded.err_count, \
+                "INSERT INTO calls(day, transport, client, tool, outcome, code, calls, total_ms) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7) \
+                 ON CONFLICT(day, transport, client, tool, outcome, code) DO UPDATE SET \
+                     calls = calls + 1, \
                      total_ms = total_ms + excluded.total_ms",
                 params![
                     day,
                     transport.as_str(),
                     client.as_str(),
                     tool,
-                    i64::from(ok),
-                    i64::from(!ok),
+                    outcome.as_str(),
+                    outcome.code(),
                     ms
                 ],
             )?;
@@ -348,7 +418,8 @@ impl Metrics {
         })
     }
 
-    /// Opens `metrics.sqlite` read-only, when it exists.
+    /// Opens `metrics.sqlite` read-only, when it exists and this build has written to it: the
+    /// first counted call brings the file of an earlier build up to date.
     pub fn open_read_only(&self) -> Option<Connection> {
         if !self
             .storage
@@ -358,19 +429,41 @@ impl Metrics {
         {
             return None;
         }
-        self.storage.open_read_only(Db::Metrics).ok()
+        let conn = self.storage.open_read_only(Db::Metrics).ok()?;
+        conn.prepare("SELECT outcome FROM calls LIMIT 0").ok()?;
+        Some(conn)
     }
 }
 
 /// Calls of one client and tool over a window.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct UsageRow {
     pub client: String,
     pub tool: String,
     pub transport: String,
+    /// Calls that answered, the empty answers among them.
     pub ok: i64,
+    /// Lookups that found nothing.
+    pub empty: i64,
+    pub refused: i64,
     pub errors: i64,
     pub total_ms: i64,
+}
+
+impl UsageRow {
+    pub fn calls(&self) -> i64 {
+        self.ok + self.refused + self.errors
+    }
+}
+
+/// How often a tool found nothing, was refused or failed, by code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OutcomeRow {
+    pub tool: String,
+    /// `empty`, `refused` or `error`.
+    pub outcome: String,
+    pub code: String,
+    pub calls: i64,
 }
 
 /// One note's counters.
@@ -388,6 +481,8 @@ pub struct UsageSummary {
     pub calls_7d: i64,
     pub calls_30d: i64,
     pub last_7d: Vec<UsageRow>,
+    /// The empty answers, refusals and errors of the last seven days, most first.
+    pub outcomes_7d: Vec<OutcomeRow>,
     pub last_30d: Vec<UsageRow>,
     pub dropped_events: i64,
     pub top_read: Vec<NoteCount>,
@@ -395,9 +490,14 @@ pub struct UsageSummary {
 
 fn window(conn: &Connection, since: &str) -> rusqlite::Result<Vec<UsageRow>> {
     let mut stmt = conn.prepare(
-        "SELECT client, tool, transport, sum(ok_count), sum(err_count), sum(total_ms) \
-         FROM usage_stats WHERE day >= ?1 GROUP BY client, tool, transport \
-         ORDER BY sum(ok_count) + sum(err_count) DESC, client, tool, transport",
+        "SELECT client, tool, transport, \
+             sum(CASE WHEN outcome IN ('ok', 'empty') THEN calls ELSE 0 END), \
+             sum(CASE WHEN outcome = 'empty' THEN calls ELSE 0 END), \
+             sum(CASE WHEN outcome = 'refused' THEN calls ELSE 0 END), \
+             sum(CASE WHEN outcome = 'error' THEN calls ELSE 0 END), \
+             sum(total_ms) \
+         FROM calls WHERE day >= ?1 GROUP BY client, tool, transport \
+         ORDER BY sum(calls) DESC, client, tool, transport",
     )?;
     stmt.query_map([since], |r| {
         Ok(UsageRow {
@@ -405,8 +505,27 @@ fn window(conn: &Connection, since: &str) -> rusqlite::Result<Vec<UsageRow>> {
             tool: r.get(1)?,
             transport: r.get(2)?,
             ok: r.get(3)?,
-            errors: r.get(4)?,
-            total_ms: r.get(5)?,
+            empty: r.get(4)?,
+            refused: r.get(5)?,
+            errors: r.get(6)?,
+            total_ms: r.get(7)?,
+        })
+    })?
+    .collect()
+}
+
+fn outcomes(conn: &Connection, since: &str) -> rusqlite::Result<Vec<OutcomeRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT tool, outcome, code, sum(calls) FROM calls \
+         WHERE day >= ?1 AND outcome <> 'ok' GROUP BY tool, outcome, code \
+         ORDER BY sum(calls) DESC, tool, outcome, code",
+    )?;
+    stmt.query_map([since], |r| {
+        Ok(OutcomeRow {
+            tool: r.get(0)?,
+            outcome: r.get(1)?,
+            code: r.get(2)?,
+            calls: r.get(3)?,
         })
     })?
     .collect()
@@ -417,6 +536,7 @@ fn window(conn: &Connection, since: &str) -> rusqlite::Result<Vec<UsageRow>> {
 pub fn summary(conn: &Connection, now: f64, top: usize) -> rusqlite::Result<UsageSummary> {
     let since = |days: f64| day_of(now - (days - 1.0) * 86_400.0);
     let last_7d = window(conn, &since(7.0))?;
+    let outcomes_7d = outcomes(conn, &since(7.0))?;
     let last_30d = window(conn, &since(30.0))?;
     let dropped_events: i64 = conn
         .query_row(
@@ -439,12 +559,13 @@ pub fn summary(conn: &Connection, now: f64, top: usize) -> rusqlite::Result<Usag
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let total = |rows: &[UsageRow]| rows.iter().map(|r| r.ok + r.errors).sum();
+    let total = |rows: &[UsageRow]| rows.iter().map(UsageRow::calls).sum();
     Ok(UsageSummary {
         available: true,
         calls_7d: total(&last_7d),
         calls_30d: total(&last_30d),
         last_7d,
+        outcomes_7d,
         last_30d,
         dropped_events,
         top_read,

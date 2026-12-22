@@ -1860,6 +1860,102 @@ fn a_refused_finding_waits_for_the_next_run_until_it_is_settled() {
     assert_eq!(ok(&sb.run(&["audit", "status"]))["open_refused"], json!([]));
 }
 
+/// The finding no run could fix stands in Health until its note is corrected.
+#[test]
+fn a_refused_finding_is_in_health_until_the_note_is_corrected() {
+    let sb = timer_sandbox();
+    let path = "Notes/current.md";
+    let original = note_text(
+        "Current",
+        "The shelf holds 223 parts.\n\nIt stands by the door.",
+    );
+    seed_notes(&sb, &[(path, &original)]);
+    let mut gone = fresh_edit(
+        &sb,
+        "too-much",
+        path,
+        &note_text("Current", "It holds 225 parts."),
+    );
+    gone["reason"] = json!("The shelf holds 225 parts, not 223");
+    maintenance_run(&sb, &[(&gone, "refused")]);
+    let refused_in = |report: &Value| -> Vec<Value> {
+        let all = report["advisories"].as_array().unwrap();
+        all.iter()
+            .filter(|f| f["kind"] == "refused_fix")
+            .cloned()
+            .collect()
+    };
+    let found = refused_in(&ok(&sb.run(&["health"])));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["paths"], json!([path]));
+    assert_eq!(found[0]["code"], "loss");
+    let detail = found[0]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("too-much") && detail.contains("225 parts, not 223"),
+        "{detail}"
+    );
+    // It is the note's finding and no other owner's.
+    assert!(refused_in(&ok(&sb.run(&["health", "Projects/acme-api"]))).is_empty());
+    // Changing something else keeps it; correcting the line ends it, without another run.
+    for (id, from, to, left) in [("other", "door", "window", 1), ("fix", "223", "225", 0)] {
+        let text = sb.read(path).replace(from, to);
+        ok(&sb.run_stdin(
+            &["write", "-"],
+            &fresh_edit(&sb, id, path, &text).to_string(),
+        ));
+        assert_eq!(refused_in(&ok(&sb.run(&["health"]))).len(), left, "{id}");
+    }
+}
+
+/// Nobody watches a timer: a run that could not even start is on record as failed, and so is one
+/// whose process died under it.
+#[test]
+fn a_scheduled_audit_that_could_not_start_or_was_killed_reads_as_failed() {
+    let sb = timer_sandbox();
+    let status = || ok(&sb.run(&["audit", "status"]));
+    let healthy = || ok(&sb.run(&["status"]));
+    assert_eq!(healthy()["attention"], json!([]));
+    assert_eq!(healthy()["audits"]["last_started"], Value::Null);
+
+    // A provider that is not there: naming a built-in one would start it where it is installed.
+    configure_audit_command(&sb, &sb.root().join("no-such-provider"), "");
+    let out = sb.run(&["audit", "--trigger", "timer"]);
+    assert!(!out.status.success());
+    let runs = status()["runs"].clone();
+    assert_eq!(runs.as_array().unwrap().len(), 1, "{runs}");
+    let failed = &runs[0];
+    assert_eq!(
+        (&failed["trigger"], &failed["status"]),
+        (&json!("timer"), &json!("failed"))
+    );
+    let error = failed["error"].as_str().unwrap();
+    assert!(error.contains("custom is not usable"), "{error}");
+    assert!(failed["finished_at"].is_string());
+    // It is no baseline for the next run, and the status page says so.
+    assert!(!sb.state().join("audit/state.json").is_file());
+    let attention = healthy()["attention"].clone();
+    assert_eq!(attention, json!(["No scheduled audit has finished yet."]));
+
+    // A manual run on a request of the wrong shape leaves nothing.
+    assert!(
+        !sb.run(&["audit", "--effort", "no-such-effort"])
+            .status
+            .success()
+    );
+    assert_eq!(status()["runs"].as_array().unwrap().len(), 1);
+
+    // The record a killed process left says `running` for ever.
+    let id = failed["id"].as_str().unwrap();
+    let file = sb.state().join("audit/runs").join(format!("{id}.json"));
+    let mut record: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    record["status"] = json!("running");
+    record["error"] = Value::Null;
+    fs::write(&file, record.to_string()).unwrap();
+    let runs = status()["runs"].clone();
+    assert_eq!(runs[0]["status"], "failed");
+    assert!(runs[0]["error"].as_str().unwrap().contains("process ended"));
+}
+
 /// A folder a killed model refresh left behind, and a registered repository that cannot be read
 /// for a night, cost neither the run nor what the next one compares with.
 #[test]

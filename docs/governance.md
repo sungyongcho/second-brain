@@ -177,15 +177,18 @@ commits with the reasons given by `record skip` over the last day. The markup ca
 style, so it works under the viewer's `style-src 'self'`, and the viewer shows times in the
 reader's time zone.
 
-`/audit` shows semantic-drift provider discovery, the resolved provider, model, effort,
-fast-mode and ultracode state, scope, organization toggle and timeout, the last completed audit
-baseline, safe settings a browser may write, provider-pool and model-catalog controls, a live
-read-only preview of structural organization candidates, and five recent runs per page. Use
-**Older** and **Newer** to browse retained runs; the latest status stays at the top. `GET
-/audit` is read-only: it does not create or rewrite `settings.json`, `models-cache.json`, any
-SQLite database or telemetry. Unreadable run files are skipped with a warning instead of breaking
-the page, and a manual run that fails before its run record exists leaves a redacted error banner.
-With an incremental scope the page shows **Run incremental audit** and **Force run**; with a full
+`/audit` shows semantic-drift provider discovery, the resolved provider, model, effort, fast-mode
+and ultracode state, scope, organization toggle and timeout, the last completed audit baseline,
+safe settings a browser may write, provider-pool and model-catalog controls, a live read-only
+preview of structural organization candidates, and five recent runs per page. Use **Older** and
+**Newer** to browse retained runs; the latest status stays at the top. `GET /audit` is read-only:
+it does not create or rewrite `settings.json`, `models-cache.json`, any SQLite database or
+telemetry. Unreadable run files are skipped with a warning instead of breaking the page.
+
+The page says when no provider can run an audit. A run that failed before it could start, such as a
+scheduled one without a usable provider or a current index, stands in the history as failed with
+its redacted reason, and so does one whose process ended under it. A manual one also leaves an
+error banner. With an incremental scope the page shows **Run incremental audit** and **Force run**; with a full
 scope it shows **Run full audit**. `POST /audit/run` serializes admission, takes `audit.lock`
 synchronously before its redirect and spawns no worker when the lock is already held. The worker
 is tracked while it runs, and viewer shutdown waits for it rather than abandoning the lock and

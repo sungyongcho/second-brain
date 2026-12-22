@@ -152,6 +152,11 @@ pub struct View {
     pub held_dir: Option<PathBuf>,
     /// The `HEAD` tree, on a live view whose index is current.
     pub head_tree: Option<Tree>,
+    /// Whether an interrupted write turn waits for `second-brain recover`, on a live view.
+    /// Ordinary commits of the owner after the last settled turn are no interruption.
+    pub interrupted: bool,
+    pub vault_path: PathBuf,
+    pub state_path: PathBuf,
     pub proc: ProcSource,
 }
 
@@ -319,13 +324,21 @@ fn status_of(search: Option<&Connection>) -> Result<IndexStatus, QueryError> {
     })
 }
 
-fn empty_view(proc: ProcSource, held_dir: Option<PathBuf>) -> View {
+fn empty_view(
+    vault_path: &Path,
+    state_path: &Path,
+    proc: ProcSource,
+    held_dir: Option<PathBuf>,
+) -> View {
     View {
         search: None,
         state: None,
         index: IndexStatus::default(),
         held_dir,
         head_tree: None,
+        interrupted: false,
+        vault_path: vault_path.to_owned(),
+        state_path: state_path.to_owned(),
         proc,
     }
 }
@@ -337,11 +350,11 @@ pub fn open_index_only(
     proc: ProcSource,
 ) -> Result<View, QueryError> {
     let Some((git_dir, common_dir)) = fs_git_dirs(vault_path) else {
-        return Ok(empty_view(proc, None));
+        return Ok(empty_view(vault_path, state_path, proc, None));
     };
     let held_dir = Some(common_dir.join(crate::turn::HELD_DIR));
     let Some(id) = stored_vault_id(&common_dir) else {
-        return Ok(empty_view(proc, held_dir));
+        return Ok(empty_view(vault_path, state_path, proc, held_dir));
     };
     let search = open_existing(state_path, Db::Search, &id)?;
     let state = open_existing(state_path, Db::State, &id)?;
@@ -355,9 +368,7 @@ pub fn open_index_only(
         search,
         state,
         index,
-        held_dir,
-        head_tree: None,
-        proc,
+        ..empty_view(vault_path, state_path, proc, held_dir)
     })
 }
 
@@ -460,22 +471,36 @@ fn human_only(repo: &Repo, settled: Option<&str>, head: &str) -> Result<bool, Qu
     Ok(repo.core_commits(settled, head)?.is_empty())
 }
 
+/// Whether every Core turn up to `head` is published and settled.
+fn settled_at(repo: &Repo, head: &str) -> Result<bool, QueryError> {
+    let settled = repo.resolve_ref(SETTLED_REF)?;
+    Ok(settled.as_deref() == Some(head) || human_only(repo, settled.as_deref(), head)?)
+}
+
 /// The live view: a stat walk, and a refresh under a non-blocking writer lock when the walk or
 /// `HEAD` moved past the index.
 pub fn open_live(opts: &CoreOptions) -> Result<View, QueryError> {
     let core = Core::open(opts.clone())?;
     let repo: &Repo = core.repo();
     let held_dir = Some(core.held_dir());
-    let Some(id) = stored_vault_id(repo.common_dir()) else {
-        return Ok(empty_view(opts.proc.clone(), held_dir));
-    };
     let state_path = &opts.state_path;
+    let empty = || {
+        empty_view(
+            &opts.vault_path,
+            state_path,
+            opts.proc.clone(),
+            held_dir.clone(),
+        )
+    };
+    let Some(id) = stored_vault_id(repo.common_dir()) else {
+        return Ok(empty());
+    };
     let head = repo.head()?;
     let dirty = {
         let Some(search) = open_existing(state_path, Db::Search, &id)? else {
             return Ok(View {
                 state: open_existing(state_path, Db::State, &id)?,
-                ..empty_view(opts.proc.clone(), held_dir)
+                ..empty()
             });
         };
         let indexed = index::meta(&search, "indexed_commit")?.unwrap_or_default();
@@ -494,6 +519,7 @@ pub fn open_live(opts: &CoreOptions) -> Result<View, QueryError> {
     };
     let mut stale = false;
     let mut refreshed = false;
+    let mut interrupted = false;
     if dirty {
         match WriterLock::try_acquire(repo.common_dir())? {
             None => stale = true,
@@ -502,10 +528,8 @@ pub fn open_live(opts: &CoreOptions) -> Result<View, QueryError> {
                 // `HEAD` that ordinary human commits moved past a fully settled Core history
                 // (no Core turn left unpublished or unsettled).
                 let head_now = repo.head()?;
-                let settled = repo.resolve_ref(SETTLED_REF)?;
-                let indexable = settled.as_deref() == Some(head_now.as_str())
-                    || human_only(repo, settled.as_deref(), &head_now)?;
-                if !indexable {
+                if !settled_at(repo, &head_now)? {
+                    interrupted = true;
                     stale = true;
                 } else {
                     let storage = storage::Storage {
@@ -530,13 +554,21 @@ pub fn open_live(opts: &CoreOptions) -> Result<View, QueryError> {
     } else {
         None
     };
+    // An index already at an unsettled `HEAD` needed no refresh, so nothing above looked. A turn
+    // that runs right now holds the writer lock and is no interruption.
+    if !dirty && !settled_at(repo, &repo.head()?)? {
+        interrupted = match WriterLock::try_acquire(repo.common_dir())? {
+            Some(_lock) => !settled_at(repo, &repo.head()?)?,
+            None => false,
+        };
+    }
     Ok(View {
         search,
         state,
         index,
-        held_dir,
         head_tree,
-        proc: opts.proc.clone(),
+        interrupted,
+        ..empty()
     })
 }
 
@@ -744,7 +776,7 @@ mod tests {
         let view = View {
             index: status_of(Some(&search)).unwrap(),
             search: Some(search),
-            ..empty_view(ProcSource::default(), None)
+            ..empty_view(dir.path(), dir.path(), ProcSource::default(), None)
         };
         assert!(view.index.index_ready && !view.index.index_stale);
         assert!(!view.index.index_epoch.is_empty());

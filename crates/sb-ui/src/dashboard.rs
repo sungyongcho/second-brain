@@ -12,10 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use sb_core::health::Finding;
-use sb_core::metrics::UsageRow;
+use sb_core::metrics::{OutcomeRow, UsageRow};
 
 use crate::html::{count, escape, proposal_url};
-use crate::status::{DocLimits, StatusReport};
+use crate::status::{DocLimits, StatusReport, by_area};
 
 /// Tool rows a ranking shows before its toggle.
 const TOOLS_SHOWN: usize = 8;
@@ -254,6 +254,7 @@ struct ToolUse {
 struct Window {
     calls: i64,
     ok: i64,
+    refused: i64,
     errors: i64,
     ms: i64,
     clients: BTreeMap<String, ClientUse>,
@@ -265,9 +266,10 @@ impl Window {
     fn new(rows: &[UsageRow]) -> Self {
         let mut w = Self::default();
         for row in rows {
-            let calls = row.ok + row.errors;
+            let calls = row.calls();
             w.calls += calls;
             w.ok += row.ok;
+            w.refused += row.refused;
             w.errors += row.errors;
             w.ms += row.total_ms;
             let client = w.clients.entry(row.client.clone()).or_default();
@@ -365,8 +367,7 @@ fn abbreviated(client: &str) -> String {
 // ------------------------------------------------------------------ sections
 
 fn header(r: &StatusReport) -> String {
-    let healthy = r.status == "ok" && r.health.available && r.health.errors == 0;
-    let pill = if healthy {
+    let pill = if r.attention.is_empty() {
         r#"<span class="pill p-ok"><span class="dot"></span>Operational</span>"#
     } else {
         r#"<span class="pill p-warn"><span class="dot"></span>Needs attention</span>"#
@@ -387,11 +388,19 @@ fn header(r: &StatusReport) -> String {
             )
         })
         .unwrap_or_default();
+    let reasons = if r.attention.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<p class="notice" role="status">{}</p>"#,
+            escape(&r.attention.join(" "))
+        )
+    };
     format!(
         "<header class=\"hd\"><h1>Status</h1>{pill}<span class=\"path\">{}</span>{when}\
          <div class=\"chips\"><span class=\"chip\">Release r{}</span>\
          <span class=\"chip\">{} @ {}</span><span class=\"chip\">SQLite {}</span>\
-         <span class=\"chip\">Git {}</span></div></header>",
+         <span class=\"chip\">Git {}</span></div></header>{reasons}",
         escape(&r.vault.path),
         escape(&r.versions.release),
         escape(branch),
@@ -436,32 +445,36 @@ fn tiles(r: &StatusReport, now: f64) -> String {
     };
 
     let h = &r.health;
-    let anomalies = count(
-        r.approval_anomalies.len(),
-        "approval anomaly",
-        "approval anomalies",
-    );
     let health = if !h.available {
         format!(
             "<div class=\"card kpi\"><div class=\"kh\"><span class=\"lbl\">Health</span>{}</div>\
              <span class=\"val\">&ndash;</span><span class=\"sub\">health is unavailable</span>\
-             <span class=\"sub\">{anomalies}</span>{HEALTH_LINK}</div>",
+             <span class=\"sub\"></span>{HEALTH_LINK}</div>",
             badge("warn", "Unknown"),
         )
     } else {
         format!(
             "<div class=\"card kpi\"><div class=\"kh\"><span class=\"lbl\">Health</span>{}</div>\
              <span class=\"val\">{}<small>{}</small></span><span class=\"sub\">{} &middot; {} info</span>\
-             <span class=\"sub\">{anomalies}</span>{HEALTH_LINK}</div>",
+             <span class=\"sub\">{}</span>{HEALTH_LINK}</div>",
             if h.errors == 0 {
                 badge("ok", "OK")
             } else {
                 badge("bad", "Errors")
             },
             h.errors,
-            if h.errors == 1 { "error" } else { "errors" },
+            match h.errors {
+                0 => "structural errors",
+                1 => "error",
+                _ => "errors",
+            },
             count(h.advisories, "advisory", "advisories"),
             h.information,
+            count(
+                h.never_checked.values().sum(),
+                "document never checked",
+                "documents never checked"
+            ),
         )
     };
 
@@ -491,7 +504,7 @@ fn tiles(r: &StatusReport, now: f64) -> String {
 
     let (state, value) = if !r.index.index_ready {
         (badge("warn", "No index"), "No index")
-    } else if !r.vault.settled_at_head {
+    } else if r.vault.interrupted {
         (badge("warn", "Unsettled"), "Unsettled")
     } else if r.index.index_stale {
         (badge("warn", "Behind"), "Index behind")
@@ -509,10 +522,10 @@ fn tiles(r: &StatusReport, now: f64) -> String {
         "<div class=\"card kpi\"><div class=\"kh\"><span class=\"lbl\">Sync</span>{state}</div>\
          <span class=\"val\">{value}</span>\
          <span class=\"sub\">{} &middot; index gen {}</span><span class=\"sub\">{vectors}</span></div>",
-        if r.vault.settled_at_head {
-            "settled"
+        if r.vault.interrupted {
+            "an interrupted write waits for recovery"
         } else {
-            "settled ref behind HEAD"
+            "settled"
         },
         r.index.index_generation,
     );
@@ -547,8 +560,8 @@ fn usage(r: &StatusReport) -> String {
          <span class=\"w30\">{} in use</span></span><span class=\"tabs\"><label for=\"sb-tv\">By volume</label>\
          <label for=\"sb-tl\">By latency</label></span></div>\
          <div class=\"p-vol\">{}{}</div><div class=\"p-lat\">{}{}</div></section></div>",
-        traffic(&w7, "w7", &palette, dropped),
-        traffic(&w30, "w30", &palette, dropped),
+        traffic(&w7, "w7", &palette, dropped, &r.usage.outcomes_7d),
+        traffic(&w30, "w30", &palette, dropped, &[]),
         w7.tools.len(),
         w30.tools.len(),
         tools_volume(&w7, "w7", &palette),
@@ -558,7 +571,47 @@ fn usage(r: &StatusReport) -> String {
     )
 }
 
-fn traffic(w: &Window, key: &str, palette: &Palette, dropped: i64) -> String {
+/// The first empty answers, refusals and errors of a window, by tool and code.
+fn unanswered(outcomes: &[OutcomeRow]) -> String {
+    const SHOWN: usize = 6;
+    if outcomes.is_empty() {
+        return String::new();
+    }
+    let shown: Vec<String> = outcomes
+        .iter()
+        .take(SHOWN)
+        .map(|o| {
+            let what = match (o.outcome.as_str(), o.code.as_str()) {
+                ("empty", _) => "found nothing".to_owned(),
+                (outcome, "") => outcome.to_owned(),
+                (outcome, code) => format!("{outcome} {code}"),
+            };
+            format!(
+                "{} {} <b>{}</b>",
+                escape(&o.tool),
+                escape(&what),
+                num(o.calls)
+            )
+        })
+        .collect();
+    let more = if outcomes.len() > SHOWN {
+        " &middot; &hellip;"
+    } else {
+        ""
+    };
+    format!(
+        r#"<p class="cap">Without a result: {}{more}</p>"#,
+        shown.join(" &middot; ")
+    )
+}
+
+fn traffic(
+    w: &Window,
+    key: &str,
+    palette: &Palette,
+    dropped: i64,
+    outcomes: &[OutcomeRow],
+) -> String {
     if w.calls == 0 {
         return format!(
             r#"<div class="{key}"><p class="empty">No calls in this window.</p></div>"#
@@ -579,10 +632,14 @@ fn traffic(w: &Window, key: &str, palette: &Palette, dropped: i64) -> String {
          <span class=\"num\">{:.1}<small>ms</small></span><span class=\"sub\">per call</span></div></div>\
          <p class=\"cap by\">Share of calls by client</p>",
         num(w.calls),
-        count(
-            usize::try_from(dropped).unwrap_or(0),
-            "dropped event",
-            "dropped events"
+        format_args!(
+            "{} refused &middot; {}",
+            num(w.refused),
+            count(
+                usize::try_from(dropped).unwrap_or(0),
+                "dropped event",
+                "dropped events"
+            )
         ),
         num(w.ok),
         share(w.ok, w.calls),
@@ -683,8 +740,9 @@ fn traffic(w: &Window, key: &str, palette: &Palette, dropped: i64) -> String {
         .collect();
     let _ = write!(
         out,
-        r#"<p class="cap">By transport: {}</p></div>"#,
-        line.join(" &middot; ")
+        r#"<p class="cap">By transport: {}</p>{}</div>"#,
+        line.join(" &middot; "),
+        unanswered(outcomes)
     );
     out
 }
@@ -1060,8 +1118,20 @@ fn health(r: &StatusReport) -> String {
         },
         h.information,
     );
+    let unchecked = if h.never_checked.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<p class=\"cap\">Never checked: {}. Health reads structure and dates; it does not say \
+             whether a statement is true.</p>",
+            escape(&by_area(&h.never_checked))
+        )
+    };
     if h.top_errors.is_empty() && h.top_advisories.is_empty() {
-        out.push_str("<p class=\"empty\">No errors or advisories.</p></section>");
+        let _ = write!(
+            out,
+            "<p class=\"empty\">No structural errors and no advisories.</p>{unchecked}</section>"
+        );
         return out;
     }
     let limits = r.doc_limits;
@@ -1128,6 +1198,7 @@ fn health(r: &StatusReport) -> String {
     if !caption.is_empty() {
         let _ = write!(out, r#"<p class="cap">{caption}</p>"#);
     }
+    out.push_str(&unchecked);
     out.push_str("</section>");
     out
 }
@@ -1471,8 +1542,7 @@ mod tests {
             tool: "pull".into(),
             transport: "cli".into(),
             ok,
-            errors: 0,
-            total_ms: 0,
+            ..UsageRow::default()
         };
         let w7 = Window::new(&[row("b", 5), row("a", 9)]);
         let w30 = Window::new(&[

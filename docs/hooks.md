@@ -43,7 +43,8 @@ with something the project must remember. This reminder precedes the lists that 
 
 The context carries one sentence of the record check, under the hub line, when no record and
 no reason acknowledges the commit the repository's `HEAD` names, or when nothing acknowledges
-the repository yet. The hook reads `HEAD` from the checkout's ref files and the acknowledgements
+the repository yet. Where the commit hooks
+[note whose commit it is](#whose-commit-it-is) it says nothing: a session that starts owes none. The hook reads `HEAD` from the checkout's ref files and the acknowledgements
 from `state.sqlite`, so it still runs no `git` command. Without Git it can neither list the
 commits nor tell whether `HEAD` is an ancestor of an acknowledged commit, which is recorded
 too: the sentence names `second-brain record status` for that. It says nothing while the
@@ -155,19 +156,20 @@ nothing else does:
 
 - a committed `write` that changes a document under the owner whose hub lists the repository,
   made by a writer that works in the repository: the working directory of the writing process
-  lies in one of its checkouts. That process is the `second-brain mcp` server a client starts
-  in its session's directory, or the command;
+  lies in one of its checkouts, or its session made commits there. That process is the
+  `second-brain mcp` server a client starts in its session's directory, or the command;
 - `second-brain record skip --reason "<one line>"`: the statement that the work needs no
   record, or that its record was written from elsewhere. It is a commit of the Vault that
   changes no file and carries the reason.
 
-A write acknowledges the checkout its writer works in and no other. A record that another
-session writes from another directory says nothing of work its writer does not stand in, and
-neither does an approval, which the owner gives at a terminal: both acknowledge nothing,
-whatever they say.
+A write acknowledges the checkout its writer works in, and the commits its own session made in any
+other work tree of the owner's repositories. A record that another session writes from another
+directory says nothing of work it neither made nor stands in, and neither does an approval, which
+the owner gives at a terminal: both acknowledge nothing, whatever they say.
 
 Either one acknowledges the commit that is the checkout's `HEAD` at that moment and its
-uncommitted changes of tracked files. A repository is **recorded** when its `HEAD` is an
+uncommitted changes of tracked files. For a checkout as a whole, which is how `record status` and
+the push gate see it, a repository is **recorded** when its `HEAD` is an
 acknowledged commit or an ancestor of one, and its tracked files are as they were acknowledged
 or unchanged. Commits and edits past that are unrecorded work; a repository without a commit
 holds none. A repository that nothing acknowledges yet is unrecorded from its first commit:
@@ -181,12 +183,17 @@ reason. `git push --no-verify` and a client without a stop hook go around it.
 ### The stop gate
 
 `second-brain hook stop` is for a client whose stop hook can send the agent back to work. In a
-registered repository with unrecorded work it refuses, naming the unrecorded commits, the
-edited files and the two ways out. It refuses **once for each state** of the repository
-(`HEAD` and the tracked changes) in a session, never twice, and never when the client says it
-is already continuing because of a stop hook (`stop_hook_active`, or Antigravity's
-`continuationActive`), so a turn always ends. A turn that did not end on its own is never
-continued either: when the input carries `terminationReason` and it is not `NO_TOOL_CALL`
+registered repository it asks the session for **the commits it made itself**, in every work tree of
+the repository, that no record and no reason of its own acknowledges. What another session
+committed, edited or acknowledged is nothing to it: a session that made no commit is never asked,
+and one session's record never answers for another's commit. Uncommitted edits are work in hand and
+are not asked about.
+
+It asks **once for each commit** in a session, and never when the client says it is already
+continuing because of a stop hook (`stop_hook_active`, or Antigravity's `continuationActive`), so a
+turn always ends. The message says that a turn with unfinished work may simply end again, without a
+reason: the push gate asks before the commit leaves the machine. A turn that did not end on its own
+is never continued either: when the input carries `terminationReason` and it is not `NO_TOOL_CALL`
 (`USER_CANCELED`, `ERROR`, `MAX_INVOCATIONS`, `MAX_TOKEN_BUDGET_EXCEEDED` and any other),
 the turn ends.
 Everywhere else it prints nothing and exits 0.
@@ -202,8 +209,8 @@ whole or the input ends: `session_id` (else `conversationId`), `cwd` (else the f
 absolute directory of `workspacePaths`), `stop_hook_active` (or `continuationActive`) and
 `terminationReason`. The session is `--session`, else that session id, else
 `SECOND_BRAIN_SESSION` or `CLAUDE_CODE_SESSION_ID` of the environment; calls that name none
-share one. The states a session was refused are kept in one small file per session under
-`<state_path>/stop-hook/`, removed 30 days after its last refusal.
+share one. The commits a session was asked for are kept in one small file per session under
+`<state_path>/stop-hook/`, removed 30 days after the last one.
 
 In `~/.claude/settings.json`, beside the session-start hook:
 
@@ -221,22 +228,53 @@ In `~/.claude/settings.json`, beside the session-start hook:
 }
 ```
 
+### Whose commit it is
+
+Git names the person behind a commit and no session, so two of the Git hooks that `hook install`
+writes take notes. `post-commit` notes each new commit with what identifies the session above it.
+`post-rewrite` notes which commit an amend or a rebase replaced: what was recorded stays recorded,
+and a session that rebases another's commit does not take it over. A commit from a person's own
+shell belongs to no session and is left to the push gate. The notes of a repository are one file
+under `<state_path>/authors/`, with the older half dropped past 1 MiB; both hooks say nothing and
+never fail a commit.
+
+A session is known by the innermost client above the process, which matters when one client runs
+another from its shell and the inner one inherits the variables of the outer:
+
+| Client | In its shell | In its stop hook's input |
+|---|---|---|
+| Claude Code | `CLAUDE_CODE_SESSION_ID` | `session_id` |
+| Codex | `CODEX_THREAD_ID` | `session_id` |
+| Antigravity | `ANTIGRAVITY_ROOT_CONVERSATION_ID`, `ANTIGRAVITY_CONVERSATION_ID` | `rootConversationId`, `conversationId` |
+| Devin and others | nothing | `session_id`, which the shell does not know |
+
+Where the shell names no session, the client's outermost process stands for it, and
+`T3CODE_THREAD_ID` tells the threads of T3 Code apart. `SECOND_BRAIN_SESSION` in the environment of
+the client goes before all of them. Every part is kept as a digest.
+
+A repository without these notes, because `hook install` never ran in it, is asked about as a
+checkout: any session that ends a turn there is asked for its unrecorded commits, whoever made them,
+and the message names the command that changes it.
+
 ### The push gate
 
 `second-brain hook pre-push` is Git's `pre-push` hook. It refuses a push that would add a
 commit nothing acknowledges: it names those commits for each pushed ref, and the same two ways
-out. A deletion passes; a tag passes when its commit is acknowledged; commits the remote
-already holds are not counted. A linked work tree pushes as its repository. Outside a
-registered repository it exits 0 silently.
+out. It asks for the repository, whoever made the commits, and any acknowledgement counts. A
+deletion passes; a tag passes when its commit is acknowledged; commits that a branch of the remote
+already holds, as far as the remote-tracking refs say, are not counted, also when the pushed branch
+is new there. A linked work tree pushes as its repository. Outside a registered repository it exits
+0 silently.
 
 ```sh
 second-brain hook install [--repo <path>]
 ```
 
-writes the hook into a registered repository, in the directory Git runs hooks from (so
-`core.hooksPath` is honoured). It never overwrites a hook somebody else wrote: it answers
-`hook_exists` with the line to add to it, and `already_installed` when that hook runs the
-check already. The script runs the binary that installed it, by its absolute path, with the
+writes the check's three Git hooks (`pre-push`, `post-commit`, `post-rewrite`) into a registered
+repository, in the directory Git runs hooks from (so `core.hooksPath` is honoured), and lists each
+under `hooks`. It never overwrites a hook somebody else wrote: it answers `hook_exists` with the
+line to add to it, installs the others all the same, and says `already_installed` when that hook
+runs the check already. Each script runs the binary that installed it, by its absolute path, with the
 `--config` (or `--vault` and `--state`) the installing command was given, and never looks a
 program up by name. Only the check's own refusal, exit status 1, stops a push: a binary that
 is gone and a check that ends any other way print a warning and let the push pass, and the
@@ -265,6 +303,6 @@ that was never built, a database another process holds, `git` missing or not ans
 ends, a command line that does not parse, a gate that crashes or is killed, the installed
 binary gone.
 
-`second-brain doctor` says, for each registered repository, whether the pre-push hook is
+`second-brain doctor` says, for each registered repository, whether each of the three Git hooks is
 installed and whether the stop hook of Claude Code, Codex, Antigravity and Devin is
 configured ([cli.md](cli.md#doctor)).

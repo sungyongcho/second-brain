@@ -38,6 +38,7 @@ use sb_core::config::{Config, Environment};
 use sb_core::history;
 use sb_core::metrics::{CallOutcome, Client, Metrics, Transport};
 use sb_core::proposals;
+use sb_core::record::Caller;
 use sb_core::session;
 use sb_core::turn::{ApprovedVia, Core, CoreOptions, Faults, Outcome, Refusal, RefusalCode};
 use sb_search::{Filters, PullRequest, SearchRequest, evidence};
@@ -157,8 +158,8 @@ enum HookAction {
         #[arg(long, value_enum, default_value_t = hook::HookFormat::Json)]
         format: hook::HookFormat,
     },
-    /// The end of an agent's turn: sends the agent back to work once for each state of a
-    /// registered repository that holds unrecorded work. Reads a `Stop` hook's JSON input.
+    /// The end of an agent's turn: asks the session once for each commit it made in a registered
+    /// repository that no record and no reason acknowledges. Reads a `Stop` hook's JSON input.
     Stop {
         #[arg(long, value_enum, default_value_t = gate::StopFormat::Json)]
         format: gate::StopFormat,
@@ -169,7 +170,19 @@ enum HookAction {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Install the pre-push hook into a registered repository, never over an existing hook.
+    /// Git's post-commit hook: notes which session made the commit. Says nothing, never fails.
+    PostCommit {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        args: Vec<String>,
+    },
+    /// Git's post-rewrite hook: notes which commits an amend or a rebase replaced.
+    PostRewrite {
+        /// The command that rewrote them, as Git passes it.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Install the check's Git hooks (pre-push, post-commit, post-rewrite) into a registered
+    /// repository, never over an existing hook.
     Install {
         /// A directory inside the repository (default: the working directory).
         #[arg(long, value_name = "PATH")]
@@ -929,7 +942,8 @@ fn run(cli: &Cli) -> Result<Printed, Failure> {
         }
         Command::Record { action } => match action {
             RecordAction::Status { repo, all } => {
-                Ok(record::status(&config, repo.as_deref(), *all)?.into())
+                let caller = Caller::current(cli.session.as_deref());
+                Ok(record::status(&config, repo.as_deref(), *all, &caller)?.into())
             }
             RecordAction::Skip { reason, repo } => {
                 let ctx = ctx_of(cli, &config);
@@ -1662,6 +1676,7 @@ fn hook_stop(cli: &Cli, format: gate::StopFormat) -> ExitCode {
             &cwd,
             cli.session.as_deref(),
             named.as_deref(),
+            Caller::current(cli.session.as_deref()),
         )
     });
     let (out, err, code) = gate::print_stop(&verdict, format);
@@ -1674,11 +1689,22 @@ fn hook_stop(cli: &Cli, format: gate::StopFormat) -> ExitCode {
     ExitCode::from(code)
 }
 
-fn hook_pre_push(cli: &Cli) -> ExitCode {
+/// `post-commit`, or `post-rewrite` when `rewrote`: silent, and always a success.
+fn hook_note(cli: &Cli, rewrote: bool) -> ExitCode {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let lines = rewrote.then(|| hook_input().unwrap_or_default());
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let caller = Caller::current(cli.session.as_deref());
+        gate::note(load_config(cli), &cwd, &caller, lines.as_deref());
+    }));
+    ExitCode::SUCCESS
+}
+
+fn hook_pre_push(cli: &Cli, remote: Option<&str>) -> ExitCode {
     let verdict = guarded("the push passes", || {
         let lines = hook_input();
         let cwd = std::env::current_dir().unwrap_or_default();
-        gate::pre_push(load_config(cli), &cwd, lines.as_deref())
+        gate::pre_push(load_config(cli), &cwd, remote, lines.as_deref())
     });
     match verdict {
         gate::Verdict::Pass => ExitCode::SUCCESS,
@@ -1710,8 +1736,8 @@ fn terminal_safe(text: &str) -> String {
     out
 }
 
-/// Whether the command line asks for one of the two gates: its command is `hook`, and the
-/// first hook name after that is `stop` or `pre-push`, whatever else stands on the line. The
+/// Whether the command line asks for a gate or a hook that notes a commit: its command is
+/// `hook`, and the first hook name after that is one of theirs, whatever else stands on the line. The
 /// command is the first argument that names one and is not the value of a global option.
 fn gate_asked(args: &[String]) -> bool {
     let cli = <Cli as clap::CommandFactory>::command();
@@ -1739,10 +1765,20 @@ fn gate_asked(args: &[String]) -> bool {
             .find(|arg| {
                 matches!(
                     arg.as_str(),
-                    "session-start" | "stop" | "pre-push" | "install"
+                    "session-start"
+                        | "stop"
+                        | "pre-push"
+                        | "post-commit"
+                        | "post-rewrite"
+                        | "install"
                 )
             })
-            .is_some_and(|name| matches!(name.as_str(), "stop" | "pre-push"))
+            .is_some_and(|name| {
+                matches!(
+                    name.as_str(),
+                    "stop" | "pre-push" | "post-commit" | "post-rewrite"
+                )
+            })
 }
 
 fn doctor_command(cli: &Cli, t3: bool, t3_root: Option<&Path>) -> ExitCode {
@@ -1848,8 +1884,14 @@ fn main() -> ExitCode {
             action: HookAction::Stop { format },
         } => return hook_stop(&cli, *format),
         Command::Hook {
-            action: HookAction::PrePush { .. },
-        } => return hook_pre_push(&cli),
+            action: HookAction::PrePush { args },
+        } => return hook_pre_push(&cli, args.first().map(String::as_str)),
+        Command::Hook {
+            action: HookAction::PostCommit { .. },
+        } => return hook_note(&cli, false),
+        Command::Hook {
+            action: HookAction::PostRewrite { .. },
+        } => return hook_note(&cli, true),
         Command::Doctor { t3, t3_root } => return doctor_command(&cli, *t3, t3_root.as_deref()),
         Command::AgentInstructions => {
             print!("{}", include_str!("agent-instructions.md"));

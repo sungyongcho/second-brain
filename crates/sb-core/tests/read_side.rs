@@ -1008,9 +1008,11 @@ fn context_names_the_newest_logs_and_stays_within_its_bytes() {
     let mut many: Vec<(String, String)> = (1..=3)
         .map(|d| log(d, &format!("big-{d}"), words.trim_end()))
         .collect();
-    many.extend((0..400).map(|n| {
+    many.extend((0..220).map(|n| {
         (
-            format!("Projects/acme-api/topic-{n:03}-with-a-rather-long-name.md"),
+            format!(
+                "Projects/acme-api/topic-{n:03}-with-a-name-that-is-rather-long-for-a-document.md"
+            ),
             format!("# Topic {n}\n\nOne of many. See [[Projects/acme-api/acme-api]].\n"),
         )
     }));
@@ -1018,7 +1020,7 @@ fn context_names_the_newest_logs_and_stays_within_its_bytes() {
     let fx = indexed(&extra);
     let c = owner_context(&fx, &Settings::default(), false);
     assert_eq!((c.logs.len(), c.logs_truncated), (4, false));
-    assert!(c.notes_truncated && c.notes.len() < c.notes_total && c.notes_total > 400);
+    assert!(c.notes_truncated && c.notes.len() < c.notes_total && c.notes_total > 220);
     let json = serde_json::to_string(&Context::Owner(Box::new(c))).unwrap();
     assert!((20_000..=24_576).contains(&json.len()), "{}", json.len());
     let roomy = Settings {

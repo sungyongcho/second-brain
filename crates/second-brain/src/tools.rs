@@ -5,6 +5,7 @@ use sb_core::config::Config;
 use sb_core::documents::time::{Date, parse_date};
 use sb_core::metrics::{CallOutcome, Client, Metrics, Transport};
 use sb_core::proposals::{self, ProposeOutcome};
+use sb_core::record::Caller;
 use sb_core::turn::{Core, CoreOptions, TurnContext, WriteRequest};
 use sb_core::view::Settings;
 use sb_core::{audit, context, health, history, rules, session};
@@ -171,6 +172,7 @@ impl Ctx {
         TurnContext::from_workdir(
             session::current(self.session.as_deref()),
             std::env::current_dir().ok(),
+            Caller::current(self.session.as_deref()),
         )
     }
 

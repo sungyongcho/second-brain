@@ -632,19 +632,19 @@ fn hook_state(
     }
 }
 
-/// How the `pre-push` hook of a checkout stands: `installed` (it runs the push gate),
+/// How a Git hook of the record check stands in a checkout: `installed` (it runs the check),
 /// `not_executable`, `other_hook`, `missing`, or `unknown` when Git does not name the hooks
 /// directory in time.
-fn pre_push_state(checkout: &Path) -> (&'static str, Option<PathBuf>) {
+fn git_hook_state(checkout: &Path, hook: crate::gate::GitHook) -> (&'static str, Option<PathBuf>) {
     use std::os::unix::fs::PermissionsExt;
     let deadline = std::time::Instant::now() + sb_core::record::GATE_BUDGET;
     let Ok(hooks) = crate::gate::hooks_dir(checkout, deadline) else {
         return ("unknown", None);
     };
-    let file = hooks.join("pre-push");
+    let file = hooks.join(hook.name());
     let state = match std::fs::read_to_string(&file) {
         Err(_) => "missing",
-        Ok(text) if !crate::gate::runs_pre_push(&text) => "other_hook",
+        Ok(text) if !hook.runs(&text) => "other_hook",
         Ok(_) => match std::fs::metadata(&file) {
             Ok(meta) if meta.permissions().mode() & 0o111 != 0 => "installed",
             _ => "not_executable",
@@ -719,8 +719,11 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
             }));
             continue;
         }
-        let (state, hook) = pre_push_state(&root);
-        hooked += usize::from(state == "installed");
+        use crate::gate::GitHook;
+        let (state, hook) = git_hook_state(&root, GitHook::PrePush);
+        let [commit, rewrite] =
+            [GitHook::PostCommit, GitHook::PostRewrite].map(|hook| git_hook_state(&root, hook).0);
+        hooked += usize::from([state, commit, rewrite] == ["installed"; 3]);
         let stop = if user_stop("claude-code") {
             "configured"
         } else if [".claude/settings.json", ".claude/settings.local.json"]
@@ -745,6 +748,8 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
             "repository": claim.repository,
             "registered": true,
             "pre_push_hook": state,
+            "post_commit_hook": commit,
+            "post_rewrite_hook": rewrite,
             "hook": hook,
             "claude_code_stop_hook": stop,
             "stop_hooks": stops,
@@ -787,7 +792,7 @@ pub fn record_check(config: &Config, home: Option<&Path>) -> (Vec<Check>, Json) 
             "record_gates",
             Level::Info,
             format!(
-                "stop {}, pre-push {}; {} registered {}, {hooked} with the pre-push hook; \
+                "stop {}, pre-push {}; {} registered {}, {hooked} with all its Git hooks; \
                  stop hook configured in the user settings of {} (read for {})",
                 config.record.stop.as_str(),
                 config.record.pre_push.as_str(),
@@ -1342,8 +1347,10 @@ pub fn render_text(report: &Json) -> String {
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!(
-                    "pre-push hook {}; stop hook: {stops}",
+                    "pre-push hook {}, commit hooks {}/{}; stop hook: {stops}",
                     r["pre_push_hook"].as_str().unwrap_or("?"),
+                    r["post_commit_hook"].as_str().unwrap_or("?"),
+                    r["post_rewrite_hook"].as_str().unwrap_or("?"),
                 )
             } else if r["reason"] == "vault" {
                 "Vault itself (not registered)".to_owned()

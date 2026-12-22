@@ -242,7 +242,8 @@ hex digits: the SHA-256 of the tracked paths that differ from `HEAD` and of what
 holds at each, so it names content, not staging and not Git's patch text. `<path>` is the
 repository as the hub lists it and runs to the end of the line, so a path with spaces reads
 back; a path that starts with `"`, begins or ends with a space or holds a control character is
-written as a JSON string. From a linked work tree the line names that work tree's `HEAD`,
+written as a JSON string. A line with the digest `unknown` also names the newest of the commits that
+the writing session made in another work tree of the repository. From a linked work tree the line names that work tree's `HEAD`,
 under the repository's path, or under the work tree's own path when the hub lists it.
 `project add --repo` names the repositories it registers and carries a line for each. The
 commit of `record skip` carries the same line and `Record-Skip: <owner>`. A write from any
@@ -272,7 +273,20 @@ first recovery.
 longer holds is ignored. Every acknowledgement counts, not only the newest, so two branches or
 two work trees never make each other unrecorded. Edits are unrecorded when their digest is
 known, not `clean`, and no acknowledgement of exactly `HEAD` carries it (an `unknown` digest on
-either side holds nothing against the checkout).
+either side holds nothing against the checkout). That is the checkout's standing, which `record
+status` shows; the push gate judges commits alone.
+
+**Whose commit.** `<state_path>/authors/<repository>.jsonl` holds one line for each note:
+`made` (a commit and its session, from `post-commit`), `rewrote` (a commit and the one it replaced,
+from `post-rewrite`) and `acknowledged` (a commit, the Vault commit that acknowledges it and the
+session that wrote it, from the write itself). The name is the digest of the Git common directory,
+so all work trees share it. A session is a digest of the client's session id, of the client's
+outermost process (boot id, pid and start time, from `/proc`) and of the T3 Code thread; two are one
+session when their ids agree, and without an id on both sides when neither the threads differ nor
+the processes. The commits a session owes are those it made, that a ref or a work tree still holds,
+that no counting acknowledgement reaches and that replaced none it reaches. An acknowledgement
+counts for a session when it made it or when nobody is known to have. The file is a local aid:
+without it the stop gate judges the checkout, and the trailer stays the record.
 
 **How a gate reads.** `hook stop`, `hook pre-push` and `record status` take no lock. They read
 the hubs from a read-only `search.sqlite` and the acknowledgements from a read-only

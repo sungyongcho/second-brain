@@ -28,9 +28,9 @@ use std::time::Duration;
 
 use sb_core::config::Config;
 use sb_core::context::{self, HookContext};
-use sb_core::record::marks;
 use sb_core::record::registry::{self, Claim, Located, git_root};
 use sb_core::record::trailer::is_commit_id;
+use sb_core::record::{author, marks};
 use sb_core::session::{self, ProcSource};
 use sb_core::view::{self, Settings, View, fs_git_dirs, fs_head};
 use serde_json::json;
@@ -90,10 +90,12 @@ fn head_of(root: &Path) -> Option<String> {
 /// when `HEAD` is an acknowledged commit, and whenever the cache is not known to be complete
 /// (it lags the Vault, or an earlier build wrote the state). Without Git the hook cannot tell
 /// whether `HEAD` is an ancestor of an acknowledged commit, which is recorded too, so the
-/// sentence says what it knows and where the answer is.
+/// sentence says what it knows and where the answer is. Where the commit hooks note who made each
+/// commit there is nothing to say: a session that starts owes none, and the stop gate asks for its
+/// own.
 fn unrecorded_note(config: &Config, view: &View, located: &Located) -> Option<String> {
     let state = view.state.as_ref()?;
-    if !marks::has_table(state).ok()? {
+    if !marks::has_table(state).ok()? || author::noted(&config.state_path, &located.checkout) {
         return None;
     }
     let through = marks::checkpoint(state).ok()??;

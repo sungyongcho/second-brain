@@ -68,8 +68,8 @@ use crate::git::{
 use crate::index::{self, IndexError, IndexReport, Snapshot, SnapshotError};
 use crate::lock::{LockError, WRITER_WAIT, WriterLock};
 use crate::record::{
-    self, ACKNOWLEDGED, Acknowledgement, STATE_READ, Standing, TURN_BUDGET, marks, registry,
-    standing,
+    self, ACKNOWLEDGED, Acknowledgement, Authors, Caller, STATE_READ, Standing, TURN_BUDGET, marks,
+    registry, standing,
 };
 use crate::session::{self, ProcSource, SessionIdentity};
 use crate::sqlite::check_sqlite_floor;
@@ -197,6 +197,10 @@ pub struct TurnContext {
     /// Checkouts the writing command names itself, acknowledged like the one of `workdir`:
     /// `project add --repo` names the repositories it registers.
     pub named: Vec<PathBuf>,
+    /// The session that writes, as the notes of a repository's commits know sessions. A write
+    /// acknowledges the commits that session made in every work tree of a written owner's
+    /// repositories, wherever the writer stands.
+    pub caller: Caller,
     #[doc(hidden)]
     pub faults: Faults,
 }
@@ -211,14 +215,20 @@ impl TurnContext {
             reviewed: None,
             workdir: None,
             named: Vec::new(),
+            caller: Caller::default(),
             faults: Faults::default(),
         }
     }
 
-    /// The context of a process that writes from `workdir`.
-    pub fn from_workdir(session: SessionIdentity, workdir: Option<PathBuf>) -> TurnContext {
+    /// The context of a process that writes from `workdir` for the session `caller`.
+    pub fn from_workdir(
+        session: SessionIdentity,
+        workdir: Option<PathBuf>,
+        caller: Caller,
+    ) -> TurnContext {
         TurnContext {
             workdir,
+            caller,
             ..TurnContext::new(session)
         }
     }
@@ -635,11 +645,12 @@ impl Core {
         snap: &Snapshot,
         composed: &Composed,
         ctx: &TurnContext,
+        state: &Connection,
         deadline: Instant,
     ) -> (Vec<Acknowledgement>, Vec<Advisory>) {
         let mut found: Vec<Acknowledgement> = Vec::new();
         let mut unread: Vec<Advisory> = Vec::new();
-        if ctx.workdir.is_none() && ctx.named.is_empty() {
+        if ctx.workdir.is_none() && ctx.named.is_empty() && ctx.caller == Caller::default() {
             return (found, unread);
         }
         let owners: BTreeSet<String> = request
@@ -679,7 +690,51 @@ impl Core {
                 }),
             }
         }
+        for claim in registry::registered(&claims, self.vault.root()) {
+            let more = self.own_commits(&claim.repository, &found, &ctx.caller, state, deadline);
+            found.extend(more);
+        }
         (found, unread)
+    }
+
+    /// The commits the writing session made in a repository, in any of its work trees, that
+    /// nothing of its own acknowledges and `found` does not reach: the newest of each line of
+    /// work. Best effort: what cannot be read in time is asked for at the end of the turn.
+    fn own_commits(
+        &self,
+        repository: &str,
+        found: &[Acknowledgement],
+        caller: &Caller,
+        state: &Connection,
+        deadline: Instant,
+    ) -> Vec<Acknowledgement> {
+        let checkout = Path::new(repository);
+        let authors = Authors::load(&self.opts.state_path, checkout);
+        if !authors.known() || *caller == Caller::default() {
+            return Vec::new();
+        }
+        let mut known = marks::cached_for(state, repository).unwrap_or_default();
+        known.extend(found.iter().map(|a| record::Mark {
+            repository: a.repository.clone(),
+            commit: a.commit.clone(),
+            digest: a.digest.clone(),
+            vault_commit: String::new(),
+            kind: record::Kind::Record,
+            subject: String::new(),
+            at: 0,
+        }));
+        let env = &self.opts.git_env;
+        let tips = authors
+            .owed(env, checkout, &known, caller, deadline)
+            .and_then(|owed| Authors::tips(env, checkout, &owed, deadline));
+        tips.unwrap_or_default()
+            .into_iter()
+            .map(|commit| Acknowledgement {
+                repository: repository.to_owned(),
+                commit,
+                digest: record::Digest::Unknown,
+            })
+            .collect()
     }
 
     /// The state a reason acknowledges, or why it acknowledges none: the hub of the owner
@@ -689,8 +744,9 @@ impl Core {
         skip: &Skip,
         snap: &Snapshot,
         state: &Connection,
+        caller: &Caller,
         deadline: Instant,
-    ) -> Result<Result<Acknowledgement, Turned>, CoreError> {
+    ) -> Result<Result<Vec<Acknowledgement>, Turned>, CoreError> {
         let refusal = |code, detail: String, next_step: &str| {
             let mut refusal = Refusal::new(code, detail);
             refusal.next_step = next_step.to_owned();
@@ -734,21 +790,36 @@ impl Core {
             let stands = standing::judge(&read, &known, 0, Vec::new());
             return Ok(Err(Turned::Recorded(stands)));
         };
+        // What the session itself owes, here or in another work tree, although another session's
+        // acknowledgement may lie above it.
+        let owed = self.own_commits(&claim.repository, &[], caller, state, deadline);
         let acknowledged: BTreeSet<String> = known.iter().map(|m| m.commit.clone()).collect();
+        let authors = Authors::load(&self.opts.state_path, &skip.checkout);
         // When the commits cannot be listed in time the reason still stands: it is the way out.
-        if let Ok((count, first)) =
-            standing::unrecorded(env, &skip.checkout, &head, &acknowledged, &[], deadline)
-        {
+        if let Ok((count, first)) = standing::unrecorded(
+            env,
+            &skip.checkout,
+            &head,
+            &acknowledged,
+            &[],
+            &authors,
+            deadline,
+        ) {
             let stands = standing::judge(&read, &known, count, first);
-            if stands.recorded {
+            if stands.recorded && owed.is_empty() {
                 return Ok(Err(Turned::Recorded(stands)));
             }
         }
-        Ok(Ok(Acknowledgement {
-            repository: claim.repository,
+        let mut found = vec![Acknowledgement {
+            repository: claim.repository.clone(),
             commit: head,
             digest: read.digest,
-        }))
+        }];
+        if !owed.is_empty() {
+            let more = self.own_commits(&claim.repository, &found, caller, state, deadline);
+            found.extend(more);
+        }
+        Ok(Ok(found))
     }
 
     /// The request with each replaced passage as the whole text it leaves, so that every later step
@@ -1501,11 +1572,13 @@ impl Core {
         // The repository states this commit acknowledges, read within a bound.
         let budget = Instant::now() + TURN_BUDGET;
         let (acknowledged, unread) = match skip {
-            None => self.acknowledged_by(request, &snap, &composed, ctx, budget),
-            Some(skip) => match self.acknowledged_by_skip(skip, &snap, &state, budget)? {
-                Ok(acknowledged) => (vec![acknowledged], Vec::new()),
-                Err(turned) => return Ok(turned),
-            },
+            None => self.acknowledged_by(request, &snap, &composed, ctx, &state, budget),
+            Some(skip) => {
+                match self.acknowledged_by_skip(skip, &snap, &state, &ctx.caller, budget)? {
+                    Ok(acknowledged) => (acknowledged, Vec::new()),
+                    Err(turned) => return Ok(turned),
+                }
+            }
         };
 
         // Step 8: the atomic commit.
@@ -1757,6 +1830,19 @@ impl Core {
         }
         if ctx.faults.crash_after == Some(11) {
             return Err(CoreError::InjectedCrash(11));
+        }
+
+        // Whose acknowledgement it was, for the stop gate: best effort, as the trailer stands.
+        if ctx.caller != Caller::default() {
+            for a in &acknowledged {
+                let _ = record::author::note_acknowledged(
+                    &self.opts.state_path,
+                    Path::new(&a.repository),
+                    &commit,
+                    std::slice::from_ref(&a.commit),
+                    &ctx.caller,
+                );
+            }
         }
 
         // Step 12: metrics, best effort.

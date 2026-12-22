@@ -58,6 +58,74 @@ fn record(sb: &Sandbox, dir: &Path, id: &str) -> Value {
     ok(&piped(cmd, &req.to_string()))
 }
 
+/// Git run by the session `session`, whose hooks note it.
+fn git_as(sb: &Sandbox, repo: &Path, args: &[&str], session: &str) {
+    let out = sb
+        .env
+        .command("git")
+        .env("SECOND_BRAIN_SESSION", session)
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// [`commit`] by the session `session`.
+fn commit_as(sb: &Sandbox, repo: &Path, file: &str, subject: &str, session: &str) -> String {
+    fs::write(repo.join(file), format!("{subject}\n")).unwrap();
+    sb.git(repo, &["add", "-A"]);
+    git_as(
+        sb,
+        repo,
+        &["commit", "-q", "--no-gpg-sign", "-m", subject],
+        session,
+    );
+    sb.git(repo, &["rev-parse", "HEAD"]).trim().to_owned()
+}
+
+/// The command of the session `session`, run in `dir`.
+fn run_as(sb: &Sandbox, dir: &Path, session: &str, args: &[&str], input: &str) -> Value {
+    let mut cmd = sb.raw();
+    cmd.current_dir(dir)
+        .arg("--config")
+        .arg(sb.config())
+        .args(["--json", "--session", session])
+        .args(args);
+    ok(&piped(cmd, input))
+}
+
+/// [`record`] by the session `session`.
+fn record_as(sb: &Sandbox, dir: &Path, id: &str, session: &str) -> Value {
+    let req = json!({
+        "request_id": id,
+        "reason": format!("Record {id}"),
+        "changes": [{"kind": "put", "path": format!("Projects/work/{id}.md"), "revision": null,
+                     "text": format!("# {id}\n\nA record of {id} for [[Projects/work/work]].\n")}],
+    });
+    run_as(sb, dir, session, &["write", "-"], &req.to_string())
+}
+
+/// How many commits the stop gate would ask `session` for in `dir`.
+fn owes(sb: &Sandbox, dir: &Path, session: &str) -> u64 {
+    let status = run_as(sb, dir, session, &["record", "status"], "");
+    assert_eq!(status["asked_at_stop"]["by"], "author", "{status}");
+    status["asked_at_stop"]["count"].as_u64().unwrap()
+}
+
+fn acknowledged(receipt: &Value) -> Vec<&str> {
+    let all = receipt["acknowledged"].as_array();
+    all.into_iter()
+        .flatten()
+        .map(|a| a["commit"].as_str().unwrap())
+        .collect()
+}
+
 /// The stop hook as a client runs it in `dir`: the sandbox configuration, no `--session`.
 fn stop_cmd(sb: &Sandbox, dir: &Path, extra: &[&str]) -> Command {
     let mut cmd = sb.raw();
@@ -150,13 +218,12 @@ fn stop_refuses_once_for_each_state_in_a_session() {
     let reason = blocked(&stop(&sb, &repo, "session-a"));
     assert!(
         reason.starts_with(&format!(
-            "Second Brain: {} holds work that no record and no reason acknowledges (owner \
-             Projects/work).",
+            "Second Brain: {} holds 1 commit that no record and no reason acknowledges (owner \
+             Projects/work):",
             repo.display()
         )),
         "{reason}"
     );
-    assert!(reason.contains("1 commit is unrecorded"), "{reason}");
     assert!(
         reason.contains(&format!("- {} Add the parser", &first[..12])),
         "{reason}"
@@ -166,6 +233,12 @@ fn stop_refuses_once_for_each_state_in_a_session() {
         reason.contains("second-brain record skip --reason"),
         "{reason}"
     );
+    // Unfinished work needs no reason, and without its hooks a repository cannot tell sessions.
+    assert!(
+        reason.contains("end the turn again, without a reason"),
+        "{reason}"
+    );
+    assert!(reason.contains("second-brain hook install"), "{reason}");
 
     // The same state again in the same session: the turn ends. Never twice.
     passed(&stop(&sb, &repo, "session-a"));
@@ -177,17 +250,15 @@ fn stop_refuses_once_for_each_state_in_a_session() {
     // A new state of the repository is refused once again, and names both commits.
     commit(&sb, &repo, "lexer.rs", "Add the lexer");
     let reason = blocked(&stop(&sb, &repo, "session-a"));
-    assert!(reason.contains("2 commits are unrecorded"), "{reason}");
+    assert!(
+        reason.contains("holds 2 commits that no record"),
+        "{reason}"
+    );
     assert!(reason.contains("Add the lexer") && reason.contains("Add the parser"));
     passed(&stop(&sb, &repo, "session-a"));
 
-    // An edit of a tracked file is another state, and the file is named.
+    // An edit is work in hand and no commit: nobody is asked for it.
     fs::write(repo.join("README.md"), "edited\n").unwrap();
-    let reason = blocked(&stop(&sb, &repo, "session-a"));
-    assert!(
-        reason.contains("1 tracked file is edited and not acknowledged:\n- README.md"),
-        "{reason}"
-    );
     passed(&stop(&sb, &repo, "session-a"));
     // From a subdirectory it is the same repository and the same state.
     let sub = repo.join("src");
@@ -272,7 +343,7 @@ fn stop_speaks_antigravity() {
         value["reason"]
             .as_str()
             .unwrap()
-            .contains("1 commit is unrecorded"),
+            .contains("holds 1 commit that no record"),
         "{value}"
     );
     assert_eq!(value.as_object().unwrap().len(), 2, "{value}");
@@ -293,7 +364,7 @@ fn stop_speaks_antigravity() {
     let out = piped(ag(), &input("conv-c", json!({})));
     assert_eq!(answer(&out), json!({}));
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("2 commits are unrecorded"),
+        String::from_utf8_lossy(&out.stderr).contains("holds 2 commits that no record"),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -401,7 +472,10 @@ fn stop_in_text_format_answers_with_an_exit_status() {
     assert_eq!(out.status.code(), Some(2), "exit 2 sends the agent back");
     assert!(out.stdout.is_empty());
     let message = String::from_utf8(out.stderr).unwrap();
-    assert!(message.contains("1 commit is unrecorded"), "{message}");
+    assert!(
+        message.contains("holds 1 commit that no record"),
+        "{message}"
+    );
     assert!(message.contains("record skip --reason"), "{message}");
     // Once only, in this format too.
     passed(&piped(
@@ -423,14 +497,17 @@ fn a_gate_set_to_warn_or_off_never_refuses() {
             stop_cmd(&sb, &repo, &[]),
             &stop_input("session-a", active),
         ));
-        assert!(warning.contains("1 commit is unrecorded"), "{warning}");
+        assert!(
+            warning.contains("holds 1 commit that no record"),
+            "{warning}"
+        );
     }
     let out = piped(
         stop_cmd(&sb, &repo, &["--format", "text"]),
         &stop_input("session-a", false),
     );
     assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("1 commit is unrecorded"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("holds 1 commit that no record"));
 
     set_gates(&sb, "off", "refuse");
     passed(&stop(&sb, &repo, "session-a"));
@@ -486,6 +563,242 @@ fn stop_in_a_linked_work_tree_is_about_that_work_tree() {
     ));
     assert_eq!(skipped["checkout"], side.to_str().unwrap());
     passed(&stop(&sb, &side, "session-c"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The session that made a commit
+
+/// With the hooks installed a session is asked for what it made itself, whatever the others do in
+/// the same checkout and whatever they acknowledge.
+#[test]
+fn stop_asks_the_session_that_made_the_commit() {
+    let sb = Sandbox::new();
+    let repo = project(&sb);
+    install(&sb, &repo);
+    let one = commit_as(&sb, &repo, "one.rs", "Add the parser", "one");
+    let two = commit_as(&sb, &repo, "two.rs", "Add the lexer", "two");
+    fs::write(repo.join("README.md"), "work in hand\n").unwrap();
+    // A session that made no commit is not asked for the others' commits or edits.
+    passed(&stop(&sb, &repo, "three"));
+    // The later commit is recorded, and with it the earlier one's checkout: its session is asked
+    // all the same, for its own commit alone.
+    let receipt = record_as(&sb, &repo, "lexer", "two");
+    assert_eq!(acknowledged(&receipt), [two.as_str()]);
+    passed(&stop(&sb, &repo, "two"));
+    let reason = blocked(&stop(&sb, &repo, "one"));
+    assert!(
+        reason.starts_with("Second Brain: this session made 1 commit in the repository of "),
+        "{reason}"
+    );
+    assert!(
+        reason.contains(&one[..12]) && !reason.contains(&two[..12]),
+        "{reason}"
+    );
+    assert!(!reason.contains("hook install"), "{reason}");
+    // Once: the turn may end again without a reason.
+    passed(&stop(&sb, &repo, "one"));
+    assert_eq!(owes(&sb, &repo, "one"), 1);
+    // A reason of another session answers for that session only.
+    let skip = ["record", "skip", "--reason", "The other session records it"];
+    let nothing = run_as(&sb, &repo, "two", &skip, "");
+    assert_eq!(nothing["status"], "recorded", "{nothing}");
+    assert_eq!(owes(&sb, &repo, "one"), 1);
+    // Its own counts, although `HEAD` was acknowledged before.
+    let given = run_as(&sb, &repo, "one", &skip, "");
+    assert_eq!(given["status"], "committed", "{given}");
+    assert_eq!(owes(&sb, &repo, "one"), 0);
+    // The next commit is asked for again, and only that one.
+    let next = commit_as(&sb, &repo, "three.rs", "Add the printer", "one");
+    let reason = blocked(&stop(&sb, &repo, "one"));
+    assert!(
+        reason.contains(&next[..12]) && !reason.contains(&one[..12]),
+        "{reason}"
+    );
+}
+
+/// A session's commits are its own in every work tree, and its record answers for them wherever it
+/// is written from.
+#[test]
+fn a_session_owes_and_records_its_commits_in_every_work_tree() {
+    let sb = Sandbox::new();
+    let repo = project(&sb);
+    install(&sb, &repo);
+    let side = sb.root().join("side tree");
+    sb.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature",
+            side.to_str().unwrap(),
+        ],
+    );
+    let start = commit_as(&sb, &side, "a.rs", "Start the feature", "one");
+    let end = commit_as(&sb, &side, "b.rs", "Finish the feature", "one");
+    let theirs = commit_as(&sb, &repo, "c.rs", "Fix a typo", "two");
+    let reason = blocked(&stop(&sb, &repo, "one"));
+    // A session that starts here owes none of it and hears nothing of it.
+    let mut begin = sb.raw();
+    begin.current_dir(&repo).arg("--config").arg(sb.config());
+    let shown = begin
+        .args(["hook", "session-start", "--format", "text"])
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&shown.stdout).into_owned();
+    assert!(
+        shown.contains("Projects/work") && !shown.contains("Record check:"),
+        "{shown}"
+    );
+    assert!(
+        reason.contains(&start[..12]) && reason.contains(&end[..12]),
+        "{reason}"
+    );
+    assert!(!reason.contains(&theirs[..12]), "{reason}");
+    // The other session's record names nothing of it; its own names the newest commit.
+    let receipt = record_as(&sb, &repo, "typo", "two");
+    assert_eq!(acknowledged(&receipt), [theirs.as_str()]);
+    let receipt = record_as(&sb, &sb.root(), "feature", "one");
+    assert_eq!(acknowledged(&receipt), [end.as_str()], "{receipt}");
+    assert_eq!(owes(&sb, &repo, "one"), 0);
+    // The push check, which is the repository's, passes it as well.
+    remote(&sb, &repo);
+    let out = push(&sb, &side, &["-q", "origin", "feature"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// What was recorded stays recorded through an amend and a rebase, for the turn and for the push,
+/// and a rebase does not take over another session's commit.
+#[test]
+fn a_rewritten_commit_that_was_recorded_is_not_asked_for_again() {
+    let sb = Sandbox::new();
+    let repo = project(&sb);
+    install(&sb, &repo);
+    let bare = remote(&sb, &repo);
+    sb.git(&repo, &["checkout", "-q", "-b", "feature"]);
+    let first = commit_as(&sb, &repo, "a.rs", "Add the parser", "one");
+    record_as(&sb, &repo, "parser", "one");
+    let amend = [
+        "commit",
+        "-q",
+        "--no-gpg-sign",
+        "--amend",
+        "-m",
+        "Add the whole parser",
+    ];
+    git_as(&sb, &repo, &amend, "one");
+    let amended = sb.git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    assert_ne!(amended, first);
+    assert_eq!(owes(&sb, &repo, "one"), 0);
+
+    // Another session's unrecorded commit on the same branch, then a new base below both.
+    let theirs = commit_as(&sb, &repo, "b.rs", "Add the lexer", "two");
+    sb.git(&repo, &["checkout", "-q", "main"]);
+    commit_as(&sb, &repo, "c.rs", "Move the base", "three");
+    record_as(&sb, &repo, "base", "three");
+    sb.git(&repo, &["checkout", "-q", "feature"]);
+    git_as(&sb, &repo, &["rebase", "-q", "main"], "one");
+    let rebased = sb.git(&repo, &["rev-parse", "HEAD", "HEAD~1"]);
+    let mut ids = rebased.lines();
+    let (new_theirs, new_mine) = (ids.next().unwrap(), ids.next().unwrap());
+    assert!(new_theirs != theirs && new_mine != amended);
+    assert_eq!(
+        owes(&sb, &repo, "one"),
+        0,
+        "neither its own nor the one it moved"
+    );
+    assert_eq!(owes(&sb, &repo, "two"), 1);
+    // The push asks for the unrecorded commit alone.
+    let out = push(&sb, &repo, &["-q", "origin", "feature"]);
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success());
+    assert!(
+        message.contains("refs/heads/feature: 1 commit is unrecorded:"),
+        "{message}"
+    );
+    assert!(message.contains(&new_theirs[..12]) && !message.contains(&new_mine[..12]));
+    record_as(&sb, &repo, "lexer", "two");
+    assert!(
+        push(&sb, &repo, &["-q", "origin", "feature"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        remote_ref(&sb, &bare, "refs/heads/feature").as_deref(),
+        Some(new_theirs)
+    );
+}
+
+/// A branch that starts from what the remote already holds is asked for its own commits only,
+/// although the remote has never seen the branch.
+#[test]
+fn a_new_branch_is_not_asked_for_what_the_remote_holds() {
+    let sb = Sandbox::new();
+    let repo = project(&sb);
+    remote(&sb, &repo);
+    // Pushed before the check was installed, and never acknowledged.
+    let old = commit(&sb, &repo, "a.rs", "Add the parser");
+    assert!(push(&sb, &repo, &["-q", "origin", "main"]).status.success());
+    install(&sb, &repo);
+    sb.git(&repo, &["checkout", "-q", "-b", "feature"]);
+    let out = push(&sb, &repo, &["-q", "origin", "feature"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let new = commit(&sb, &repo, "b.rs", "Add the lexer");
+    sb.git(&repo, &["checkout", "-q", "-b", "second"]);
+    let out = push(&sb, &repo, &["-q", "origin", "second"]);
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success());
+    assert!(
+        message.contains(&new[..12]) && !message.contains(&old[..12]),
+        "{message}"
+    );
+    // To an address Git knows no refs of, every unacknowledged commit counts.
+    let address = sb
+        .git(&repo, &["remote", "get-url", "origin"])
+        .trim()
+        .to_owned();
+    let out = push(&sb, &repo, &["-q", &address, "second"]);
+    let message = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        !out.status.success() && message.contains(&old[..12]),
+        "{message}"
+    );
+}
+
+/// The hooks that note a commit never fail it and never speak, whatever is wrong.
+#[test]
+fn noting_a_commit_never_gets_in_its_way() {
+    let sb = Sandbox::new();
+    let repo = project(&sb);
+    install(&sb, &repo);
+    let _ = fs::remove_dir_all(sb.state().join("authors"));
+    fs::write(sb.state().join("authors"), "a file in the way").unwrap();
+    commit_as(&sb, &repo, "a.rs", "Add the parser", "one");
+    fs::write(sb.config(), "not = [toml").unwrap();
+    commit_as(&sb, &repo, "b.rs", "Add the lexer", "one");
+    for args in [
+        &["hook", "post-commit"][..],
+        &["hook", "post-rewrite", "amend"],
+        &["hook", "post-commit", "--nope"],
+    ] {
+        let mut cmd = sb.raw();
+        cmd.current_dir(&repo)
+            .arg("--config")
+            .arg(sb.config())
+            .args(args);
+        let out = piped(cmd, "not two ids\n");
+        assert!(out.status.success(), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -599,7 +912,7 @@ fn stop_lets_the_turn_end_whenever_it_cannot_check() {
     let warning = did_not_run(&stop(&sb, &repo, "session-a"), "no memory");
     assert!(warning.contains("cannot be written"), "{warning}");
     assert!(
-        warning.contains("1 commit is unrecorded"),
+        warning.contains("holds 1 commit that no record"),
         "it still says what: {warning}"
     );
     fs::remove_file(&memory).unwrap();
@@ -630,9 +943,9 @@ fn a_record_written_elsewhere_passes_no_gate() {
     let repo = project(&sb);
     let bare = remote(&sb, &repo);
     install(&sb, &repo);
-    let work = commit(&sb, &repo, "parser.rs", "Add the parser");
+    let work = commit_as(&sb, &repo, "parser.rs", "Add the parser", "session-a");
 
-    // From the sandbox root, and from a repository no hub lists.
+    // From the sandbox root, and from a repository no hub lists, by a session that made nothing.
     let stray = sb.scratch_repo("stray");
     for (id, from) in [
         ("from-the-root", sb.root()),
@@ -644,8 +957,7 @@ fn a_record_written_elsewhere_passes_no_gate() {
     }
     let status = ok(&sb.run_in(&repo, &["record", "status"]));
     assert_eq!(status["recorded"], false);
-    let reason = blocked(&stop(&sb, &repo, "session-a"));
-    assert!(reason.contains("written from elsewhere"), "{reason}");
+    blocked(&stop(&sb, &repo, "session-a"));
     let out = push(&sb, &repo, &["-q", "origin", "main"]);
     assert!(!out.status.success(), "the push is refused");
     assert_eq!(remote_ref(&sb, &bare, "refs/heads/main"), None);

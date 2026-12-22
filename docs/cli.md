@@ -295,7 +295,9 @@ by its own path): `owner`, `repository`, `checkout`,
 `recorded`, the `mark` (the newest acknowledgement: `commit`, `digest`, `when`, `by` as
 `record` or `reason`, `subject` and the `vault_commit` that holds it), `head`,
 `unrecorded_commits` (`count` and the newest ten as `first`), `edited` with `edited_files`
-(`count`, `first`, and whether they are `unrecorded`) and the latest five `reasons`. `--all`
+(`count`, `first`, and whether they are `unrecorded`) and the latest five `reasons`.
+`asked_at_stop` is what the stop gate would ask the calling session for: `count` and `first`, with
+`by` as `author`, or `checkout` where the commit hooks note nobody. `--all`
 lists every repository an `active` or `planned` hub names under `repositories`, those that are
 no Git work tree on this machine included (`registered: false`). Outside a registered
 repository it refuses `not_registered`. It takes no lock and writes nothing: it reads what a
@@ -305,14 +307,16 @@ gate reads.
 record, or for a record that was written from elsewhere. The reason is one line of 10 to 200
 characters without control characters. It is a write turn like any other (the writer lock, the request ledger, recovery) whose commit changes
 no file: its subject is the reason, and it carries `Record-Skip: <owner>` and the
-`Acknowledged` trailer. When nothing is unrecorded it answers `"status": "recorded"` and
+`Acknowledged` trailer. It also acknowledges the commits its own session made in other work trees.
+When nothing is unrecorded and the session owes nothing it answers `"status": "recorded"` and
 commits nothing. It refuses `not_registered` for a repository no hub claims, and it is never
 gated by `[governance] gate_all_writes`: it changes no document.
 
 A committed `write` lists what it acknowledged as `acknowledged` (`repository`, `commit`,
 `digest`): the checkout its working directory lies in, when the hub of a written owner lists
-that repository. A checkout it could not read is named in a `repository_unread` advisory.
-From a linked work tree it acknowledges that work tree. A write from any other directory, and
+that repository, and the commits its session made in other work trees of that owner's repositories.
+A checkout it could not read is named in a `repository_unread` advisory. From a linked work tree it
+acknowledges that work tree. A write from any other directory by a session that made no commit, and
 an approval, acknowledge nothing.
 
 ## Doctor

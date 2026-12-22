@@ -20,6 +20,7 @@ use std::time::Instant;
 use serde::Serialize;
 
 use super::STATE_READ;
+use super::author::{Authors, WALKED};
 use super::marks::Mark;
 use super::probe::{self, CheckoutState, GitEnv, ProbeError};
 use super::trailer::Digest;
@@ -71,21 +72,40 @@ pub fn edits_unrecorded(digest: &Digest, unrecorded_commits: usize, at_head: &[&
     }
 }
 
+/// The commits of a `git log -z --format='%H %s'`.
+pub(super) fn commit_lines(out: &[u8]) -> Vec<CommitLine> {
+    String::from_utf8_lossy(out)
+        .split('\0')
+        .filter_map(|record| {
+            let record = record.trim_start_matches('\n');
+            let (commit, subject) = record.split_once(' ').unwrap_or((record, ""));
+            (!commit.is_empty()).then(|| CommitLine {
+                commit: commit.to_owned(),
+                subject: subject.to_owned(),
+            })
+        })
+        .collect()
+}
+
 /// The commits reachable from `tip` and from none of `acknowledged` and `also`: how many, and
-/// the newest [`NAMED`].
+/// the newest [`NAMED`]. A commit that replaced an acknowledged one, by the notes of `authors`,
+/// is none of them.
 pub fn unrecorded(
     env: &GitEnv,
     checkout: &Path,
     tip: &str,
     acknowledged: &BTreeSet<String>,
     also: &[String],
+    authors: &Authors,
     deadline: Instant,
 ) -> Result<(usize, Vec<CommitLine>), ProbeError> {
     let mut input = format!("{tip}\n");
     for commit in acknowledged.iter().chain(also) {
         input.push_str(&format!("^{commit}\n"));
     }
-    let limit = (NAMED + 1).to_string();
+    // Past [`WALKED`] commits the count holds a rewritten one too.
+    let rewritten = authors.rewrites();
+    let limit = if rewritten { WALKED } else { NAMED + 1 }.to_string();
     let out = probe::git(
         env,
         checkout,
@@ -101,21 +121,17 @@ pub fn unrecorded(
         Some(input.as_bytes()),
         deadline,
     )?;
-    let mut lines: Vec<CommitLine> = String::from_utf8_lossy(&out)
-        .split('\0')
-        .filter_map(|record| {
-            let record = record.trim_start_matches('\n');
-            let (commit, subject) = record.split_once(' ').unwrap_or((record, ""));
-            (!commit.is_empty()).then(|| CommitLine {
-                commit: commit.to_owned(),
-                subject: subject.to_owned(),
-            })
-        })
-        .collect();
-    if lines.len() <= NAMED {
-        return Ok((lines.len(), lines));
+    let mut lines = commit_lines(&out);
+    if rewritten {
+        let ids: Vec<String> = lines.iter().map(|line| line.commit.clone()).collect();
+        let settled = authors.settled(env, checkout, &ids, acknowledged, deadline)?;
+        lines.retain(|line| !settled.contains(&line.commit));
     }
+    let listed = lines.len();
     lines.truncate(NAMED);
+    if listed <= NAMED || (rewritten && listed < WALKED) {
+        return Ok((listed, lines));
+    }
     let out = probe::git(
         env,
         checkout,
@@ -164,6 +180,7 @@ pub fn assess(
     env: &GitEnv,
     checkout: &Path,
     marks: &[Mark],
+    authors: &Authors,
     deadline: Instant,
 ) -> Result<Standing, ProbeError> {
     let state = probe::read_state(env, checkout, deadline.min(Instant::now() + STATE_READ))?;
@@ -171,7 +188,7 @@ pub fn assess(
         && !marks.iter().rev().any(|m| &m.commit == head)
     {
         let acknowledged = marks.iter().map(|m| m.commit.clone()).collect();
-        unrecorded(env, checkout, head, &acknowledged, &[], deadline)?
+        unrecorded(env, checkout, head, &acknowledged, &[], authors, deadline)?
     } else {
         (0, Vec::new())
     };

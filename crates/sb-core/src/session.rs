@@ -120,6 +120,13 @@ impl ProcSource {
         self.stat_fields(pid)?.get(1)?.parse().ok()
     }
 
+    /// A process's name, as the kernel keeps it (at most 15 bytes).
+    pub fn name(&self, pid: i64) -> Option<String> {
+        let text = std::fs::read_to_string(self.root.join(pid.to_string()).join("stat")).ok()?;
+        let (name, _) = text.split_once('(')?.1.rsplit_once(')')?;
+        Some(name.to_owned())
+    }
+
     /// Whether the process `pid` still runs with the same start time.
     pub fn alive(&self, pid: i64, start_time: Option<i64>) -> bool {
         match (self.start_time(pid), start_time) {

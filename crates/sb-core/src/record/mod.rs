@@ -13,10 +13,12 @@
 //! - [`registry`]: the repositories the hubs claim and the checkout a directory lies in.
 //! - [`marks`]: the cache, its checkpoint, and the read a gate makes without a lock.
 //! - [`standing`]: recorded or not.
+//! - [`author`]: which session made a commit and which one acknowledged it, noted by Git hooks.
 //!
 //! Every Git call here goes through [`probe::git`] and ends at a deadline; reading a
 //! repository never fails a write and never keeps a gate waiting.
 
+pub mod author;
 pub mod marks;
 pub mod probe;
 pub mod registry;
@@ -25,6 +27,7 @@ pub mod trailer;
 
 use std::time::Duration;
 
+pub use self::author::{Authors, Caller};
 pub use self::marks::{Kind, Mark};
 pub use self::probe::{CheckoutState, GitEnv, ProbeError};
 pub use self::registry::{Claim, Located};

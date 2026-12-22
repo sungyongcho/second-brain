@@ -13,7 +13,7 @@ use sb_core::proposals::{approve_proposal, propose};
 use sb_core::record::marks::{self, CHECKPOINT_KEY, Kind, Mark, Reader};
 use sb_core::record::probe::{self, ProbeError};
 use sb_core::record::standing::{self, NAMED};
-use sb_core::record::{ACKNOWLEDGED, Acknowledgement, Digest, RECORD_SKIP};
+use sb_core::record::{ACKNOWLEDGED, Acknowledgement, Authors, Caller, Digest, RECORD_SKIP};
 use sb_core::session::SessionIdentity;
 use sb_core::storage::Db;
 use sb_core::turn::{
@@ -126,6 +126,7 @@ impl Bench {
         let ctx = TurnContext::from_workdir(
             SessionIdentity::persistent("test-session"),
             workdir.map(Path::to_owned),
+            Caller::default(),
         );
         self.fx.core().write(&req, &ctx).unwrap()
     }
@@ -181,7 +182,7 @@ impl Bench {
         )
         .unwrap();
         let known = reader.of(&repo.display().to_string()).unwrap();
-        standing::assess(&env, checkout, &known, Bench::soon()).unwrap()
+        standing::assess(&env, checkout, &known, &Authors::default(), Bench::soon()).unwrap()
     }
 }
 
@@ -280,6 +281,7 @@ fn a_write_acknowledges_the_checkout_its_writer_works_in() {
     let from_app = TurnContext::from_workdir(
         SessionIdentity::persistent("test-session"),
         Some(app.clone()),
+        Caller::default(),
     );
     let req = request(
         "plain-note",
@@ -425,7 +427,8 @@ fn a_repository_that_cannot_be_read_never_fails_the_write() {
     let state = probe::read_state(&b.env(), &unborn, Bench::soon()).unwrap();
     assert_eq!((state.head, state.digest), (None, Digest::Clean));
     assert!(state.edited.is_empty());
-    let stands = standing::assess(&b.env(), &unborn, &[], Bench::soon()).unwrap();
+    let stands =
+        standing::assess(&b.env(), &unborn, &[], &Authors::default(), Bench::soon()).unwrap();
     assert!(stands.recorded && !stands.edits_unrecorded, "{stands:?}");
 
     // Past its deadline a call is not made, and a failing call says so.
@@ -567,7 +570,7 @@ fn a_checkout_is_recorded_up_to_its_acknowledged_commits() {
     let first = b.head(&app);
 
     // Nothing acknowledges the repository: it is unrecorded from its first commit.
-    let never = standing::assess(&b.env(), &app, &[], Bench::soon()).unwrap();
+    let never = standing::assess(&b.env(), &app, &[], &Authors::default(), Bench::soon()).unwrap();
     assert!(!never.recorded);
     assert_eq!(never.unrecorded_commits, 1);
     assert_eq!(never.first_commits[0].commit, first);
@@ -705,10 +708,24 @@ fn an_unknown_digest_on_either_side_never_makes_work_unrecorded() {
     let mut env = b.env();
     env.push(("GIT_TRACE".into(), trace.as_os_str().to_owned()));
     // The acknowledgement did not read its digest: the edits are not held against it.
-    let s = standing::assess(&env, &app, &known(Digest::Unknown), Bench::soon()).unwrap();
+    let s = standing::assess(
+        &env,
+        &app,
+        &known(Digest::Unknown),
+        &Authors::default(),
+        Bench::soon(),
+    )
+    .unwrap();
     assert!(s.recorded, "{s:?}");
     // The acknowledgement was clean: the edits are unrecorded.
-    let s = standing::assess(&env, &app, &known(Digest::Clean), Bench::soon()).unwrap();
+    let s = standing::assess(
+        &env,
+        &app,
+        &known(Digest::Clean),
+        &Authors::default(),
+        Bench::soon(),
+    )
+    .unwrap();
     assert!(!s.recorded && s.edits_unrecorded);
     let calls = fs::read_to_string(trace).unwrap();
     assert!(calls.contains("git status"), "{calls}");

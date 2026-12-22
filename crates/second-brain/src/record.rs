@@ -14,7 +14,7 @@ use sb_core::proposals::escape_controls;
 use sb_core::record::marks::{Mark, READ_BUSY, Reader};
 use sb_core::record::registry::{self, Claim, Located};
 use sb_core::record::standing::{self, CommitLine, Standing};
-use sb_core::record::{self, Kind};
+use sb_core::record::{self, Authors, Caller, Kind};
 use sb_core::storage::{self, Db};
 use sb_core::turn::{Core, Skip, SkipOutcome};
 use sb_core::view::{fs_git_dirs, stored_vault_id};
@@ -81,7 +81,8 @@ pub fn assess(
     let known = reader
         .of(&located.claim.repository)
         .map_err(|e| Failure::new("record_unread", e))?;
-    let stands = standing::assess(&[], &located.checkout, &known, deadline)
+    let authors = Authors::load(&config.state_path, &located.checkout);
+    let stands = standing::assess(&[], &located.checkout, &known, &authors, deadline)
         .map_err(|e| Failure::new("repository_unread", e))?;
     let reasons = known
         .into_iter()
@@ -90,6 +91,59 @@ pub fn assess(
         .take(REASONS)
         .collect();
     Ok((stands, reasons))
+}
+
+/// The commits a session is asked for at the end of its turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    /// Whether the commit hooks note who made each commit here: the commits are then the
+    /// session's own, in every work tree of the repository. Without them they are the unrecorded
+    /// ones of the checkout, whoever made them.
+    pub own: bool,
+    pub count: usize,
+    /// The newest, at most [`standing::NAMED`].
+    pub first: Vec<CommitLine>,
+    /// Every one of them that has to be remembered as asked for.
+    pub commits: Vec<String>,
+}
+
+/// What `caller` owes a record or a reason for in the repository of a located checkout.
+pub fn asked(
+    config: &Config,
+    located: &Located,
+    caller: &Caller,
+    deadline: Instant,
+) -> Result<Asked, Failure> {
+    let reader = Reader::open(&[], &config.vault_path, &config.state_path, deadline)
+        .map_err(|e| Failure::new("record_unread", e))?;
+    let known = reader
+        .of(&located.claim.repository)
+        .map_err(|e| Failure::new("record_unread", e))?;
+    let unread = |e| Failure::new("repository_unread", e);
+    let authors = Authors::load(&config.state_path, &located.checkout);
+    if authors.known() {
+        let owed = authors
+            .owed(&[], &located.checkout, &known, caller, deadline)
+            .map_err(unread)?;
+        return Ok(Asked {
+            own: true,
+            count: owed.len(),
+            commits: owed.iter().map(|line| line.commit.clone()).collect(),
+            first: owed.into_iter().take(standing::NAMED).collect(),
+        });
+    }
+    let stands =
+        standing::assess(&[], &located.checkout, &known, &authors, deadline).map_err(unread)?;
+    Ok(Asked {
+        own: false,
+        count: stands.unrecorded_commits,
+        commits: stands
+            .head
+            .filter(|_| stands.unrecorded_commits > 0)
+            .into_iter()
+            .collect(),
+        first: stands.first_commits,
+    })
 }
 
 fn mark_json(mark: &Mark) -> Json {
@@ -159,7 +213,12 @@ pub fn target(repo: Option<&Path>) -> Result<PathBuf, Failure> {
 }
 
 /// `record status [--repo <path> | --all]`.
-pub fn status(config: &Config, repo: Option<&Path>, all: bool) -> Result<Output, Failure> {
+pub fn status(
+    config: &Config,
+    repo: Option<&Path>,
+    all: bool,
+    caller: &Caller,
+) -> Result<Output, Failure> {
     let claims = claims(config)?;
     if !all {
         let dir = target(repo)?;
@@ -168,6 +227,12 @@ pub fn status(config: &Config, repo: Option<&Path>, all: bool) -> Result<Output,
         };
         let (stands, reasons) = assess(config, &located, Instant::now() + STATUS_BUDGET)?;
         let mut out = standing_json(&located, &stands, &reasons);
+        let asked = asked(config, &located, caller, Instant::now() + STATUS_BUDGET)?;
+        out["asked_at_stop"] = json!({
+            "by": if asked.own { "author" } else { "checkout" },
+            "count": asked.count,
+            "first": asked.first,
+        });
         out["status"] = json!("ok");
         return Ok(Output::Done(out));
     }
@@ -271,63 +336,53 @@ fn list_commits(out: &mut String, count: usize, first: &[CommitLine]) {
     }
 }
 
-/// The two ways out of a refusal.
+/// The two ways to acknowledge a commit.
 fn ways_out(owner: &str) -> String {
     format!(
-        "\nEither record the work from this repository: with the second-brain MCP tool `write` \
-         of a session that works here, change a document under {owner} (a log, a note, a \
-         plan, a slice or the hub), after `rules` for its path. Commit first: a record \
-         acknowledges the commit `HEAD` names when it is written, in the checkout its writer \
-         works in and nowhere else.\n\
-         Or, when nothing needs recording or the record was written from elsewhere, say so in \
-         one line, run in this repository:\n\
+        "Record the work: with the second-brain MCP tool `write`, change a document under {owner} (a \
+         log, a note, a plan, a slice or the hub), after `rules` for its path. Commit first: a \
+         record acknowledges the commits made before it.\n\
+         Or, when nothing needs recording or its record exists, say so in one line, run in this \
+         repository:\n\
          second-brain record skip --reason \"why, in 10 to 200 characters\"\n\
          `second-brain record status` shows this again.\n"
     )
 }
 
-/// What the stop gate says about a checkout that holds unrecorded work: the commits, the
-/// edited files and the two ways out. Text from the repository is data: its control
-/// characters are written as escapes.
-pub fn message(located: &Located, stands: &Standing) -> String {
+/// What the stop gate says: the commits it asks for, that the turn may simply end again, and the
+/// two ways to acknowledge them. Text from the repository is data: its control characters are
+/// written as escapes.
+pub fn message(located: &Located, asked: &Asked) -> String {
     let mut out = String::new();
     let owner = &located.claim.owner;
-    let _ = writeln!(
-        out,
-        "Second Brain: {} holds work that no record and no reason acknowledges (owner {owner}).",
-        located.checkout.display()
-    );
-    if stands.unrecorded_commits > 0 {
-        let commits = plural(stands.unrecorded_commits, "commit is", "commits are");
-        let _ = match &stands.mark {
-            None => writeln!(
-                out,
-                "\nNothing acknowledges this repository yet: {commits} unrecorded. The newest:"
-            ),
-            Some(mark) => writeln!(
-                out,
-                "\n{commits} unrecorded (the newest acknowledgement, of {}, names {}):",
-                &record::utc(mark.at)[..10],
-                short(&mark.commit)
-            ),
-        };
-        list_commits(&mut out, stands.unrecorded_commits, &stands.first_commits);
-    }
-    if stands.edits_unrecorded {
-        let _ = writeln!(
+    let commits = plural(asked.count, "commit", "commits");
+    let checkout = located.checkout.display();
+    let _ = if asked.own {
+        writeln!(
             out,
-            "\n{} edited and not acknowledged:",
-            plural(stands.edited_files, "tracked file is", "tracked files are")
-        );
-        for file in &stands.first_files {
-            let _ = writeln!(out, "- {}", escape_controls(file));
-        }
-        if stands.edited_files > stands.first_files.len() {
-            let more = stands.edited_files - stands.first_files.len();
-            let _ = writeln!(out, "- and {more} more");
-        }
-    }
+            "Second Brain: this session made {commits} in the repository of {checkout} that no \
+             record and no reason of its own acknowledges (owner {owner}):"
+        )
+    } else {
+        writeln!(
+            out,
+            "Second Brain: {checkout} holds {commits} that no record and no reason acknowledges \
+             (owner {owner}):"
+        )
+    };
+    list_commits(&mut out, asked.count, &asked.first);
+    out.push_str(
+        "\nIs the work not finished, or does the session that started this one record it? Then \
+         end the turn again, without a reason: a commit is asked for once in a session, and the \
+         push check asks before it leaves this machine.\n\nOtherwise:\n",
+    );
     out.push_str(&ways_out(owner));
+    if !asked.own {
+        out.push_str(
+            "This repository does not note which session made a commit: `second-brain hook \
+             install`, run in it once, lets the check ask only that session.\n",
+        );
+    }
     out
 }
 
@@ -360,6 +415,7 @@ pub fn push_message(located: &Located, refs: &[Unacknowledged]) -> String {
         );
         list_commits(&mut out, r.count, &r.first);
     }
+    out.push('\n');
     out.push_str(&ways_out(owner));
     out.push_str(
         "A reason acknowledges the commit `HEAD` names: for another ref, check it out first.\n",
@@ -369,8 +425,6 @@ pub fn push_message(located: &Located, refs: &[Unacknowledged]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use sb_core::record::{Digest, Kind};
-
     use super::*;
 
     fn located() -> Located {
@@ -383,56 +437,37 @@ mod tests {
         }
     }
 
-    fn stands(mark: Option<Mark>, commits: usize, files: usize) -> Standing {
-        Standing {
-            head: Some("f".repeat(40)),
-            digest: Digest::Clean,
-            mark,
-            unrecorded_commits: commits,
-            first_commits: (0..commits.min(2))
+    #[test]
+    fn the_message_names_the_commits_and_every_way_out() {
+        let asked = |own: bool| Asked {
+            own,
+            count: 3,
+            commits: Vec::new(),
+            first: (0..2)
                 .map(|i| CommitLine {
                     commit: format!("{i}").repeat(40),
                     subject: format!("Subject {i} \u{1b}[2J"),
                 })
                 .collect(),
-            edited_files: files,
-            first_files: (0..files.min(2)).map(|i| format!("src/f{i}.rs")).collect(),
-            edits_unrecorded: files > 0,
-            recorded: commits == 0 && files == 0,
-        }
-    }
-
-    #[test]
-    fn the_message_names_the_work_and_both_ways_out() {
-        let mark = Mark {
-            repository: "/srv/src/billing".into(),
-            commit: "a".repeat(40),
-            digest: Digest::Clean,
-            vault_commit: "b".repeat(40),
-            kind: Kind::Record,
-            subject: "Record the parser".into(),
-            at: 1_767_225_600,
         };
-        let text = message(&located(), &stands(Some(mark), 3, 1));
+        let text = message(&located(), &asked(true));
         assert!(text.starts_with(
-            "Second Brain: /srv/src/billing holds work that no record and no reason \
-             acknowledges (owner Projects/billing)."
+            "Second Brain: this session made 3 commits in the repository of /srv/src/billing that \
+             no record and no reason of its own acknowledges (owner Projects/billing):\n\
+             - 000000000000 Subject 0 "
         ));
-        assert!(text.contains("3 commits are unrecorded (the newest acknowledgement, of 2026-01-01, names aaaaaaaaaaaa):"));
-        assert!(text.contains("- 000000000000 Subject 0 "), "{text}");
-        assert!(text.contains("- and 1 more"));
-        assert!(text.contains("1 tracked file is edited and not acknowledged:\n- src/f0.rs"));
+        assert!(text.contains("- and 1 more\n"));
+        assert!(text.contains("end the turn again, without a reason"));
         assert!(text.contains("MCP tool `write`") && text.contains("under Projects/billing"));
         assert!(
             text.contains("second-brain record skip --reason \"why, in 10 to 200 characters\"")
         );
         assert!(!text.chars().any(|c| c == '\u{1b}'), "controls are escaped");
+        assert!(!text.contains("hook install"));
 
-        let never = message(&located(), &stands(None, 1, 0));
-        assert!(
-            never.contains("Nothing acknowledges this repository yet: 1 commit is unrecorded.")
-        );
-        assert!(!never.contains("edited and not acknowledged"));
+        let unknown = message(&located(), &asked(false));
+        assert!(unknown.contains("/srv/src/billing holds 3 commits that no record"));
+        assert!(unknown.contains("`second-brain hook install`"));
     }
 
     #[test]

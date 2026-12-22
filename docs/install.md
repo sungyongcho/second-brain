@@ -103,12 +103,12 @@ Second Brain writes in three places:
 - its state directory: `$XDG_STATE_HOME/second-brain/`, usually `~/.local/state/second-brain/`,
   with the SQLite files and, unless you chose another place, the snapshots `backup` makes.
 
-`second-brain hook install` writes one more file, and only where you run it: the `pre-push`
-hook of that repository ([hooks.md](hooks.md#the-push-gate)).
+`second-brain hook install` writes three more files, and only where you run it: the `pre-push`,
+`post-commit` and `post-rewrite` hooks of that repository ([hooks.md](hooks.md#the-push-gate)).
 
 To remove it, delete the binary, the configuration and the state directory, and take the
 `second-brain` server and its hooks (session-start and stop) out of each agent's configuration
 ([setup-agents.md](setup-agents.md) and [hooks.md](hooks.md) name those files). Delete the
-`pre-push` hooks it installed as well; `second-brain doctor` lists them, and one left behind
-lets every push pass with a warning once the binary is gone. The Vault stays readable without
+Git hooks it installed as well; `second-brain doctor` lists them. One left behind does no harm once
+the binary is gone: a push passes with a warning, and a commit is not noted. The Vault stays readable without
 Second Brain.

@@ -188,9 +188,9 @@ The image has no viewer and exposes no port; see [docs/cli.md](docs/cli.md#conta
 - **A record check.** A project's hub lists the repositories whose work it records. A write
   under that project, made from a checkout of such a repository, acknowledges that checkout's
   `HEAD` in a trailer of its commit; `record skip --reason` acknowledges with one line
-  instead. A record written from elsewhere acknowledges nothing. Two optional gates, a
-  client's stop hook and Git's pre-push hook, refuse work nothing acknowledges, and never lock
-  you out when they cannot check. See [docs/hooks.md](docs/hooks.md#the-record-check).
+  instead. Two optional gates ask for what nothing acknowledges and never lock you out when they
+  cannot check: a client's stop hook asks a session for the commits it made itself, and Git's
+  pre-push hook asks before a commit leaves the machine. See [docs/hooks.md](docs/hooks.md#the-record-check).
 - **Index-only hooks.** `hook session-start` reads only `search.sqlite` and `state.sqlite`,
   read-only: no Git, no Vault walk, no lock.
   On a synthetic 500-note Vault the release binary answers in under 10 ms (warm p95). CI holds

@@ -29,7 +29,8 @@ stale_slice_days = 14
 # A refused write leaves a followup; it expires after this many days.
 followup_ttl_days = 7
 
-# Bounds of `context <owner>`: the recent logs it names, and the bytes of its whole answer.
+# Bounds of `context <owner>`: the recent logs it names, and the bytes its logs and notes fill the
+# answer up to.
 context_max_logs = 10
 context_max_bytes = 24576
 

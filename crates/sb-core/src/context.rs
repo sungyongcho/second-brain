@@ -7,8 +7,9 @@
 //! With an owner: its hub, running slices, open plans in `TODO.md` order, and by path and title its
 //! notes, its most recent logs (at most `context_max_logs`) and the deployments that link into it,
 //! with a summary of its persisted health. It names what there is and leaves the reading to
-//! `pull_note`. The answer holds at most `context_max_bytes` of JSON: past it notes are left out,
-//! the last by path first. `logs_truncated` and `notes_truncated` say when any was left out.
+//! `pull_note`. Logs and notes fill the answer up to `context_max_bytes` of JSON, the newest logs
+//! first and then the notes by path; `logs_truncated` and `notes_truncated` say when any was left
+//! out. The rest is named whatever the limit.
 //!
 //! `index_only` reads `search.sqlite` and `state.sqlite` read-only and nothing else: no Git
 //! call, no stat walk, no writer lock (the `hook session-start` path).
@@ -236,8 +237,6 @@ pub fn answer(
     )?;
     let named = |refs: Vec<NoteRef>| refs.into_iter().map(Named::from).collect::<Vec<_>>();
     let logs_total = base.logs.len();
-    let mut logs = named(base.logs);
-    logs.truncate(settings.context_max_logs as usize);
     let deployments = named(deployments(search, &base.owner, &base.hub.path)?);
     let mut answer = OwnerContext {
         owner: base.owner,
@@ -247,22 +246,27 @@ pub fn answer(
         notes: Vec::new(),
         notes_total: notes.len(),
         notes_truncated: false,
-        logs_truncated: logs.len() < logs_total,
-        logs,
+        logs: Vec::new(),
         logs_total,
+        logs_truncated: false,
         deployments,
         health: base.health,
         open_followups: base.open_followups,
         index: base.index,
     };
-    let mut bytes = json_len(&answer);
-    for note in named(notes) {
-        bytes += json_len(&note) + 1;
-        if bytes > settings.context_max_bytes as usize {
-            break;
-        }
-        answer.notes.push(note);
-    }
+    let mut room = (settings.context_max_bytes as usize).saturating_sub(json_len(&answer));
+    let mut fill = |all: Vec<NoteRef>, most: usize| -> Vec<Named> {
+        let fits = |one: &Named| {
+            let bytes = json_len(one) + 1;
+            let fits = bytes <= room;
+            room = if fits { room - bytes } else { 0 };
+            fits
+        };
+        named(all).into_iter().take(most).take_while(fits).collect()
+    };
+    answer.logs = fill(base.logs, settings.context_max_logs as usize);
+    answer.notes = fill(notes, usize::MAX);
+    answer.logs_truncated = answer.logs.len() < logs_total;
     answer.notes_truncated = answer.notes.len() < answer.notes_total;
     Ok(Context::Owner(Box::new(answer)))
 }

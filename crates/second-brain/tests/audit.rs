@@ -2092,6 +2092,16 @@ fn a_scheduled_audit_that_could_not_start_or_was_killed_reads_as_failed() {
     let runs = status()["runs"].clone();
     assert_eq!(runs[0]["status"], "failed");
     assert!(runs[0]["error"].as_str().unwrap().contains("process ended"));
+
+    // A record of the schedule that cannot be read is no sign that all is well.
+    fs::write(sb.state().join("audit/state.json"), "{\"last_timer").unwrap();
+    let report = healthy();
+    let attention = report["attention"].to_string();
+    assert!(
+        attention.contains("scheduled audits could not be read"),
+        "{attention}"
+    );
+    assert!(report["audits_unread"].is_string(), "{report}");
 }
 
 /// A folder a killed model refresh left behind, and a registered repository that cannot be read

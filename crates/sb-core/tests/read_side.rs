@@ -1030,6 +1030,31 @@ fn context_names_the_newest_logs_and_stays_within_its_bytes() {
     let c = owner_context(&fx, &roomy, false);
     assert_eq!(c.notes.len(), c.notes_total);
     assert!(!c.notes_truncated);
+    // The newest logs come before the notes, and no more of them than fit. The hub, the plans and
+    // the rest are named whatever the limit.
+    let size = |c: &OwnerContext| serde_json::to_string(c).unwrap().len();
+    let (bare, short) = [0, 200]
+        .map(|more: usize| Settings {
+            context_max_bytes: 0,
+            context_max_logs: more as u32,
+            ..Settings::default()
+        })
+        .into();
+    let bare = owner_context(&fx, &bare, false);
+    assert!(bare.logs.is_empty() && bare.notes.is_empty() && !bare.plans.is_empty());
+    let short = Settings {
+        context_max_bytes: size(&bare) as u32 + 200,
+        ..short
+    };
+    let c = owner_context(&fx, &short, false);
+    assert!(
+        (1..4).contains(&c.logs.len()) && c.logs_truncated,
+        "{:?}",
+        c.logs
+    );
+    assert_eq!(c.logs[0].path, "Projects/acme-api/logs/2026-02-03-big-3.md");
+    assert!(c.notes.is_empty() && c.notes_truncated);
+    assert!(size(&c) <= short.context_max_bytes as usize);
 }
 
 #[test]
@@ -1682,7 +1707,7 @@ fn hook_owner_matches_full_owner_context_fields() {
     };
     let full = full_for(&byte_limited);
     assert!(full.notes_truncated && full.notes.is_empty());
-    assert_eq!(full.logs.len(), 8);
+    assert!(full.logs_truncated && full.logs.is_empty());
     assert_eq!(hook_for(&byte_limited).logs, full_logs);
 
     let count_limited = Settings {

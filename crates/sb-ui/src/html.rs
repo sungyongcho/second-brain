@@ -1964,6 +1964,7 @@ mod tests {
             recent_reasons: Vec::new(),
             health: Default::default(),
             audits: Default::default(),
+            audits_unread: None,
             doc_limits: crate::status::DocLimits {
                 soft: 8_000,
                 max: 16_000,

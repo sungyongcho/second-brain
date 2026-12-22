@@ -191,7 +191,7 @@ session id ends only by its age.
 that was interrupted and waits for `recover`, an index that is missing or behind, a health error, a
 Core commit of the last 90 days whose trailers do not say how the owner approved it
 (`approval_anomalies`), or, where a timer runs audits, more than two days without a finished
-scheduled one (`audits`). The viewer shows **Operational** only while the list is empty. Commits of
+scheduled one (`audits`) or records of them that cannot be read. The viewer shows **Operational** only while the list is empty. Commits of
 the owner's own after the last write are ordinary: the next write settles them.
 
 `usage` counts the calls of the last 7 and 30 days. A lookup that found nothing counts as answered
@@ -265,8 +265,9 @@ none of the asked documents is not sent, and `left_out` names it.
 `context <owner>` names an owner's working set: its hub, running slices and open plans, and by path
 and title its notes, its newest logs (`context_max_logs`) and the deployments that link into it,
 with the first health findings. It sends no text of a note or a log: `pull` reads the one that
-matters. The answer stays within `context_max_bytes` of JSON; notes that do not fit are left out and
-`notes_truncated` says so beside `notes_total`. Without an owner it lists the owners.
+matters. The logs, newest first, and then the notes fill the answer up to `context_max_bytes` of
+JSON; `logs_truncated` and `notes_truncated` say beside the totals that some were left out. The hub,
+the plans and the rest are named whatever the limit. Without an owner it lists the owners.
 
 ## History
 

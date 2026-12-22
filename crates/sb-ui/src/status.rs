@@ -170,6 +170,9 @@ pub struct StatusReport {
     pub recent_reasons: Vec<ReasonLine>,
     pub health: HealthCounts,
     pub audits: Schedule,
+    /// Why the records of the scheduled audits could not be read, when they could not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audits_unread: Option<String>,
     pub doc_limits: DocLimits,
 }
 
@@ -260,6 +263,11 @@ pub(crate) fn attention(r: &StatusReport, now: f64) -> Vec<String> {
         out.push(format!(
             "{} not say how the owner approved it.",
             count(r.approval_anomalies.len(), "commit does", "commits do")
+        ));
+    }
+    if let Some(error) = &r.audits_unread {
+        out.push(format!(
+            "The records of the scheduled audits could not be read: {error}."
         ));
     }
     if r.audits.overdue(now) {
@@ -424,8 +432,11 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
     };
     let recent_commits = commits(&core, &["-n", &LIST_LEN.to_string()])?;
     let approval_anomalies = approval_anomalies(&core)?;
-    // A record that cannot be read is `/audit`'s to explain; it counts as no finished audit.
-    let audits = audit::schedule(&opts.state_path).unwrap_or_default();
+    // Without its records nobody can say that a scheduled audit finished in time.
+    let (audits, audits_unread) = match audit::schedule(&opts.state_path) {
+        Ok(audits) => (audits, None),
+        Err(e) => (Schedule::default(), Some(e.to_string())),
+    };
     let report = match live_error {
         Some(e) => Err(e),
         None => health::report(&view, &Settings::from_config(config), None, now),
@@ -482,6 +493,7 @@ pub fn collect(config: &Config, opts: &CoreOptions, now: f64) -> Result<StatusRe
         recent_reasons,
         health,
         audits,
+        audits_unread,
         doc_limits: DocLimits::from_config(config),
     };
     report.attention = attention(&report, now);

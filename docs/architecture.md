@@ -61,7 +61,9 @@ is recorded and the next one goes on; a failed check ends the run.
 The commits are independent: a later failure preserves earlier receipts but not a new watermark.
 
 A refusal ends an attempt, not the finding. `refused.json` holds each open one with digests of the
-lines it would have replaced, never their text; it is open while one of those lines still stands.
+lines it would have replaced and added, never their text. It is open while one of the replaced lines
+still stands, and ends when an applied fix of a run replaced one of them. One that replaced no line,
+such as an added line or a move, is open while its note is as it was.
 
 `state.json` holds the last verified timer day and the next page independently of the bounded
 run history. Successful timers advance the page; manual, failed and skipped runs do not.

@@ -1901,6 +1901,103 @@ fn a_refused_finding_waits_for_the_next_run_until_it_is_settled() {
     assert_eq!(ok(&sb.run(&["audit", "status"]))["open_refused"], json!([]));
 }
 
+/// The ids of the findings `audit status` lists as open.
+fn open_refused(sb: &Sandbox) -> Vec<String> {
+    let status = ok(&sb.run(&["audit", "status"]));
+    let open = status["open_refused"].as_array().unwrap();
+    open.iter()
+        .map(|fix| fix["request_id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A fix refused because it also dropped a right line is over once the run sends a narrower one:
+/// neither the run nor Health goes on naming it.
+#[test]
+fn a_narrower_fix_of_the_same_run_ends_the_refused_one() {
+    let sb = timer_sandbox();
+    let path = "Notes/current.md";
+    let original = note_text(
+        "Current",
+        "The shelf holds 223 parts.\n\nIt stands by the door.",
+    );
+    seed_notes(&sb, &[(path, &original)]);
+    let sourced = |id: &str, text: &str| {
+        let mut fix = fresh_edit(&sb, id, path, text);
+        fix["sources"] = json!(["The inventory"]);
+        fix["observed"] = json!("2024-01-02");
+        fix
+    };
+    let wide = sourced("wide", &note_text("Current", "The shelf holds 225 parts."));
+    let narrow = sourced("narrow", &original.replace("223", "225"));
+    let run = maintenance_run(&sb, &[(&wide, "refused"), (&narrow, "staged")]);
+    assert_eq!(
+        (&run["status"], &run["applied_count"], &run["refused_count"]),
+        (&json!("applied"), &json!(1), &json!(0))
+    );
+    assert_eq!(sb.read(path), original.replace("223", "225"));
+    assert!(open_refused(&sb).is_empty());
+    let health = ok(&sb.run(&["health"]));
+    assert!(!health.to_string().contains("refused_fix"), "{health}");
+}
+
+/// A proposal about something else on the note ends no finding: the run that met it is not
+/// `clean`, the next prompts leave the finding out while no run can fix it, and it is back once
+/// the proposal is gone.
+#[test]
+fn a_waiting_proposal_on_the_note_keeps_the_finding() {
+    let sb = timer_sandbox();
+    let path = "Notes/current.md";
+    let original = note_text(
+        "Current",
+        "The shelf holds 223 parts.\n\nIt stands by the door.",
+    );
+    seed_notes(&sb, &[(path, &original)]);
+    let moved = fresh_edit(&sb, "moved", path, &original.replace("door", "window"));
+    let proposed = sb.run_stdin(&["propose", "--manual-review", "-"], &moved.to_string());
+    assert_eq!(ok(&proposed)["status"], "proposed");
+    let mut count = fresh_edit(&sb, "count", path, &original.replace("223", "225"));
+    count["reason"] = json!("The shelf holds 225 parts, not 223");
+    count["sources"] = json!(["The inventory"]);
+    count["observed"] = json!("2024-01-02");
+    let run = maintenance_run(&sb, &[(&count, "refused")]);
+    assert_eq!(
+        (&run["status"], &run["refused_count"]),
+        (&json!("refused"), &json!(1))
+    );
+    assert_eq!(open_refused(&sb), ["count"]);
+    let next_prompt = |note: &str| {
+        seed_notes(&sb, &[(note, &note_text(note, "News for the next run."))]);
+        maintenance_run(&sb, &[]);
+        fs::read_to_string(sb.root().join("prompt")).unwrap()
+    };
+    assert!(!next_prompt("Notes/one.md").contains("Take these first"));
+    assert_eq!(open_refused(&sb), ["count"], "the file keeps it");
+    ok(&sb.run(&["withdraw", "moved", "Not wanted"]));
+    let prompt = next_prompt("Notes/two.md");
+    assert!(
+        prompt.contains("Take these first") && prompt.contains("225 parts, not 223"),
+        "{prompt}"
+    );
+}
+
+/// Two fixes that each add another line to one note are two findings.
+#[test]
+fn two_refused_additions_to_a_note_are_two_findings() {
+    let sb = timer_sandbox();
+    let path = "Notes/current.md";
+    let original = note_text("Current", "The shelf holds 223 parts.");
+    seed_notes(&sb, &[(path, &original)]);
+    let add = |id: &str, line: &str| {
+        let mut fix = fresh_edit(&sb, id, path, &format!("{original}\n{line}\n"));
+        fix["reason"] = json!(format!("Say that {line}"));
+        fix
+    };
+    let (one, two) = (add("one", "It is blue."), add("two", "It is wide."));
+    let run = maintenance_run(&sb, &[(&one, "refused"), (&two, "refused")]);
+    assert_eq!(run["refused_count"], 2);
+    assert_eq!(open_refused(&sb), ["one", "two"]);
+}
+
 /// The finding no run could fix stands in Health until its note is corrected.
 #[test]
 fn a_refused_finding_is_in_health_until_the_note_is_corrected() {

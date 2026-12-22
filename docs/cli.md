@@ -449,7 +449,10 @@ note.
 
 - **Corrections:** a wrong statement is corrected in place, in a note of any size. Every line of
   the note stays, moves to a linked note of the same scope, or is corrected: a corrected line keeps
-  at least half of its words and is at most three words shorter. One note may lose at most 40 words
+  at least half of its words and is at most three words shorter. The values of the frontmatter are
+  judged the same way among themselves. The text of a link counts as words; its target counts as one,
+  and only a target that leads nowhere may be repaired without a source. The one line that may go is
+  that of a finished plan in the order of a `TODO.md`. One note may lose at most 40 words
   and gain at most 40 in new lines and an eighth of the soft limit in all. The request names its
   evidence in `sources` and the day of the check in `observed` (UTC, or one day ahead for a
   provider that writes its local date). These rules cannot tell a wrong correction of similar
@@ -478,8 +481,10 @@ pending proposals, held saves and earlier staged changes, including implicit lin
 
 A refused fix does not lose its finding. Core records the notes, the finding, the rule and the
 reason, whatever the provider reports. The run lists them (`refused`), and those that still stand
-open the next prompt. A finding ends when the wrong lines are gone from its note, whoever corrected
-them; when a proposal covers it; when a later run finds it settled; or when someone closes it:
+open the next prompt, but not while a proposal on their notes waits for the owner: no run could fix
+them then. A finding ends when the lines its fix would have replaced are gone from the note, whoever
+corrected them; when a run applies another fix of one of those lines; when a later run finds it
+settled; or when someone closes it:
 
 ```sh
 second-brain audit status                                   # open_refused in JSON

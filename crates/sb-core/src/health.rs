@@ -131,8 +131,9 @@ pub fn next_step(kind: &str) -> &'static str {
              last day, using write; when no source shows it, say so and clear the date."
         }
         "refused_fix" => {
-            "Correct the statement with write; the finding ends with it. When the note is right \
-             after all, `second-brain audit dismiss <request-id> --reason <why>` closes it."
+            "Correct the statement with write; the finding ends when no line is left that the \
+             refused fix would have replaced. When what is left is right, `second-brain audit \
+             dismiss <request-id> --reason <why>` closes it."
         }
         "stale_running_slice" => {
             "Record the slice's progress or move it to its next state with a State Changes \

@@ -19,6 +19,7 @@ use crate::documents::yaml::Value;
 use crate::documents::{Code, Corpus, Document, Effect, Role, links};
 use crate::evidence::Record;
 use crate::plan_gate::Standing;
+use crate::plan_gate::order::ORDER_SECTION;
 use crate::storage::StorageError;
 use crate::timeline;
 use crate::turn::{Core, Evaluated, Refusal, RefusalCode, WriteRequest, held_saves};
@@ -257,8 +258,8 @@ fn check(
             let (Some(old), doc) = (old, &ev.verdict.documents[path]) else {
                 continue;
             };
-            let found =
-                correction(old, doc, &elsewhere(ev, after, old, doc)).map_err(|f| f.at(path))?;
+            let found = correction(old, doc, &elsewhere(ev, after, old, doc), (before, after))
+                .map_err(|f| f.at(path))?;
             if found.words {
                 sourced(request, day).map_err(|f| f.at(path))?;
                 improved |= !new_notes;
@@ -290,82 +291,182 @@ fn check(
     Ok(())
 }
 
-/// The words of a line, each link as one word: a repaired target is no lost word.
-fn words(line: &str) -> Vec<&str> {
+/// The target of a link that leads nowhere.
+const BROKEN: &str = "[[";
+
+/// The words of a line, each link as its target, without an anchor, and then the words of its
+/// text. A target that `leads` nowhere is [`BROKEN`].
+fn words<'a>(line: &'a str, leads: &dyn Fn(&str) -> bool) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut rest = line;
-    while let Some((before, link)) = rest.split_once("[[") {
-        out.extend(before.split_whitespace());
-        out.push("[[");
-        rest = link.split_once("]]").map_or("", |(_, after)| after);
+    // An open bracket that nothing closes is text like any other.
+    while let Some(end) = rest.find("]]") {
+        let close = end + "]]".len();
+        let Some(start) = rest[..end].rfind(BROKEN) else {
+            out.extend(rest[..close].split_whitespace());
+            rest = &rest[close..];
+            continue;
+        };
+        out.extend(rest[..start].split_whitespace());
+        let link = &rest[start..end];
+        let (target, text) = link.split_once('|').unwrap_or((link, ""));
+        // A table writes the bar as `\|`.
+        let target = target.trim_end_matches('\\');
+        let target = &target[..target.find('#').unwrap_or(target.len())];
+        out.push(if leads(&target[BROKEN.len()..]) {
+            target
+        } else {
+            BROKEN
+        });
+        out.extend(text.split_whitespace());
+        rest = &rest[close..];
     }
     out.extend(rest.split_whitespace());
     out
 }
 
+fn is_link(word: &str) -> bool {
+    word.starts_with(BROKEN)
+}
+
+/// How many words of `line` `candidate` lacks. A broken link is there again in any other one.
+fn missing(line: &[&str], candidate: &[&str]) -> usize {
+    let mut left = line.to_vec();
+    let mut other_links = 0;
+    for word in candidate {
+        match left.iter().position(|w| w == word) {
+            Some(i) => {
+                left.swap_remove(i);
+            }
+            None => other_links += usize::from(is_link(word)),
+        }
+    }
+    let broken = left.iter().filter(|word| **word == BROKEN).count();
+    left.len() - broken.min(other_links)
+}
+
 /// What an edit in place did to the lines of a note.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Correction {
-    /// Whether any word changed, and not only the target of a link.
+    /// Whether anything changed but the target of a broken link.
     words: bool,
 }
 
 const LOST: &str = "a line may stay, be corrected in place or move to a linked owner in the same scope; it may not be dropped";
+const HEADER_LOST: &str =
+    "a frontmatter value may stay or be corrected in place; it may not be dropped";
 
-/// Judges the lines missing from `new` as corrections in place. Each needs a new line of its own
-/// that keeps at least half of its words and is at most three words shorter; `elsewhere` holds
-/// the lines a linked owner has. Together a note may lose [`MAX_LOST_WORDS`] and take
-/// [`MAX_ADDED_WORDS`] in lines that correct none.
-fn correction(old: &Document, new: &Document, elsewhere: &HashSet<&str>) -> Check<Correction> {
+/// The lines of a note's frontmatter, without its fences.
+fn header_lines(doc: &Document) -> impl Iterator<Item = &str> {
+    doc.text[..doc.body.body_start]
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty() && *line != "---")
+}
+
+/// The lines of a TODO's order that name nothing but finished plans: they are to go.
+fn done_in_order<'a>(doc: &'a Document, corpus: &Corpus) -> HashSet<&'a str> {
+    if doc.role() != Role::Todo {
+        return HashSet::new();
+    }
+    let finished = |target: &str| {
+        links::named(target)
+            .and_then(|path| corpus.reading(&path)?.document())
+            .is_some_and(|plan| {
+                plan.role() == Role::Plan && corpus.standing(plan) == Standing::Finished
+            })
+    };
+    let order = doc.body.section_named(ORDER_SECTION);
+    let section = doc.body.lines.iter().filter(|line| {
+        order.is_some_and(|h| h.content_start <= line.start && line.start < h.section_end)
+    });
+    header_lines(doc)
+        .chain(section.map(|line| line.text(&doc.text).trim_end()))
+        .filter(|line| {
+            let named = words(line, &|_| true);
+            let mut targets = named.iter().filter(|w| is_link(w)).peekable();
+            targets.peek().is_some() && targets.all(|t| finished(&t[BROKEN.len()..]))
+        })
+        .collect()
+}
+
+/// Judges the lines missing from `new` as corrections in place, those of the frontmatter among
+/// themselves. Each needs a new line of its own that keeps at least half of its words and is at
+/// most three words shorter; `elsewhere` holds the lines a linked owner has. Together a note may
+/// lose [`MAX_LOST_WORDS`] and take [`MAX_ADDED_WORDS`] in lines that correct none.
+fn correction(
+    old: &Document,
+    new: &Document,
+    elsewhere: &HashSet<&str>,
+    (before, after): (&Corpus, &Corpus),
+) -> Check<Correction> {
     if let (Value::Map(was), now) = (&old.header, &new.header)
         && was.iter().any(|(key, _)| now.get(key).is_none())
     {
         return Err(fault("loss", "do not drop a frontmatter key"));
     }
-    let mut kept = HashMap::new();
-    for line in source_lines(new) {
-        *kept.entry(line).or_insert(0_usize) += 1;
-    }
-    let mut gone = Vec::new();
-    for line in source_lines(old) {
-        match kept.get_mut(line).filter(|n| **n > 0) {
-            Some(n) => *n -= 1,
-            None if elsewhere.contains(line) => {}
-            None => gone.push(words(line)),
-        }
-    }
-    let mut fresh: Vec<_> = kept
-        .into_iter()
-        .flat_map(|(line, n)| std::iter::repeat_n(words(line), n))
-        .collect();
-    // The map gives no order; the closest line is chosen the same way every time.
-    fresh.sort();
+    let led = |target: &str| links::named(target).is_some_and(|path| before.exists(&path));
+    let leads = |target: &str| links::named(target).is_some_and(|path| after.exists(&path));
+    let done = done_in_order(old, before);
     let mut found = Correction {
         words: old.header != new.header,
     };
-    let mut lost = 0;
-    for line in gone {
-        let missing = |candidate: &[&str]| {
-            let mut left = line.clone();
-            for word in candidate {
-                if let Some(i) = left.iter().position(|w| w == word) {
-                    left.swap_remove(i);
-                }
+    let (mut lost, mut added) = (0, 0);
+    let nowhere = HashSet::new();
+    let header = (
+        header_lines(old).collect::<Vec<_>>(),
+        header_lines(new).collect::<Vec<_>>(),
+        &nowhere,
+        HEADER_LOST,
+    );
+    let body = (
+        source_lines(old).collect(),
+        source_lines(new).collect(),
+        elsewhere,
+        LOST,
+    );
+    for (was, now, elsewhere, reason) in [header, body] {
+        let mut kept = HashMap::new();
+        for line in now {
+            *kept.entry(line).or_insert(0_usize) += 1;
+        }
+        let mut gone = Vec::new();
+        for line in was {
+            match kept.get_mut(line).filter(|n| **n > 0) {
+                Some(n) => *n -= 1,
+                None if elsewhere.contains(line) => {}
+                None if done.contains(line) => found.words = true,
+                None => gone.push(words(line, &led)),
             }
-            left.len()
-        };
-        let closest = fresh
+        }
+        let mut fresh: Vec<_> = kept
+            .into_iter()
+            .flat_map(|(line, n)| std::iter::repeat_n(words(line, &leads), n))
+            .collect();
+        // The map gives no order; the closest line is chosen the same way every time.
+        fresh.sort();
+        for line in gone {
+            let closest = fresh
+                .iter()
+                .enumerate()
+                .map(|(i, candidate)| (missing(&line, candidate), i))
+                .min()
+                .filter(|(missing, i)| {
+                    missing * 2 <= line.len() && fresh[*i].len() + 3 >= line.len()
+                });
+            let Some((missing, i)) = closest else {
+                return Err(fault("loss", reason));
+            };
+            found.words |= missing > 0 || fresh[i].len() != line.len();
+            lost += missing;
+            fresh.swap_remove(i);
+        }
+        // What is left stands beside the old lines: links are references, words are new material.
+        added += fresh
             .iter()
-            .enumerate()
-            .map(|(i, candidate)| (missing(candidate), i))
-            .min()
-            .filter(|(missing, i)| missing * 2 <= line.len() && fresh[*i].len() + 3 >= line.len());
-        let Some((missing, i)) = closest else {
-            return Err(fault("loss", LOST));
-        };
-        found.words |= missing > 0 || fresh[i].len() != line.len();
-        lost += missing;
-        fresh.swap_remove(i);
+            .flatten()
+            .filter(|word| !is_link(word) && !matches!(**word, "-" | "See" | "."))
+            .count();
     }
     if lost > MAX_LOST_WORDS {
         return Err(fault(
@@ -373,12 +474,6 @@ fn correction(old: &Document, new: &Document, elsewhere: &HashSet<&str>) -> Chec
             "a scheduled correction may replace at most 40 words of a note",
         ));
     }
-    // What is left stands beside the old lines: links are references, words are new material.
-    let added: usize = fresh
-        .iter()
-        .flatten()
-        .filter(|word| !matches!(**word, "[[" | "-" | "See" | "."))
-        .count();
     if added > MAX_ADDED_WORDS {
         return Err(fault(
             "growth",
@@ -1217,8 +1312,113 @@ mod tests {
             );
         }
         assert_eq!(rule((LARGE, text)), Err("loss"));
-        // Links are no words: a repaired one needs no source.
-        let relinked = b.corrected(SMALL, "[[PRINCIPAL]]", "[[System/RULES]]");
-        assert_eq!(b.judge(&[relinked], &[], None, PLAIN), Ok(()));
+    }
+
+    /// The text of a link is text like any other. A target that leads nowhere may be repaired
+    /// without a source; one that holds is a statement too.
+    #[test]
+    fn a_link_is_its_target_and_its_text() {
+        let b = Bench::new();
+        let line = "The lamp hangs over [[Notes/drill-quota|the desk by the north window]] and \
+                    [[Notes/old-lamp]] tells how it was wired.";
+        let text = b
+            .text(SMALL)
+            .replace("The lamp is on", &format!("{line} The lamp is on"));
+        let see = "See [[Notes/no-such-desk|where it stood]] before the move.";
+        let text = format!("{text}\n{see}\n\nAn open [[ bracket stands before the last words.\n");
+        std::fs::write(b.vault.path().join(SMALL), text).unwrap();
+        b.vault
+            .git(&["commit", "-q", "--no-gpg-sign", "-am", "links"]);
+        let bare = |from: &str, to: &str| {
+            b.judge(&[b.corrected(SMALL, from, to)], &[], None, PLAIN)
+                .map_err(|f| f.rule)
+        };
+        let sourced = |from: &str, to: &str| {
+            b.sourced(&[b.corrected(SMALL, from, to)], PLAIN)
+                .map_err(|f| f.rule)
+        };
+        assert_eq!(bare("[[Notes/old-lamp]]", "[[Notes/practice-mix]]"), Ok(()));
+        assert_eq!(
+            bare("[[Notes/no-such-desk|", "[[Notes/drill-quota|"),
+            Ok(())
+        );
+        for (from, to) in [
+            ("the north window]]", "the south window]]"),
+            ("[[Notes/drill-quota|", "[[Notes/practice-mix|"),
+            ("before the last words", "before the first words"),
+        ] {
+            assert_eq!(bare(from, to), Err("unsourced"), "{to}");
+            assert_eq!(sourced(from, to), Ok(()), "{to}");
+        }
+        assert_eq!(
+            sourced(
+                "[[Notes/no-such-desk|where it stood]] before the move.",
+                "[[Notes/drill-quota|x]]"
+            ),
+            Err("loss")
+        );
+        assert_eq!(
+            sourced("bracket stands before the last words.", ""),
+            Err("loss")
+        );
+    }
+
+    /// Each value of the frontmatter stays or is corrected, as a line of the text is.
+    #[test]
+    fn a_frontmatter_value_is_not_dropped() {
+        let b = Bench::new();
+        let head = "---\nverified: 2026-01-01\naliases:\n  - Lamp list\n  - Desk list\ntags: [lamp, \
+                    desk, chair]\n---\n\n";
+        std::fs::write(
+            b.vault.path().join(SMALL),
+            format!("{head}{}", b.text(SMALL)),
+        )
+        .unwrap();
+        b.vault
+            .git(&["commit", "-q", "--no-gpg-sign", "-am", "frontmatter"]);
+        let rule = |from: &str, to: &str| {
+            b.sourced(&[b.corrected(SMALL, from, to)], PLAIN)
+                .map_err(|f| f.rule)
+        };
+        assert_eq!(rule("  - Desk list\n", ""), Err("loss"));
+        assert_eq!(rule("[lamp, desk, chair]", "[]"), Err("loss"));
+        assert_eq!(
+            rule("aliases:\n  - Lamp list\n  - Desk list\n", "aliases: []\n"),
+            Err("loss")
+        );
+        assert_eq!(rule("  - Desk list\n", "  - Table list\n"), Ok(()));
+        assert_eq!(rule("desk, chair]", "desk, stool]"), Ok(()));
+    }
+
+    /// A finished plan leaves the order of its TODO; an open one does not.
+    #[test]
+    fn a_finished_plan_may_leave_the_order_of_a_todo() {
+        let b = Bench::new();
+        let todo = "Projects/acme-api/TODO.md";
+        let slice = "Projects/acme-api/plans/search-index/slices/tokenizer.md";
+        let text = b.text(todo);
+        let entry = "  - '[[Projects/acme-api/plans/search-index/search-index]]'\n";
+        let line = text.lines().last().unwrap().to_owned();
+        assert!(text.contains(entry) && line.contains("search-index"));
+        let empty = text
+            .replace("order:\n", "order: []\n")
+            .replace(entry, "")
+            .replace(&line, "Nothing is open.");
+        let judged = |text: &str| {
+            b.sourced(&[(todo, text.to_owned())], PLAIN)
+                .map_err(|f| f.rule)
+        };
+        // Core's own judge keeps an open plan in the frontmatter, this one its line in the text.
+        assert_eq!(judged(&text.replace(&line, "Nothing.")), Err("loss"));
+
+        let done = b.text(slice).replace("state: planned", "state: completed");
+        std::fs::write(
+            b.vault.path().join(slice),
+            format!("{done}\n## State Changes\n\n2026-01-02T00:00:00Z `completed`. Done.\n"),
+        )
+        .unwrap();
+        b.vault
+            .git(&["commit", "-q", "--no-gpg-sign", "-am", "done"]);
+        assert_eq!(judged(&empty), Ok(()));
     }
 }

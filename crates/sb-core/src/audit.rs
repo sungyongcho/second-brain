@@ -50,7 +50,7 @@ use crate::view::{self, Settings};
 
 pub(crate) use self::guard::timer_refusal;
 pub use self::maintenance::{Counts as HealthCounts, Maintenance};
-pub use self::refused::RefusedFix;
+pub use self::refused::{RefusedFix, Unfixed};
 pub use crate::config::{
     validate_audit_effort, validate_audit_model, validate_audit_provider, validate_audit_scope,
     validate_concrete_audit_provider, validate_provider_options,
@@ -4032,8 +4032,9 @@ fn build_prompt(
         prompt.push_str(&format!(
             "Correct a wrong statement in place: change the words that are wrong and leave every \
              other line as it is. In one note a fix may replace at most {} words, add at most {} \
-             in new lines and at most {} characters in all; it never drops a line, a table row or \
-             a sentence, and adds no paragraph of its own. Never reword a quotation or a received \
+             in new lines and at most {} characters in all; it never drops a line, a frontmatter \
+             value, a table row or a sentence, and adds no paragraph of its own. Only a finished \
+             plan leaves the order of its TODO. Never reword a quotation or a received \
              original. A note with kept_whole may be corrected, not split. Name the evidence in \
              sources and give the day of the check in observed: today is {} (UTC). When a split \
              is in scope, move original text intact, not a summary. When closing an evidence \
@@ -4468,10 +4469,27 @@ fn noted_refused(dirs: &PinnedDirs, run_id: &str) -> Result<Vec<RefusedFix>, Aud
     Ok(found)
 }
 
-/// The text a document holds in the work tree now.
-fn note_text(core: &Core, path: &str) -> Option<String> {
-    let read = core.vault().read(path).ok()?;
-    String::from_utf8(read.data).ok()
+/// How many commits of a note are looked through for the revision a refused fix was built on.
+const LOOKED_BACK: usize = 50;
+
+/// The text of a note: as it stands, or as it was `at` the revision a request was built on. One
+/// that no late commit left is the text as it stands.
+fn note_text(core: &Core, path: &str, at: Option<&str>) -> Option<String> {
+    let now = core.vault().read(path).ok().map(|read| read.data);
+    let held = |data: &Vec<u8>, at: &str| crate::vault::revision(data) == at;
+    let data = match at {
+        Some(at) if !now.as_ref().is_some_and(|data| held(data, at)) => {
+            let repo = core.repo();
+            let log = repo.path_log(&repo.head().ok()?, path).ok()?;
+            log.into_iter()
+                .take(LOOKED_BACK)
+                .filter_map(|(commit, ..)| repo.blob_at(&commit, path).ok()?)
+                .find(|data| held(data, at))
+                .or(now)?
+        }
+        _ => now?,
+    };
+    String::from_utf8(data).ok()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -4559,8 +4577,8 @@ pub fn submit_fix(
     {
         let day = Date::utc(session::now()).to_string();
         let finding = clean_text(&request.reason, SUMMARY_CHARS);
-        let fix = RefusedFix::new(request, refusal, id, &day, finding, &|path| {
-            note_text(core, path)
+        let fix = RefusedFix::new(request, refusal, id, &day, finding, &|path, at| {
+            note_text(core, path, at)
         });
         note_refused(&dirs, id, &fix)?;
     }
@@ -4918,12 +4936,13 @@ fn finish_from_child(
 /// Commits the staged fixes, each judged again by the write turn. A fix the turn refuses, because
 /// a note it names moved meanwhile or a rule now stands against it, is noted as refused and the
 /// others go on. Only what stops every write, or a result that is not the judged one, ends the
-/// run as failed.
+/// run as failed. `applied` takes what each committed fix changed.
 fn apply_fixes(
     core: &Core,
     run: &mut AuditRun,
     fixes: &[WriteRequest],
     scan: &Scan,
+    applied: &mut Vec<Unfixed>,
     recheck: impl Fn() -> Result<Scan, AuditError>,
 ) -> Result<Scan, AuditError> {
     let mut ctx = TurnContext::new(session::current(None));
@@ -4954,10 +4973,13 @@ fn apply_fixes(
             checked = Some(measure()?);
         }
         let before = checked.as_ref().unwrap_or(scan);
+        let text_of = |path: &str, at: Option<&str>| note_text(core, path, at);
+        let edits = Unfixed::of_request(request, &text_of);
         // Never approve a proposal. This ordinary turn rechecks revisions, governance and the
         // entire composed change (including inbound rewrites) under the writer lock.
         match core.write(request, &ctx)? {
             Outcome::Committed(receipt) if !receipt.replayed => {
+                applied.extend(edits);
                 // Preserve the receipt even when verification or the next request fails.
                 run.applied
                     .insert(receipt.request_id.clone(), receipt.commit_sha.clone());
@@ -4984,9 +5006,8 @@ fn apply_fixes(
             Outcome::Refused(refusal) => {
                 let day = scan.day.to_string();
                 let finding = clean_text(&request.reason, SUMMARY_CHARS);
-                let current = |path: &str| note_text(core, path);
                 run.refused.push(RefusedFix::new(
-                    request, &refusal, &run.id, &day, finding, &current,
+                    request, &refusal, &run.id, &day, finding, &text_of,
                 ));
             }
         }
@@ -5191,15 +5212,20 @@ fn run_locked(
         ));
     }
     let today = scan.day.to_string();
-    // Findings earlier runs could not fix, as far as their notes still say what was wrong.
-    let none = BTreeSet::new();
-    let current = |path: &str| note_text(&core, path);
-    let open = if timer {
+    // Findings earlier runs could not fix, as far as their notes still say what was wrong. The
+    // prompt leaves out those whose notes wait before the owner.
+    let current = |path: &str| note_text(&core, path, None);
+    let earlier = if timer {
         let kept = refused::load_open(&config.state_path)?;
-        refused::merge(kept, &[], &none, &scan.pending, &current)
+        refused::merge(kept, &[], &BTreeSet::new(), &[], &current)
     } else {
         Vec::new()
     };
+    let open: Vec<RefusedFix> = earlier
+        .iter()
+        .filter(|fix| !fix.waits(&scan.pending))
+        .cloned()
+        .collect();
     let retry = timer
         && watermark.last_timer_day.as_ref() != Some(&today)
         && (!open.is_empty()
@@ -5326,6 +5352,9 @@ fn run_locked(
     let mut covered_head = delta.covered_vault_head.clone();
     let mut covered_fingerprint = delta.complete_coverage.then(|| scan.fingerprint.clone());
     let mut settled = BTreeSet::new();
+    // What the run changed, and what it put before the owner.
+    let mut applied = Vec::new();
+    let mut proposed = Vec::new();
     let timeout = Duration::from_secs(
         request
             .timeout_secs
@@ -5342,10 +5371,13 @@ fn run_locked(
                 TimerBatch::open(&dirs, &run_id)?
                     .ok_or_else(|| AuditError::Invalid("missing staged audit requests".into()))
             });
-            run.proposals_created = proposals::proposals_for_audit_run(&core, &run_id)?
-                .into_iter()
-                .map(|p| p.request_id)
+            let created = proposals::proposals_for_audit_run(&core, &run_id)?;
+            proposed = created
+                .iter()
+                .filter_map(|p| p.manifest.as_ref())
+                .flat_map(Unfixed::of_proposal)
                 .collect();
+            run.proposals_created = created.into_iter().map(|p| p.request_id).collect();
             let batch = batch.transpose()?;
             let fixes = batch
                 .as_ref()
@@ -5359,7 +5391,7 @@ fn run_locked(
             if run.status == AuditStatus::Failed || !timer {
                 return Ok(());
             }
-            let after = apply_fixes(&core, &mut run, fixes, &scan, || {
+            let after = apply_fixes(&core, &mut run, fixes, &scan, &mut applied, || {
                 collect_scan(config, &core, &opts, false, effective.organize, timer_page)
             })?;
             // Our own verified commits are not new sources, but one of another session among
@@ -5415,14 +5447,13 @@ fn run_locked(
         // and judged. One that was sent again in a form the rules allow is settled by now.
         let mut refused = noted_refused(&dirs, &run_id)?;
         refused.append(&mut run.refused);
-        let state = core.storage()?.open(crate::storage::Db::State)?;
-        let pending = proposals::pending_paths(&state)?;
-        run.refused = refused::of_run(&refused, &pending, &current);
-        for fix in &mut run.refused {
+        for fix in &mut refused {
             fix.finding = clean_text(&redact_sensitive(&fix.finding, &effective), SUMMARY_CHARS);
         }
-        let left = refused::merge(open.clone(), &run.refused, &settled, &pending, &current);
+        let left = refused::merge(earlier.clone(), &refused, &settled, &applied, &current);
         refused::save_open(&dirs, &left)?;
+        proposed.extend(applied);
+        run.refused = refused::of_run(&refused, &proposed, &current);
         if matches!(run.status, AuditStatus::Clean | AuditStatus::Applied) && run.applied.is_empty()
         {
             run.status = if run.refused.is_empty() {
@@ -5609,7 +5640,7 @@ mod tests {
             }],
         });
         let file = root.join("Notes/first.md");
-        let result = apply_fixes(&core, &mut run, &fixes, &before, || {
+        let result = apply_fixes(&core, &mut run, &fixes, &before, &mut Vec::new(), || {
             let checked = scan()?;
             fs::write(&file, "An editor's save").unwrap();
             Ok(checked)

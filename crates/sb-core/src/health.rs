@@ -36,6 +36,7 @@ use crate::documents::size::{SizeLimits, SizeNotice, SizeReport};
 use crate::documents::time::Date;
 use crate::documents::{Area, Code, FileKind, SliceState, place};
 use crate::timeline::{self, Entry, State};
+use crate::turn::publish::stuck_swaps;
 use crate::turn::{CoreOptions, held_saves};
 use crate::vault::Vault;
 use crate::view::{
@@ -82,6 +83,11 @@ pub fn verdict(errors: usize) -> String {
         n => format!("{n} errors"),
     }
 }
+
+/// The next step of what a cause outside Core keeps from being finished.
+const RECOVER_NEXT_STEP: &str = "Remove the cause the detail names (ask the principal when it is \
+     not yours to change), then run `second-brain recover`, which puts the file in place and ends \
+     the finding. Until then nobody commits the file as it is.";
 
 /// The next step of each kind of finding without a persisted one.
 pub fn next_step(kind: &str) -> &'static str {
@@ -313,7 +319,22 @@ pub(crate) fn report_with_followups(
         ));
     }
     if let Some(dir) = &view.held_dir {
-        for save in held_saves(dir) {
+        let held = held_saves(dir);
+        // A file that differs because Core could not publish its commit is no edit of a person,
+        // and committing it would undo the commit.
+        errors.retain(|f| {
+            f.kind != "uncommitted"
+                || !f
+                    .paths
+                    .iter()
+                    .any(|path| held.iter().any(|save| save.explains(path)))
+        });
+        for swap in stuck_swaps(&view.vault_path, dir) {
+            let mut found = finding("held_save", vec![swap.path.clone()], format!("{swap}."));
+            found.next_step = RECOVER_NEXT_STEP.to_owned();
+            errors.push(found);
+        }
+        for save in held {
             let mut found = finding(
                 "held_save",
                 vec![save.path.clone()],
@@ -323,10 +344,7 @@ pub(crate) fn report_with_followups(
                 ),
             );
             if save.unpublished {
-                found.next_step = "Remove the cause the detail names (ask the principal when it \
-                                   is not yours to change), then run `second-brain recover`, \
-                                   which puts the file in place and ends the finding."
-                    .to_owned();
+                found.next_step = RECOVER_NEXT_STEP.to_owned();
             }
             errors.push(found);
         }

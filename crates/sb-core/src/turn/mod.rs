@@ -44,12 +44,12 @@ use self::publish::{FileMode, Obstacle, Placed, Publisher, hold_undone, obstacle
 pub use self::publish::{HELD_DIR, held_saves};
 pub use self::recover::RecoveryReport;
 use self::recover::{Settling, align_index, settle};
-use self::request::replace_passages;
 pub use self::request::{
     Advisory, Approval, ApprovedVia, Change, CommittedReceipt, HeldSave, InvalidRequest, Outcome,
     Passage, Refusal, RefusalCode, Rewritten, TRAILER_KEYS, WriteRequest, acknowledgement_trailers,
     commit_trailers,
 };
+use self::request::{UNPUBLISHED_NEXT_STEP, replace_passages};
 use crate::config::{Config, ConfigError};
 use crate::documents::corpus::check_candidate_with_blanks;
 use crate::documents::links;
@@ -1086,6 +1086,36 @@ impl Core {
         Ok(Some(refusal.paths(states.into_iter().map(|(p, _)| p))))
     }
 
+    /// The refusal of a write that reaches files which differ from Git. Mostly a person changed
+    /// them, as `detail` says. Where Core could not publish its own commit, the file holds the
+    /// text from before it, and committing that file would undo the commit.
+    fn not_as_in_git(&self, paths: Vec<String>, detail: &str) -> Refusal {
+        let waiting: Vec<HeldSave> = held_saves(&self.held_dir())
+            .into_iter()
+            .filter(|save| paths.iter().any(|path| save.explains(path)))
+            .collect();
+        if waiting.is_empty() {
+            return Refusal::new(RefusalCode::ManualEdit, detail).paths(paths);
+        }
+        let detail: Vec<String> = waiting
+            .iter()
+            .map(|save| {
+                format!(
+                    "commit {} wrote {}, which is not in place yet: {}",
+                    save.commit.get(..7).unwrap_or(&save.commit),
+                    save.path,
+                    save.detail
+                )
+            })
+            .collect();
+        let explained = paths
+            .into_iter()
+            .filter(|path| waiting.iter().any(|save| save.explains(path)));
+        let mut refusal = Refusal::new(RefusalCode::Busy, detail.join("; ")).paths(explained);
+        refusal.next_step = UNPUBLISHED_NEXT_STEP.to_owned();
+        refusal
+    }
+
     /// Steps 4–7 over a snapshot, without writing anything: unreadable targets, manual edits,
     /// stale revisions, inbound-link rewrites, the judge and the Plan Gate, and the approvals
     /// local governance gates on. Shared by the write turn and `propose`.
@@ -1117,11 +1147,10 @@ impl Core {
             .cloned()
             .collect();
         if !manual.is_empty() {
-            return Ok(Err(Refusal::new(
-                RefusalCode::ManualEdit,
+            return Ok(Err(self.not_as_in_git(
+                manual,
                 "the person changed these paths and has not committed them",
-            )
-            .paths(manual)));
+            )));
         }
         let mut current = BTreeMap::new();
         for change in &request.changes {
@@ -1168,11 +1197,10 @@ impl Core {
             .map(|r| r.path.clone())
             .collect();
         if !dirty_sources.is_empty() {
-            return Ok(Err(Refusal::new(
-                RefusalCode::ManualEdit,
+            return Ok(Err(self.not_as_in_git(
+                dirty_sources,
                 "the rewrite of inbound links reaches paths the person changed and has not committed",
-            )
-            .paths(dirty_sources)));
+            )));
         }
 
         if let Some(refusal) = self.misplaced(&composed, &snap)? {

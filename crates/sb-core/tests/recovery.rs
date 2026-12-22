@@ -3,7 +3,7 @@
 mod support;
 
 use sb_core::git::{PUBLISHED_REF, SETTLED_REF};
-use sb_core::turn::{CoreError, Faults, RecoveryReport, held_saves};
+use sb_core::turn::{Change, CoreError, Faults, RecoveryReport, held_saves};
 use support::*;
 
 const PATH: &str = "Notes/foo-and-bar.md";
@@ -642,13 +642,230 @@ fn recovery_finds_its_commits_under_any_pattern_type() {
     }
 }
 
+/// Directory permissions do not stop root.
+fn root_user() -> bool {
+    std::fs::metadata("/proc/self").is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == 0)
+}
+
+/// Takes away or gives back the right to change a folder.
+fn set_mode(fx: &Fixture, folder: &str, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(fx.path(folder), std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn health_errors(fx: &Fixture) -> Vec<sb_core::health::Finding> {
+    let settings = sb_core::view::Settings::default();
+    sb_core::health::health_with(&fx.options(), &settings, None, 0.0)
+        .unwrap()
+        .errors
+}
+
+/// Runs a request that commits and dies before it publishes anything.
+fn commit_only(fx: &Fixture, req: &sb_core::turn::WriteRequest) {
+    let mut ctx = fx.ctx();
+    ctx.faults.crash_after = Some(8);
+    match fx.core().write(req, &ctx) {
+        Err(CoreError::InjectedCrash(8)) => {}
+        other => panic!("expected a crash: {other:?}"),
+    }
+}
+
+const SHUT: &str = "Devices/workstation";
+const DEEP: &str = "Devices/workstation/fan-curve.md";
+
+/// A write whose file cannot be put in place is no edit of a person. The refusal of the next
+/// write and Health say so; when someone commits the old file all the same, the write stays held.
+#[test]
+fn a_commit_of_the_old_file_does_not_drop_an_unpublished_write() {
+    if root_user() {
+        return;
+    }
+    // The commit is met by the next write of anyone, or by the explicit command.
+    for explicit in [false, true] {
+        let fx = Fixture::corpus(&[(DEEP, &note("Fan Curve", "Quiet below 60 degrees."))]);
+        let (old, text) = (fx.read(DEEP), note("Fan Curve", "Quiet below 70 degrees."));
+        let req = request("req-shut", vec![put(DEEP, Some(fx.rev(DEEP)), &text)]);
+        commit_only(&fx, &req);
+        set_mode(&fx, SHUT, 0o555);
+        recover(&fx);
+        let next = fx.write(&request(
+            "req-next",
+            vec![put(DEEP, Some(fx.rev(DEEP)), &note("Fan Curve", "80."))],
+        ));
+        let health = health_errors(&fx);
+        set_mode(&fx, SHUT, 0o755);
+        let next = refusal(&next);
+        assert_eq!(
+            (next.code.as_str(), &*next.paths),
+            ("busy", &[DEEP.to_owned()][..])
+        );
+        assert!(next.detail.contains("not in place yet"), "{next:?}");
+        assert!(
+            next.next_step.contains("Nobody should commit") && next.next_step.contains("recover"),
+            "{next:?}"
+        );
+        let of_it: Vec<_> = health
+            .iter()
+            .filter(|f| f.paths == [DEEP])
+            .map(|f| &*f.kind)
+            .collect();
+        assert_eq!(of_it, ["held_save"], "no word of an edit to commit");
+
+        // Someone commits what `git status` shows: Git and the disk hold the old text again.
+        let by = fx.human_commit("everything that differs");
+        let told = if explicit {
+            recover(&fx).held_saves
+        } else {
+            committed(&fx.write(&new_note("req-other", "Notes/other.md", "Other")));
+            held_saves(&fx.core().held_dir())
+        };
+        let [save] = held_saves(&fx.core().held_dir()).try_into().expect("held");
+        assert_eq!(told, std::slice::from_ref(&save));
+        assert!(
+            !save.unpublished && save.detail.contains(&by[..7]),
+            "{save:?}"
+        );
+        let bytes = fx.root().join(".git").join(&save.held);
+        assert_eq!(std::fs::read_to_string(bytes).unwrap(), text);
+        assert_eq!(fx.read(DEEP), old);
+        // Once told it stays told, and a write that knows the document goes on.
+        assert!(recover(&fx).held_saves.is_empty());
+        let after = note("Fan Curve", "Quiet below 90 degrees.");
+        committed(&fx.write(&request(
+            "req-after",
+            vec![put(DEEP, Some(fx.rev(DEEP)), &after)],
+        )));
+        assert_eq!(held_saves(&fx.core().held_dir()), [save]);
+    }
+}
+
+/// The held record goes without a word when a later write was built on the one it holds.
+#[test]
+fn a_write_put_in_place_by_hand_leaves_no_record_behind() {
+    if root_user() {
+        return;
+    }
+    let fx = Fixture::corpus(&[(DEEP, &note("Fan Curve", "Quiet below 60 degrees."))]);
+    let text = note("Fan Curve", "Quiet below 70 degrees.");
+    commit_only(
+        &fx,
+        &request("req-shut", vec![put(DEEP, Some(fx.rev(DEEP)), &text)]),
+    );
+    set_mode(&fx, SHUT, 0o555);
+    recover(&fx);
+    set_mode(&fx, SHUT, 0o755);
+    fx.edit(DEEP, &text);
+    let next = note("Fan Curve", "Quiet below 80 degrees.");
+    committed(&fx.write(&request(
+        "req-next",
+        vec![put(DEEP, Some(fx.rev(DEEP)), &next)],
+    )));
+    let report = recover(&fx);
+    assert!(report.held_saves.is_empty() && report.published.is_empty());
+    assert!(held_saves(&fx.core().held_dir()).is_empty());
+    assert_eq!(fx.read(DEEP), next);
+}
+
+/// The second half of a move follows the first: once the destination can be published, the source
+/// goes, unless a person saved it meanwhile.
+#[test]
+fn a_move_published_later_leaves_no_copy_at_its_source() {
+    if root_user() {
+        return;
+    }
+    let (from, to) = ("Notes/travels.md", "Devices/workstation/travels.md");
+    for edited in [false, true] {
+        let fx = Fixture::corpus(&[
+            (from, &note("Travels", "Moved to a folder that was shut.")),
+            (DEEP, &note("Fan Curve", "Quiet below 60 degrees.")),
+        ]);
+        let text = fx.read(from);
+        commit_only(
+            &fx,
+            &request(
+                "req-move",
+                vec![Change::Move {
+                    path: from.into(),
+                    to: to.into(),
+                    revision: fx.rev(from),
+                }],
+            ),
+        );
+        set_mode(&fx, SHUT, 0o555);
+        let shut = recover(&fx);
+        let health = health_errors(&fx);
+        set_mode(&fx, SHUT, 0o755);
+        assert_eq!(shut.kept, [to, from]);
+        assert_eq!(fx.read(from), text, "the document is still somewhere");
+        assert!(
+            !health.iter().any(|f| f.kind == "uncommitted"),
+            "{health:?}"
+        );
+        if edited {
+            fx.edit(from, "# Travels\n\nSaved by a person.\n");
+        }
+        let report = recover(&fx);
+        assert_eq!(fx.read(to), text);
+        if edited {
+            assert_eq!(report.published, [to]);
+            assert_eq!(fx.read(from), "# Travels\n\nSaved by a person.\n");
+            assert_eq!(report.held_saves.len(), 1);
+        } else {
+            assert_eq!(report.published, [to, from]);
+            assert!(!fx.exists(from), "no copy is left");
+            assert!(held_saves(&fx.core().held_dir()).is_empty());
+            assert_settled(&fx, "req-move", &fx.head());
+        }
+    }
+}
+
+/// A swap that a crash left in a folder Core may no longer change waits by itself: other writes
+/// go on, the person's save it displaced is named, and it goes back once the folder opens.
+#[test]
+fn a_swap_in_a_shut_folder_stops_no_other_write() {
+    if root_user() {
+        return;
+    }
+    let saved = "# Fan Curve\n\nSaved by a person in the window.\n";
+    let fx = Fixture::corpus(&[(DEEP, &note("Fan Curve", "Quiet below 60 degrees."))]);
+    let text = note("Fan Curve", "Quiet below 70 degrees.");
+    let mut ctx = fx.ctx();
+    ctx.faults.concurrent_save = Some((DEEP.into(), saved.into()));
+    ctx.faults.crash_after_swap = true;
+    let req = request("req-swap", vec![put(DEEP, Some(fx.rev(DEEP)), &text)]);
+    assert!(fx.core().write(&req, &ctx).is_err());
+    set_mode(&fx, SHUT, 0o555);
+    let other = fx.write(&new_note("req-other", "Notes/other.md", "Other"));
+    let report = recover(&fx);
+    let health = health_errors(&fx);
+    set_mode(&fx, SHUT, 0o755);
+    assert!(committed(&other).pending.is_empty());
+    assert!(report.unfinished.is_empty(), "{:?}", report.unfinished);
+    assert!(
+        matches!(&report.waiting[..], [one] if one.starts_with(DEEP)),
+        "{:?}",
+        report.waiting
+    );
+    assert!(
+        health
+            .iter()
+            .any(|f| f.kind == "held_save" && f.paths == [DEEP] && f.detail.contains("person's")),
+        "{health:?}"
+    );
+    assert_eq!(fx.read(DEEP), text, "Core's bytes still stand there");
+
+    let report = recover(&fx);
+    assert_eq!(report.restored, [DEEP]);
+    assert!(report.waiting.is_empty());
+    assert_eq!(fx.read(DEEP), saved);
+}
+
 /// A path that stopped being publishable after its commit is held alone: other writes go on, and
 /// the explicit command publishes it once the cause is gone.
 #[test]
 fn a_path_that_cannot_be_published_stops_only_itself() {
     use std::os::unix::fs::PermissionsExt;
-    // Directory permissions do not stop root.
-    if std::fs::metadata("/proc/self").is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == 0) {
+    if root_user() {
         return;
     }
     let deep = "Devices/workstation/fan-curve.md";
@@ -673,7 +890,7 @@ fn a_path_that_cannot_be_published_stops_only_itself() {
     assert!(committed(&other).pending.is_empty());
     assert_eq!(fx.read("Notes/other.md").lines().next(), Some("# Other"));
     // The path itself takes no write: its bytes on disk are not the ones in Git.
-    assert_eq!(refusal(&again).code.as_str(), "manual_edit");
+    assert_eq!(refusal(&again).code.as_str(), "busy");
     assert!(stuck.published.is_empty() && stuck.unfinished.is_empty());
     let [save] = held_saves(&fx.core().held_dir())
         .try_into()

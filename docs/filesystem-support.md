@@ -48,7 +48,9 @@ The same tests pass on macOS 27.2 (Apple silicon) on APFS, through `renamex_np`.
 A write is refused before its commit when a path cannot stand where it is named: under a file, over
 a folder, with a name of more bytes than the file system holds, or in a folder Core may not change.
 When a path stops being publishable only after the commit, Core holds its bytes, publishes the rest
-and goes on; `second-brain recover` puts the file in place once the cause is gone.
+and goes on; `second-brain recover` puts the file in place once the cause is gone. The same holds
+for a temporary file that a crash left in such a folder: `recover` names it in `waiting`, `health`
+reports it, and no other write waits for it.
 
 ## Names That Differ Only by Case
 

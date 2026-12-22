@@ -428,6 +428,12 @@ pub const UNFINISHED_NEXT_STEP: &str = "Nothing was written. Sending the request
      while the cause in `detail` stands: have it removed (ask the principal when it is not yours to \
      change), run `second-brain recover`, then send the same request again.";
 
+/// The next step of a write at a path that Core could not publish.
+pub const UNPUBLISHED_NEXT_STEP: &str = "Nothing was written. Nobody should commit the file as it \
+     is: that would undo the write in Git. Have the cause in `detail` removed (ask the principal \
+     when it is not yours to change), run `second-brain recover`, which puts the file in place, \
+     then read the path again and send a change set built on it.";
+
 /// A refusal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
@@ -538,9 +544,19 @@ pub struct HeldSave {
     /// cause is gone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unpublished: bool,
+    /// The source of a move whose destination could not be published: the document stands there
+    /// until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl HeldSave {
+    /// Whether the file at `path` differs from Git because Core could not publish its commit, and
+    /// not because a person changed it.
+    pub fn explains(&self, path: &str) -> bool {
+        self.unpublished && (self.path == path || self.source.as_deref() == Some(path))
+    }
+
     /// The save as a note on the receipt of its write.
     pub fn advisory(&self) -> Advisory {
         Advisory {

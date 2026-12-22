@@ -16,6 +16,7 @@ use sb_core::git::{MIN_GIT_VERSION, Repo, git_version};
 use sb_core::lock::WriterLock;
 use sb_core::sqlite::{MIN_SQLITE_VERSION, check_sqlite_floor, sqlite_version};
 use sb_core::storage::{self, Db};
+use sb_core::turn::{HELD_DIR, held_saves};
 use sb_core::vault::Vault;
 use serde::Serialize;
 use serde_json::{Value as Json, json};
@@ -116,8 +117,9 @@ fn respelled(repo: &Repo, vault: &Path) -> usize {
         .count()
 }
 
-/// The work tree check: what `git status` shows, and what it cannot show.
-fn worktree_check(dirty: usize, respelled: usize) -> Check {
+/// The work tree check: what `git status` shows, and what it cannot show. `waiting` counts the
+/// writes Core could not put in place: their files differ from `HEAD` and are nobody's edits.
+fn worktree_check(dirty: usize, respelled: usize, waiting: usize) -> Check {
     if dirty == 0 && respelled == 0 {
         return check("vault_worktree", Level::Ok, "the work tree is clean");
     }
@@ -143,14 +145,22 @@ fn worktree_check(dirty: usize, respelled: usize) -> Check {
             }
         ));
     }
-    check(
-        "vault_worktree",
-        Level::Warn,
-        format!(
-            "{}; writes naming them refuse manual_edit until they are committed or restored",
-            found.join("; ")
-        ),
-    )
+    let mut detail = format!(
+        "{}; writes naming them refuse manual_edit until they are committed or restored",
+        found.join("; ")
+    );
+    if waiting > 0 {
+        detail.push_str(&format!(
+            "; {waiting} of Core's own {} not in place yet: do not commit its file, which would \
+             undo it, but do what `second-brain health` says of it",
+            if waiting == 1 {
+                "writes is"
+            } else {
+                "writes are"
+            }
+        ));
+    }
+    check("vault_worktree", Level::Warn, detail)
 }
 
 /// The checks of a configuration that loaded: Vault, Git, lock, exchange, ids.
@@ -183,7 +193,11 @@ pub fn vault_checks(config: &Config) -> Vec<Check> {
                     .split(|b| *b == b'\n')
                     .filter(|l| !l.is_empty())
                     .count();
-                out.push(worktree_check(dirty, respelled(repo, vault)));
+                let waiting = held_saves(&repo.common_dir().join(HELD_DIR))
+                    .iter()
+                    .filter(|save| save.unpublished)
+                    .count();
+                out.push(worktree_check(dirty, respelled(repo, vault), waiting));
             }
             Err(e) => out.push(check("vault_worktree", Level::Fail, e.to_string())),
         }

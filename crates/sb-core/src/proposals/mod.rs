@@ -610,10 +610,14 @@ impl Outdated {
             } else {
                 format!(" Moved: {}.", escape_controls(&self.paths.join(", ")))
             },
-            if waits {
-                "Commit or discard the edit first; the proposal stays pending."
-            } else {
-                "Reject it, and ask for a new proposal if the change is still wanted."
+            match (waits, self.code == RefusalCode::ManualEdit.as_str()) {
+                (true, true) => "Commit or discard the edit first; the proposal stays pending.",
+                // An earlier write is not in place yet, and committing its file would undo it.
+                (true, false) => {
+                    "Remove the cause and run `second-brain recover` first; the proposal stays \
+                     pending."
+                }
+                _ => "Reject it, and ask for a new proposal if the change is still wanted.",
             }
         )
     }

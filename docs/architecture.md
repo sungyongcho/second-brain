@@ -194,9 +194,9 @@ yet published, removes stray staging files whose bytes Git already has, brings
 `search.sqlite` to `HEAD`, then runs step 11 from the commit trailers. When a commit made after the
 crash took an unfinished write out of `HEAD` again, its text becomes a held save, and the replay of
 the request and `health` say so. The explicit command also tries the held paths again that could
-not be published. If `unfinished` is not
-empty, `recover` exits 1 with `"status": "incomplete"` and writes refuse `busy` until a later
-`recover` finishes.
+not be published. What waits for one folder that Core may not change stands in `waiting` and stops no
+write. If `unfinished` is not empty, `recover` exits 1 with `"status": "incomplete"` and writes
+refuse `busy` until a later `recover` finishes.
 
 A lagging index is `index_stale`. The index-only view sets it when the commit `HEAD` names in
 the Git files differs from `meta.indexed_commit`, or when the index holds rows another build

@@ -32,8 +32,9 @@
 //! recovery twice in a row is a no-op the second time.
 //!
 //! What stays `unfinished` keeps every later write `busy`, so only what concerns the whole Vault
-//! does: a full disk, a Git index another process has locked. The explicit `second-brain
-//! recover` also tries again the paths that are held because they could not be published.
+//! does: a full disk, a Git index another process has locked. What waits for one folder is
+//! `waiting` and stops no write. The explicit `second-brain recover` also tries again the paths
+//! that are held because they could not be published, and the temporary files of such folders.
 //!
 //! A Core commit is its `Request-Id` and `Input-Digest` trailers, not only its SHA. When the
 //! settled commit is no longer in `HEAD`'s history (a rebase, an amend, a reset or a branch
@@ -57,12 +58,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::publish::{
-    FileMode, Placed, Publisher, Unpublished, held_saves, hold_undone, recover_journal,
-    retry_unpublished, settle_stray_temp, sweep_staging,
+    FileMode, JournalEntry, Placed, Publisher, Unpublished, Wanted, WentThrough,
+    go_through_unpublished, held_saves, hold_undone, journal_entries, lasting, recover_journal,
+    settle_stray_temp, sweep_staging,
 };
 use super::request::{Advisory, HeldSave};
 use super::{Core, CoreError, Faults};
 use crate::git::{CORE_EMAIL, CoreCommit, Entry, GitError, PUBLISHED_REF, Repo, SETTLED_REF, Tree};
+use crate::index::Snapshot;
 use crate::record::marks;
 use crate::session::{self, ProcSource};
 use crate::storage::with_immediate_tx;
@@ -97,6 +100,9 @@ pub struct RecoveryReport {
     /// How many acknowledgements recovery read from the history into the cache: every one
     /// after a rebuild, else those of the commits past the checkpoint.
     pub acknowledgements_added: usize,
+    /// What waits for the cause it names to go, such as a folder Core may not change. It stops no
+    /// write; the next recovery tries again.
+    pub waiting: Vec<String>,
     /// What could not be finished; the next turn tries again.
     pub unfinished: Vec<String>,
     /// The Vault paths `unfinished` is about.
@@ -408,51 +414,123 @@ fn undone(
     Ok(held)
 }
 
-/// Tries the held paths that could not be published again; the paths published now.
-fn retry_held(core: &Core, head: &str) -> Result<Vec<String>, CoreError> {
+/// The first commit after the one of `save` that changed its path, and whether Core made it.
+/// `None` when the history does not show the two one after the other.
+fn replaced_by(
+    repo: &Repo,
+    head: &str,
+    save: &HeldSave,
+) -> Result<Option<(String, bool)>, GitError> {
+    let mut next = None;
+    for (commit, _, email, _) in repo.path_log(head, &save.path)? {
+        if commit == save.commit {
+            return Ok(next);
+        }
+        next = Some((commit, email == CORE_EMAIL));
+    }
+    Ok(None)
+}
+
+/// Goes through the held paths that could not be published. A write that a later commit took out
+/// of `HEAD` stays held as an undone one: the file on disk holds the old text, so a person who
+/// commits what `git status` shows undoes it without knowing. With `retry` the others are tried
+/// again.
+fn unpublished(core: &Core, head: &str, retry: bool) -> Result<WentThrough, CoreError> {
     let repo = &core.repo;
     let held_dir = core.held_dir();
     if !held_saves(&held_dir).iter().any(|s| s.unpublished) {
-        return Ok(Vec::new());
+        return Ok(WentThrough::default());
     }
     let tree = repo.tree(head)?;
-    let mut failed = None;
-    let mut states = |save: &HeldSave| {
+    let bytes = |entry: Option<&Entry>| entry.map(|e| repo.blob(&e.oid)).transpose();
+    let look = |save: &HeldSave| -> Result<Unpublished, GitError> {
         // A commit outside the history leaves the record alone: nothing else may hold its text.
         if !repo.is_commit(&save.commit) || !repo.is_ancestor(&save.commit, head) {
-            return None;
+            return Ok(Unpublished::Leave);
         }
-        let read = || -> Result<Option<Unpublished>, GitError> {
-            let changes = repo.changes(&save.commit)?;
-            let (before, after) = changes.get(&save.path).cloned().unwrap_or_default();
-            if tree.get(&save.path) != after.as_ref() {
-                return Ok(None);
-            }
-            let bytes = |entry: &Option<Entry>| entry.as_ref().map(|e| repo.blob(&e.oid));
-            Ok(Some(Unpublished {
-                before: bytes(&before).transpose()?,
-                after: bytes(&after).transpose()?,
-                executable: after.is_some_and(|e| e.mode == "100755"),
-            }))
-        };
-        match read() {
-            Ok(state) => Some(state),
-            Err(e) => {
-                failed = Some(e);
-                None
-            }
+        let changes = repo.changes(&save.commit)?;
+        let (before, after) = changes.get(&save.path).cloned().unwrap_or_default();
+        let now = tree.get(&save.path);
+        if now != after.as_ref() {
+            let by = match replaced_by(repo, head, save)? {
+                // Core builds on the revision it read, so its next write replaced this one knowingly.
+                Some((_, true)) => return Ok(Unpublished::Superseded),
+                Some((commit, false)) => format!("commit {}", short(&commit)),
+                None => "a later commit".to_owned(),
+            };
+            return Ok(Unpublished::Undone(if now == before.as_ref() {
+                format!(
+                    "{by} put back what the document held before this write, which could not be \
+                     put in place; neither Git's HEAD nor the disk holds the write"
+                )
+            } else {
+                format!(
+                    "{by} replaced this write, which could not be put in place; its text may be \
+                     missing from the document"
+                )
+            }));
         }
+        if !retry {
+            return Ok(Unpublished::Leave);
+        }
+        // The source of a move goes with its destination, unless `HEAD` has a document there again.
+        let source = save
+            .source
+            .as_ref()
+            .filter(|from| !tree.contains_key(*from))
+            .and_then(|from| changes.get(from)?.0.as_ref());
+        Ok(Unpublished::Retry(Wanted {
+            before: bytes(before.as_ref())?,
+            after: bytes(after.as_ref())?,
+            executable: after.is_some_and(|e| e.mode == "100755"),
+            source: bytes(source)?,
+        }))
     };
-    let published = retry_unpublished(
+    let mut failed = None;
+    let went = go_through_unpublished(
         repo.root(),
         core.vault.device(),
         &held_dir,
         core.opts.allow_non_exchange_rename,
-        &mut states,
+        &mut |save| {
+            look(save).unwrap_or_else(|e| {
+                failed = Some(e);
+                Unpublished::Leave
+            })
+        },
     )?;
     match failed {
         Some(e) => Err(e.into()),
-        None => Ok(published),
+        None => Ok(went),
+    }
+}
+
+/// Settles the temporary files a crash left in the work tree. One the journal still names holds
+/// what its swap displaced and waits with it.
+fn sweep_temps(core: &Core, head: &str, snap: &Snapshot, report: &mut RecoveryReport) {
+    let repo = &core.repo;
+    let held_dir = core.held_dir();
+    let waiting: BTreeSet<String> = journal_entries(&held_dir)
+        .unwrap_or_default()
+        .iter()
+        .map(JournalEntry::temp_path)
+        .collect();
+    let known = |data: &[u8]| repo.has_object(&repo.blob_id(data));
+    for temp in snap.survey.temps.iter().filter(|t| !waiting.contains(*t)) {
+        match settle_stray_temp(
+            repo.root(),
+            core.vault.device(),
+            &held_dir,
+            head,
+            temp,
+            &known,
+        ) {
+            Ok(Some(Ok(()))) => report.removed_temps.push(temp.clone()),
+            Ok(Some(Err(save))) => report.held_saves.push(save),
+            Ok(None) => {}
+            Err(e) if lasting(&e) => report.waiting.push(format!("{temp}: {e}")),
+            Err(e) => report.unfinished.push(format!("{temp}: {e}")),
+        }
     }
 }
 
@@ -482,6 +560,9 @@ pub(crate) fn run(
             report.restored = j.restored;
             report.held_saves.extend(j.rescued);
             report.removed_temps.extend(j.removed);
+            report
+                .waiting
+                .extend(j.waiting.iter().map(ToString::to_string));
         }
         Err(e) => {
             report.head = repo.head()?;
@@ -496,7 +577,9 @@ pub(crate) fn run(
     report.acknowledgements_rebuilt = synced.rebuilt;
     report.acknowledgements_added = synced.added;
     if thorough {
-        report.published = retry_held(core, &head)?;
+        let went = unpublished(core, &head, true)?;
+        report.published = went.published;
+        report.held_saves.extend(went.held);
     }
     let settled = repo.resolve_ref(SETTLED_REF)?;
     let checkpoint = checkpoint(state)?;
@@ -514,11 +597,14 @@ pub(crate) fn run(
         && checkpoint.as_deref() == Some(head.as_str())
     {
         report.fast_path = report.published.is_empty();
-        if !report.fast_path {
+        if thorough {
             let snap = core.snapshot()?;
-            report.reindexed = core
-                .refresh_index(search, &snap, &BTreeSet::new())?
-                .is_some();
+            sweep_temps(core, &head, &snap, &mut report);
+            if !report.fast_path {
+                report.reindexed = core
+                    .refresh_index(search, &snap, &BTreeSet::new())?
+                    .is_some();
+            }
         }
         return Ok(report);
     }
@@ -673,6 +759,10 @@ pub(crate) fn run(
             .held_saves
             .extend(undone(core, &head, &tree, &last, &already)?);
     }
+    // So may the commits since have undone a write that is held because its path was shut.
+    report
+        .held_saves
+        .extend(unpublished(core, &head, false)?.held);
     if published.as_deref() != Some(head.as_str()) {
         repo.update_ref(PUBLISHED_REF, &head, None)?;
     }
@@ -682,15 +772,7 @@ pub(crate) fn run(
 
     // 3. Stray staging files and the index.
     let snap = core.snapshot()?;
-    let known = |data: &[u8]| repo.has_object(&repo.blob_id(data));
-    for temp in &snap.survey.temps {
-        match settle_stray_temp(repo.root(), dev, &held_dir, &head, temp, &known) {
-            Ok(Some(Ok(()))) => report.removed_temps.push(temp.clone()),
-            Ok(Some(Err(save))) => report.held_saves.push(save),
-            Ok(None) => {}
-            Err(e) => report.unfinished.push(format!("{temp}: {e}")),
-        }
-    }
+    sweep_temps(core, &head, &snap, &mut report);
     // The paths the commits changed come from `indexed_commit..HEAD`, dirty ones from the stat
     // signatures: an index already at `HEAD` is left alone.
     report.reindexed = core

@@ -151,8 +151,11 @@ it in `held_saves`, `health` reports it as an error, and the bytes stand under
 - A commit put the old text back into Git: one made while Core published, or one made after a crash
   from the files the crash left behind.
 - The path could not be published after its commit, for example in a folder that lost its write
-  permission. It stops no other path and no other write. Remove the cause and run
-  `second-brain recover`, which puts the file in place and drops the record.
+  permission. It stops no other path and no other write; a write to the path itself refuses `busy`.
+  Remove the cause and run `second-brain recover`, which puts the file in place (and, for a move,
+  takes the document from its old path) and drops the record. Do not commit the file before that:
+  it holds the text from before the write. If someone does, the record stays and says which commit
+  undid the write.
 
 With a configured `[governance] on_proposal` program, a new proposal receipt includes
 `on_proposal` with `started` or `not started: <error>`.

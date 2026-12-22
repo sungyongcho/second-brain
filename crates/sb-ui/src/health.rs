@@ -256,7 +256,7 @@ pub fn title(kind: &str) -> String {
         "shared_paragraph" => "Documents repeat the same paragraph",
         "unresolved_link" => "A link points to no document",
         "uncommitted" => "An edit is not committed",
-        "held_save" => "A concurrent save is held",
+        "held_save" => "A text is held outside its document",
         "unclean_hidden_entry" => "A hidden entry is not clean",
         "unreadable" => "An entry cannot be read",
         "outside_layout" => "A file is outside the Vault layout",

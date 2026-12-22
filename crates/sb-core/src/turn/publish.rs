@@ -13,7 +13,8 @@
 //! [`obstacle`] finds a path that cannot be published before the turn commits. When one turns up
 //! only afterwards (a folder that lost its write permission, a parent that became a file), the
 //! path alone is held as `unpublished` and every other path and write goes on; `second-brain
-//! recover` publishes it once the cause is gone ([`retry_unpublished`]).
+//! recover` publishes it once the cause is gone ([`go_through_unpublished`]). A commit that takes
+//! such a write out of `HEAD` before that leaves it held.
 //!
 //! Every filesystem operation is anchored to directory descriptors opened from the Vault root one
 //! component at a time with `O_NOFOLLOW` and an `st_dev` check ([`AnchoredDir`]): a symlinked
@@ -24,7 +25,8 @@
 //! SHA-256 of the expected `before` and `after` bytes are written durably to
 //! `<git-common-dir>/second-brain-publish-journal.json`. When the process dies between the swap
 //! and the inspection, recovery reads the journal first ([`recover_journal`]) and puts a person's
-//! displaced save back instead of unlinking it.
+//! displaced save back instead of unlinking it. An entry in a folder Core may not change stays in
+//! the journal until it may, and stops no other path.
 //!
 //! On a filesystem without atomic exchange the turn is refused before it commits
 //! (`unsupported_filesystem`) unless `allow_non_exchange_rename = true`, which re-reads and
@@ -32,7 +34,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -131,7 +133,7 @@ pub fn obstacle(root: &Path, dev: u64, path: &str) -> io::Result<Option<Obstacle
 /// attempt fails like this one: a name the file system refuses, a parent that is no directory, a
 /// folder Core may not change. Every other error passes, or strikes every path alike (a full
 /// disk), and leaves the commit to recovery.
-fn lasting(e: &io::Error) -> bool {
+pub(crate) fn lasting(e: &io::Error) -> bool {
     is_escape(e)
         || matches!(
             e.raw_os_error(),
@@ -307,6 +309,26 @@ enum HoldData<'a> {
     File(&'a AnchoredDir, &'a str),
 }
 
+/// Why a save is held.
+#[derive(Debug, Clone, Copy)]
+enum Cause<'a> {
+    /// Other bytes than Core's stand at the path, on the disk or in Git.
+    Taken,
+    /// The path could not be published; for the destination of a move, with its source.
+    Unpublished(Option<&'a str>),
+}
+
+fn record_of(path: &str, commit: &str, detail: &str, cause: Cause<'_>) -> serde_json::Value {
+    let mut record = json!({"path": path, "commit": commit, "detail": detail});
+    if let Cause::Unpublished(source) = cause {
+        record["unpublished"] = json!(true);
+        if let Some(source) = source {
+            record["source"] = json!(source);
+        }
+    }
+    record
+}
+
 /// Keeps bytes (or only a record when `data` is `None`) as a held save of `commit`.
 fn hold_into(
     held_dir: &Path,
@@ -314,7 +336,7 @@ fn hold_into(
     path: &str,
     data: HoldData<'_>,
     detail: &str,
-    unpublished: bool,
+    cause: Cause<'_>,
 ) -> io::Result<HeldSave> {
     let held = crate::fs_exchange::open_plain_dir(held_dir)?;
     let sequence = HOLD_SEQUENCE.fetch_add(1, Ordering::Relaxed);
@@ -341,23 +363,32 @@ fn hold_into(
             Err(e) => return Err(e),
         },
     }
-    let mut record = json!({"path": path, "commit": commit, "detail": detail});
-    if unpublished {
-        record["unpublished"] = json!(true);
-    }
     write_synced(
         &held_dir.join(format!("{name}.json")),
-        record.to_string().as_bytes(),
+        record_of(path, commit, detail, cause)
+            .to_string()
+            .as_bytes(),
         PRIVATE_MODE,
     )?;
     held.sync()?;
+    let (unpublished, source) = match cause {
+        Cause::Taken => (false, None),
+        Cause::Unpublished(source) => (true, source.map(str::to_owned)),
+    };
     Ok(HeldSave {
         path: path.to_owned(),
         commit: commit.to_owned(),
         held: held_name(&name, record_only),
         detail: detail.to_owned(),
         unpublished,
+        source,
     })
+}
+
+/// The name of a held save's bytes in the held directory; its record ends in `.json`.
+fn stem(save: &HeldSave) -> &str {
+    let name = save.held.rsplit('/').next().unwrap_or(&save.held);
+    name.strip_suffix(".json").unwrap_or(name)
 }
 
 /// Where a held save stands: its bytes, or its record when Core wanted the path gone and there
@@ -379,7 +410,24 @@ pub(crate) fn hold_undone(
     detail: &str,
 ) -> io::Result<HeldSave> {
     let data = bytes.map_or(HoldData::None, HoldData::Bytes);
-    hold_into(held_dir, commit, path, data, detail, false)
+    hold_into(held_dir, commit, path, data, detail, Cause::Taken)
+}
+
+/// Keeps an `unpublished` save for another reason: a later commit took it out of Git's `HEAD`.
+/// The record is replaced in one step and the bytes stay where they are.
+fn restate(held_dir: &Path, save: HeldSave, detail: String) -> io::Result<HeldSave> {
+    let record = held_dir.join(format!("{}.json", stem(&save)));
+    let temp = held_dir.join(AnchoredDir::temp_name("restate"));
+    let text = record_of(&save.path, &save.commit, &detail, Cause::Taken).to_string();
+    write_synced(&temp, text.as_bytes(), PRIVATE_MODE)?;
+    fs::rename(&temp, &record)?;
+    fsync_dir(held_dir)?;
+    Ok(HeldSave {
+        detail,
+        unpublished: false,
+        source: None,
+        ..save
+    })
 }
 
 /// Removes the directories a removed file leaves empty, up to the area directory, through
@@ -401,7 +449,14 @@ pub fn prune(root: &Path, dev: u64, path: &str) {
 
 impl Publisher<'_> {
     fn hold(&self, path: &str, data: HoldData<'_>, detail: &str) -> io::Result<HeldSave> {
-        hold_into(&self.held_dir, self.commit, path, data, detail, false)
+        hold_into(
+            &self.held_dir,
+            self.commit,
+            path,
+            data,
+            detail,
+            Cause::Taken,
+        )
     }
 
     fn race(&self, path: &str) -> io::Result<()> {
@@ -443,7 +498,7 @@ impl Publisher<'_> {
                     path,
                     data,
                     &format!("the file could not be {what}: {e}"),
-                    true,
+                    Cause::Unpublished(mode.like),
                 )
                 .map(Placed::Held)
             }
@@ -724,29 +779,61 @@ pub struct FileMode<'a> {
     pub like: Option<&'a str>,
 }
 
-/// Tries every `unpublished` held save again: each path whose cause is gone moves from the state
-/// before its commit to `HEAD`'s, and its record goes. `states` gives the two states, `Some(None)`
-/// for a record whose text `HEAD` no longer holds at the path (it goes too: Git's history has the
-/// text) and `None` for one to leave alone. Returns the paths published.
-pub(crate) fn retry_unpublished(
+/// What to do with a held path that could not be published.
+pub(crate) enum Unpublished {
+    /// Its commit is not in this history, or nobody asked for another attempt: it stays as it is.
+    Leave,
+    /// A later write was built on it: nothing is missing, and the record goes.
+    Superseded,
+    /// A commit took it out of Git's `HEAD`, as the text says: it stays held for that.
+    Undone(String),
+    /// `HEAD` still wants it: another attempt.
+    Retry(Wanted),
+}
+
+/// The states an unpublished path moves between.
+pub(crate) struct Wanted {
+    pub before: Option<Vec<u8>>,
+    pub after: Option<Vec<u8>>,
+    pub executable: bool,
+    /// What the source of a move held, when `HEAD` has nothing there any more.
+    pub source: Option<Vec<u8>>,
+}
+
+/// What going through the unpublished paths did.
+#[derive(Debug, Default)]
+pub(crate) struct WentThrough {
+    pub published: Vec<String>,
+    /// Writes a later commit undid, and saves a person made meanwhile at a path tried again.
+    pub held: Vec<HeldSave>,
+}
+
+/// Goes through every `unpublished` held save and does with it what `judge` says. A path tried
+/// again whose cause is gone moves to `HEAD`'s state and its record goes; the source of a move
+/// follows its destination.
+pub(crate) fn go_through_unpublished(
     root: &Path,
     dev: u64,
     held_dir: &Path,
     allow_rename: bool,
-    states: &mut dyn FnMut(&HeldSave) -> Option<Option<Unpublished>>,
-) -> io::Result<Vec<String>> {
-    let mut published = Vec::new();
+    judge: &mut dyn FnMut(&HeldSave) -> Unpublished,
+) -> io::Result<WentThrough> {
+    let mut done = WentThrough::default();
     for save in held_saves(held_dir) {
         if !save.unpublished {
             continue;
         }
-        let state = match states(&save) {
-            None => continue,
-            Some(None) => {
+        let wanted = match judge(&save) {
+            Unpublished::Leave => continue,
+            Unpublished::Superseded => {
                 discard(held_dir, &save)?;
                 continue;
             }
-            Some(Some(state)) => state,
+            Unpublished::Undone(detail) => {
+                done.held.push(restate(held_dir, save, detail)?);
+                continue;
+            }
+            Unpublished::Retry(wanted) => wanted,
         };
         let publisher = Publisher {
             root,
@@ -758,40 +845,41 @@ pub(crate) fn retry_unpublished(
             crash_after_swap: false,
         };
         let mode = FileMode {
-            executable: state.executable,
-            like: None,
+            executable: wanted.executable,
+            like: save.source.as_deref(),
         };
-        match publisher.try_place(
+        let placed = publisher.try_place(
             &save.path,
-            state.before.as_deref(),
-            state.after.as_deref(),
+            wanted.before.as_deref(),
+            wanted.after.as_deref(),
             mode,
-        ) {
+        );
+        match placed {
+            Err(e) if lasting(&e) => continue,
+            Err(e) => return Err(e),
+            // A person took the path meanwhile: the document of a move stays at its source.
+            Ok(Placed::Held(taken)) => done.held.push(taken),
             Ok(placed) => {
                 if placed == Placed::Published {
-                    published.push(save.path.clone());
+                    done.published.push(save.path.clone());
                 }
-                // When a person wrote the path meanwhile, `placed` is a record of its own.
-                discard(held_dir, &save)?;
+                if let (Some(source), Some(bytes)) = (&save.source, &wanted.source) {
+                    match publisher.place(source, Some(bytes), None, FileMode::default())? {
+                        Placed::Published => done.published.push(source.clone()),
+                        Placed::Held(kept) => done.held.push(kept),
+                        Placed::AlreadyThere => {}
+                    }
+                }
             }
-            Err(e) if lasting(&e) => {}
-            Err(e) => return Err(e),
         }
+        discard(held_dir, &save)?;
     }
-    Ok(published)
-}
-
-/// The states an unpublished path moves between.
-pub(crate) struct Unpublished {
-    pub before: Option<Vec<u8>>,
-    pub after: Option<Vec<u8>>,
-    pub executable: bool,
+    Ok(done)
 }
 
 /// Removes a held save whose bytes are no longer needed: the bytes first, then the record.
 fn discard(held_dir: &Path, save: &HeldSave) -> io::Result<()> {
-    let name = save.held.rsplit('/').next().unwrap_or(&save.held);
-    let stem = name.strip_suffix(".json").unwrap_or(name);
+    let stem = stem(save);
     for file in [stem.to_owned(), format!("{stem}.json")] {
         match fs::remove_file(held_dir.join(file)) {
             Ok(()) => {}
@@ -811,101 +899,174 @@ pub struct JournalRecovery {
     pub rescued: Vec<HeldSave>,
     /// Temporary entries removed because they held only bytes Core knows.
     pub removed: Vec<String>,
+    /// Swaps that cannot be settled as things stand; their entries stay in the journal.
+    pub waiting: Vec<StuckSwap>,
+}
+
+/// A swap a crash left in flight, in a folder Core may not change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StuckSwap {
+    pub path: String,
+    /// The temporary entry beside it, which may hold a person's save.
+    pub temp: String,
+    pub cause: String,
+}
+
+impl std::fmt::Display for StuckSwap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: a crash left {} beside it, which may hold a person's save, and Core cannot \
+             settle it: {}",
+            self.path, self.temp, self.cause
+        )
+    }
+}
+
+impl JournalEntry {
+    /// The Vault path of the temporary entry.
+    pub fn temp_path(&self) -> String {
+        if self.dir.is_empty() {
+            self.temp.clone()
+        } else {
+            format!("{}/{}", self.dir, self.temp)
+        }
+    }
+
+    fn stuck(&self, cause: String) -> StuckSwap {
+        StuckSwap {
+            path: self.path.clone(),
+            temp: self.temp_path(),
+            cause,
+        }
+    }
+}
+
+/// The swaps of the journal that stand in a folder Core may not change, read without a lock: a
+/// publication under way stands in one it may.
+pub fn stuck_swaps(root: &Path, held_dir: &Path) -> Vec<StuckSwap> {
+    let entries = journal_entries(held_dir).unwrap_or_default();
+    let Ok(dev) = fs::metadata(root).map(|m| m.dev()) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|e| match obstacle(root, dev, &e.path) {
+            Ok(Some(Obstacle::State(cause))) => Some(e.stuck(cause)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Settles every swap a crashed publication left in flight, before anything unlinks a temporary
 /// file: a sibling temporary entry holding the expected `before` or `after` bytes is removed;
 /// any other entry is a person's save displaced by the swap, which goes back to the target (or,
-/// when the target was taken meanwhile, into the held directory).
+/// when the target was taken meanwhile, into the held directory). A swap in a folder Core may not
+/// change waits in the journal.
 pub fn recover_journal(root: &Path, dev: u64, held_dir: &Path) -> io::Result<JournalRecovery> {
-    let entries = journal_entries(held_dir)?;
     let mut report = JournalRecovery::default();
-    for e in &entries {
-        let Some(dir) = AnchoredDir::open(root, dev, &e.dir, false)? else {
-            continue;
-        };
-        let shown = if e.dir.is_empty() {
-            e.temp.clone()
-        } else {
-            format!("{}/{}", e.dir, e.temp)
-        };
-        let known = |found: &Held| match found {
-            Held::Bytes(b) => {
-                let h = Some(sha_hex(b));
-                h == e.before_sha256 || h == e.after_sha256
+    let mut left = Vec::new();
+    for entry in journal_entries(held_dir)? {
+        match settle_swap(root, dev, held_dir, &entry, &mut report) {
+            Ok(()) => {}
+            Err(e) if lasting(&e) => {
+                report.waiting.push(entry.stuck(e.to_string()));
+                left.push(entry);
             }
-            _ => false,
-        };
-        let found = dir.read(&e.temp)?;
-        if found == Held::Absent {
-            continue;
-        }
-        if known(&found) {
-            dir.unlink(&e.temp)?;
-            dir.sync()?;
-            report.removed.push(shown);
-            continue;
-        }
-        let (_, name) = split(&e.path);
-        match e.op {
-            JournalOp::Exchange => {
-                let target = dir.read(name)?;
-                let core_there = matches!(&target, Held::Bytes(b)
-                    if Some(sha_hex(b)) == e.after_sha256);
-                if core_there {
-                    dir.exchange(&e.temp, name)?;
-                    dir.sync()?;
-                    report.restored.push(e.path.clone());
-                    // `temp` holds Core's bytes again: they are in Git.
-                    let back = dir.read(&e.temp)?;
-                    if known(&back) {
-                        dir.unlink(&e.temp)?;
-                        dir.sync()?;
-                        report.removed.push(shown);
-                    } else if back != Held::Absent {
-                        report.rescued.push(hold_into(
-                            held_dir,
-                            &e.commit,
-                            &e.path,
-                            HoldData::File(&dir, &e.temp),
-                            "recovery found unexpected bytes in Core's temporary file; they are held",
-                            false,
-                        )?);
-                    }
-                } else {
-                    report.rescued.push(hold_into(
-                        held_dir,
-                        &e.commit,
-                        &e.path,
-                        HoldData::File(&dir, &e.temp),
-                        "a person's save was displaced when Core crashed mid-publication and the \
-                         path changed again since; the displaced save is held",
-                        false,
-                    )?);
-                }
-            }
-            JournalOp::Remove => match dir.rename_noreplace(&e.temp, &dir, name) {
-                Ok(()) => {
-                    dir.sync()?;
-                    report.restored.push(e.path.clone());
-                }
-                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                    report.rescued.push(hold_into(
-                        held_dir,
-                        &e.commit,
-                        &e.path,
-                        HoldData::File(&dir, &e.temp),
-                        "a person's save was moved aside when Core crashed mid-removal and the \
-                         path was created again since; the displaced save is held",
-                        false,
-                    )?);
-                }
-                Err(err) => return Err(err),
-            },
+            Err(e) => return Err(e),
         }
     }
-    save_journal(held_dir, &[])?;
+    save_journal(held_dir, &left)?;
     Ok(report)
+}
+
+/// Settles one swap of the journal.
+fn settle_swap(
+    root: &Path,
+    dev: u64,
+    held_dir: &Path,
+    e: &JournalEntry,
+    report: &mut JournalRecovery,
+) -> io::Result<()> {
+    let Some(dir) = AnchoredDir::open(root, dev, &e.dir, false)? else {
+        return Ok(());
+    };
+    let shown = e.temp_path();
+    let known = |found: &Held| match found {
+        Held::Bytes(b) => {
+            let h = Some(sha_hex(b));
+            h == e.before_sha256 || h == e.after_sha256
+        }
+        _ => false,
+    };
+    let found = dir.read(&e.temp)?;
+    if found == Held::Absent {
+        return Ok(());
+    }
+    if known(&found) {
+        dir.unlink(&e.temp)?;
+        dir.sync()?;
+        report.removed.push(shown);
+        return Ok(());
+    }
+    let (_, name) = split(&e.path);
+    match e.op {
+        JournalOp::Exchange => {
+            let target = dir.read(name)?;
+            let core_there = matches!(&target, Held::Bytes(b)
+                if Some(sha_hex(b)) == e.after_sha256);
+            if core_there {
+                dir.exchange(&e.temp, name)?;
+                dir.sync()?;
+                report.restored.push(e.path.clone());
+                // `temp` holds Core's bytes again: they are in Git.
+                let back = dir.read(&e.temp)?;
+                if known(&back) {
+                    dir.unlink(&e.temp)?;
+                    dir.sync()?;
+                    report.removed.push(shown);
+                } else if back != Held::Absent {
+                    report.rescued.push(hold_into(
+                        held_dir,
+                        &e.commit,
+                        &e.path,
+                        HoldData::File(&dir, &e.temp),
+                        "recovery found unexpected bytes in Core's temporary file; they are held",
+                        Cause::Taken,
+                    )?);
+                }
+            } else {
+                report.rescued.push(hold_into(
+                    held_dir,
+                    &e.commit,
+                    &e.path,
+                    HoldData::File(&dir, &e.temp),
+                    "a person's save was displaced when Core crashed mid-publication and the \
+                     path changed again since; the displaced save is held",
+                    Cause::Taken,
+                )?);
+            }
+        }
+        JournalOp::Remove => match dir.rename_noreplace(&e.temp, &dir, name) {
+            Ok(()) => {
+                dir.sync()?;
+                report.restored.push(e.path.clone());
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                report.rescued.push(hold_into(
+                    held_dir,
+                    &e.commit,
+                    &e.path,
+                    HoldData::File(&dir, &e.temp),
+                    "a person's save was moved aside when Core crashed mid-removal and the \
+                     path was created again since; the displaced save is held",
+                    Cause::Taken,
+                )?);
+            }
+            Err(err) => return Err(err),
+        },
+    }
+    Ok(())
 }
 
 /// Settles an unjournaled Core temporary file found in the Vault: removed when Git already holds
@@ -935,7 +1096,7 @@ pub fn settle_stray_temp(
             path,
             HoldData::File(&dir, name),
             "recovery found a Core temporary file holding bytes Git does not know; they are held",
-            false,
+            Cause::Taken,
         )
         .map(|h| Some(Err(h))),
     }
@@ -964,6 +1125,7 @@ pub fn held_saves(held_dir: &Path) -> Vec<HeldSave> {
                 held: held_name(stem, !held_dir.join(stem).exists()),
                 detail: record["detail"].as_str().unwrap_or_default().to_owned(),
                 unpublished: record["unpublished"].as_bool().unwrap_or(false),
+                source: record["source"].as_str().map(str::to_owned),
             })
         })
         .collect()

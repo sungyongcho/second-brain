@@ -356,6 +356,7 @@ fn write_audit_run(fx: &Fixture, id: &str, proposals: &[&str], summary: &str) {
         maintenance: None,
         proposals_created: proposals.iter().map(|id| (*id).to_owned()).collect(),
         applied: Default::default(),
+        refused: Vec::new(),
         summary: summary.to_owned(),
         error: None,
     };

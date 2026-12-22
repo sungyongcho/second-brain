@@ -670,7 +670,9 @@ fn maintenance_run(sb: &Sandbox, cases: &[(&Value, &str)]) -> Value {
         "printf '%s\\n' 'SECOND_BRAIN_AUDIT_RESULT: {terminal}'"
     ));
     let stub = write_shell_stub(sb, "maintenance.sh", &body);
-    configure_audit_command(sb, &stub, "");
+    if !fs::read_to_string(sb.config()).unwrap().contains("[audit]") {
+        configure_audit_command(sb, &stub, "");
+    }
     let out = sb.run(&["audit", "--trigger", "timer"]);
     for (i, (_, expected)) in cases.iter().enumerate() {
         let receipt: Value =
@@ -769,7 +771,7 @@ fn timer_keeps_one_copy_links_to_it_preserves_instructions_and_skips_its_own_com
 }
 
 #[test]
-fn timer_does_not_skip_a_grouping_candidate_created_by_a_repair() {
+fn a_grouping_candidate_is_no_work_for_the_timer() {
     let sb = timer_sandbox();
     let paragraph = "The field guide and workbook use the same procedure for the last exercise.";
     let path = "Notes/workbook.md";
@@ -792,8 +794,8 @@ fn timer_does_not_skip_a_grouping_candidate_created_by_a_repair() {
     let status = ok(&sb.run(&["audit", "status"]));
     assert_eq!(status["runs"][0]["group_candidates"], 0);
     let next = ok(&sb.run(&["audit", "--trigger", "timer", "--dry-run"]));
-    assert_eq!(next["would_skip"], false);
-    assert_eq!(next["maintenance"]["repairs_only"], true);
+    assert_eq!(next["would_skip"], true);
+    // The report on request still names it.
     let grouped = ok(&sb.run(&["organize"]));
     assert_eq!(
         grouped["group_suggestions"][0]["kind"],
@@ -1204,57 +1206,25 @@ fn a_held_save_keeps_a_repair_out_of_the_timer_even_if_the_disk_matches_git() {
 }
 
 #[test]
-fn a_grouping_requires_the_actual_cluster_and_reserves_its_inbound_callers() {
+fn a_scheduled_fix_never_moves_notes() {
     let sb = Sandbox::new();
     sb.init();
     seed_structural_vault(&sb);
-    let caller = "Notes/radio.md";
-    let inbound = note_text("Radio", "[[Projects/acme-api/bench/radio-alpha]]");
-    seed_notes(&sb, &[(caller, &inbound)]);
-    let report = ok(&sb.run(&["organize"]));
-    let group = report["group_suggestions"]
-        .as_array()
+    let path = "Projects/acme-api/bench/radio-alpha.md";
+    let moved = json!({"request_id":"cluster","reason":"Group the radio references","changes":[
+        {"kind":"move","path":path,"to":"Projects/acme-api/bench/radio/radio-alpha.md",
+         "revision":revision_of(&sb.vault().join(path))}]});
+    let run = maintenance_run(&sb, &[(&moved, "refused")]);
+    assert_eq!(run["applied_count"], 0);
+    assert!(sb.vault().join(path).exists());
+    let prompt = fs::read_to_string(sb.root().join("prompt")).unwrap();
+    // The one note over the soft limit is a candidate; notes near it and groups are not.
+    let candidates = prompt
+        .split_once("## Structural organization candidates")
         .unwrap()
-        .iter()
-        .find(|s| s["kind"] == "subfolder_cluster")
-        .unwrap();
-    let folder = group["suggested_folder"].as_str().unwrap();
-    let moves: Vec<_> = group["members"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| {
-            let path = p.as_str().unwrap();
-            let name = path.rsplit('/').next().unwrap();
-            json!({"kind":"move","path":path,"to":format!("{folder}/{name}"),
-            "revision":revision_of(&sb.vault().join(path))})
-        })
-        .collect();
-    let cluster =
-        json!({"request_id":"cluster","reason":"Group the radio references","changes":moves});
-    let mut partial = cluster.clone();
-    partial["request_id"] = json!("partial");
-    partial["changes"].as_array_mut().unwrap().pop();
-    let overlap = fresh_edit(
-        &sb,
-        "implicit-caller",
-        caller,
-        &inbound.replace("short", "clear"),
-    );
-    let run = maintenance_run(
-        &sb,
-        &[
-            (&partial, "refused"),
-            (&cluster, "staged"),
-            (&overlap, "refused"),
-        ],
-    );
-    assert_eq!(run["applied_count"], 1);
-    assert!(
-        sb.read(caller)
-            .contains(&format!("[[{folder}/radio-alpha]]"))
-    );
-    assert_eq!(run["maintenance"]["after"]["unresolved_links"], 0);
+        .1;
+    assert!(candidates.contains("Notes/field-guide.md"), "{candidates}");
+    assert!(!candidates.contains("near-limit") && !candidates.contains("radio-beta"));
 }
 
 #[test]
@@ -1314,7 +1284,7 @@ fn timer_checks_both_fixes_against_the_result_of_the_first_and_bounds_the_batch(
 }
 
 #[test]
-fn a_late_refusal_preserves_the_first_receipt_but_not_a_completed_watermark() {
+fn a_late_refusal_keeps_the_first_fix_and_notes_the_second() {
     let sb = timer_sandbox();
     let first = routine_fix();
     let rule = "Projects/acme-api/RULES.md";
@@ -1338,16 +1308,25 @@ printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"staged","staged":["routin
     );
     let stub = write_shell_stub(&sb, "partial.sh", &body);
     configure_stub(&sb, &stub);
-    let result = refused(&sb.run(&["audit", "--trigger", "timer"]));
+    let result = ok(&sb.run(&["audit", "--trigger", "timer"]));
+    assert_eq!(result["status"], "applied");
     assert_eq!(result["applied_count"], 1);
+    assert_eq!(result["refused_count"], 1);
     assert!(result["maintenance"]["after"].is_object());
     let runs = audit::load_runs(&sb.state(), 1).unwrap();
     assert_eq!(
         runs[0].applied["routine-fix"],
         sb.git(&sb.vault(), &["rev-parse", "HEAD"]).trim()
     );
+    let [fix] = runs[0].refused.as_slice() else {
+        panic!("one refused fix: {:?}", runs[0].refused);
+    };
+    assert_eq!(
+        (&*fix.request_id, &*fix.rule),
+        ("unreviewed", "approval_required")
+    );
     assert_eq!(sb.read(rule), original);
-    assert!(!sb.state().join("audit/state.json").exists());
+    assert!(sb.state().join("audit/state.json").exists());
 }
 
 #[test]
@@ -1390,21 +1369,18 @@ printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"staged","staged":["unoppo
     );
     let stub = write_shell_stub(&sb, "other-change.sh", &script);
     configure_audit_command(&sb, &stub, "");
-    let result = refused(&sb.run(&["audit", "--trigger", "timer"]));
+    let result = ok(&sb.run(&["audit", "--trigger", "timer"]));
     let submitted: Value =
         serde_json::from_slice(&fs::read(sb.root().join("received")).unwrap()).unwrap();
     assert_eq!(submitted["status"], "staged");
+    assert_eq!(result["status"], "refused");
     assert_eq!(result["applied_count"], 0);
     assert_eq!(sb.read(path), original);
     assert_eq!(sb.read("System/other.md"), note(2));
-    assert!(
-        audit::load_runs(&sb.state(), 1).unwrap()[0]
-            .error
-            .as_deref()
-            .unwrap()
-            .contains("judged")
-    );
-    assert!(!sb.state().join("audit/state.json").exists());
+    let run = audit::load_runs(&sb.state(), 1).unwrap().remove(0);
+    assert_eq!(run.refused[0].rule, "evidence");
+    // Health names the conflict and the question itself: neither is listed a second time.
+    assert!(audit::refused::load_open(&sb.state()).unwrap().is_empty());
 }
 
 #[test]
@@ -1423,6 +1399,8 @@ fn timer_stages_through_mcp_then_writes_once_without_a_proposal_or_approval() {
     fix["changes"].as_array_mut().unwrap().push(json!({
         "kind":"put", "path":path, "revision":revision_of(&sb.vault().join(path)), "text":updated,
     }));
+    fix["sources"] = json!(["Inspection record"]);
+    fix["observed"] = json!("2024-01-02");
     let body = format!(
         r#"set -e
 cat > {prompt}
@@ -1660,6 +1638,7 @@ fn a_failed_or_misreported_timer_and_a_concurrent_edit_never_publish_staged_byte
             "",
         ),
     ] {
+        let edited = before_report.starts_with("mkdir");
         let sb = timer_sandbox();
         let body = format!(
             r#"set -e
@@ -1675,20 +1654,24 @@ printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {report}'
         let stub = write_shell_stub(&sb, "failed.sh", &body);
         configure_stub(&sb, &stub);
         let head = sb.git(&sb.vault(), &["rev-parse", "HEAD"]);
-        let result = refused(&sb.run(&["audit", "--trigger", "timer"]));
+        let out = sb.run(&["audit", "--trigger", "timer"]);
+        // A person's edit of the note refuses this fix alone; a provider that failed or
+        // misreported leaves no completed run.
+        let result = if edited { ok(&out) } else { refused(&out) };
         let receipt: Value =
             serde_json::from_slice(&fs::read(sb.root().join("receipt")).unwrap()).unwrap();
         assert_eq!(receipt["status"], "staged");
         assert_eq!(result["applied_count"], 0);
         assert_eq!(result["proposals_count"], 0);
+        assert_eq!(result["refused_count"], u64::from(edited));
         assert_eq!(sb.git(&sb.vault(), &["rev-parse", "HEAD"]), head);
-        assert!(!sb.state().join("audit/state.json").exists());
+        assert_eq!(sb.state().join("audit/state.json").exists(), edited);
         assert_eq!(
             fs::read_dir(sb.state().join("audit/tmp")).unwrap().count(),
             0
         );
         let path = sb.vault().join("Notes/routine.md");
-        if before_report.starts_with("mkdir") {
+        if edited {
             assert_eq!(fs::read_to_string(path).unwrap(), "manual");
         } else {
             assert!(!path.exists());
@@ -1718,17 +1701,200 @@ printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"staged","staged":["rule-e
     );
     let stub = write_shell_stub(&sb, "gated.sh", &body);
     configure_stub(&sb, &stub);
-    let result = refused(&sb.run(&["audit", "--trigger", "timer"]));
+    let result = ok(&sb.run(&["audit", "--trigger", "timer"]));
+    assert_eq!(result["status"], "refused");
     assert_eq!(result["applied_count"], 0);
     assert_eq!(sb.read(rule), before);
     let run = audit::load_runs(&sb.state(), 1).unwrap().remove(0);
-    assert!(run.error.unwrap().contains("approval_required"));
-    assert!(
-        audit::load_watermark(&sb.state())
-            .unwrap()
-            .last_run_id
-            .is_none()
+    assert_eq!(run.refused[0].rule, "approval_required");
+}
+
+/// A shell command as another session would run it, without the audit's variables.
+fn as_another_session(sb: &Sandbox, args: &str) -> String {
+    format!(
+        "env -u SECOND_BRAIN_AUDIT -u SECOND_BRAIN_AUDIT_RUN_ID {} --config {} --session other --json {args}",
+        shell_quote(&sb.bin),
+        shell_quote(&sb.config()),
+    )
+}
+
+/// Other sessions write notes and commit code while a provider works. Their commits discard no
+/// staged fix: each is judged again on the Vault as it is, and only a change of its own note
+/// refuses it.
+#[test]
+fn a_commit_elsewhere_during_the_run_leaves_the_staged_fix_in_place() {
+    let sb = timer_sandbox();
+    let path = "Notes/current.md";
+    let original = note_text("Current", "The shelf holds 223 parts.");
+    seed_notes(&sb, &[(path, &original)]);
+    let repo = sb.scratch_repo("tool");
+    let mut fix = fresh_edit(&sb, "count", path, &original.replace("223", "225"));
+    fix["sources"] = json!(["The inventory"]);
+    fix["observed"] = json!("2024-01-02");
+    let other = request(
+        "elsewhere",
+        "Notes/elsewhere.md",
+        Value::Null,
+        &note_text("Elsewhere", "Another session wrote this meanwhile."),
     );
+    let body = format!(
+        r#"set -e
+cat >/dev/null
+printf '%s' {} | {} --json propose - >/dev/null
+printf '%s' {} | {} > {}
+git -C {} commit -q --allow-empty -m "work goes on"
+printf '%s\n' 'SECOND_BRAIN_AUDIT_RESULT: {{"outcome":"staged","staged":["count"]}}'"#,
+        shell_quote_str(&fix.to_string()),
+        shell_quote(&sb.bin),
+        shell_quote_str(&other.to_string()),
+        as_another_session(&sb, "write -"),
+        shell_quote(&sb.root().join("other")),
+        shell_quote(&repo),
+    );
+    let stub = write_shell_stub(&sb, "busy-night.sh", &body);
+    configure_audit_command(&sb, &stub, "");
+    let result = ok(&sb.run(&["audit", "--trigger", "timer"]));
+    assert_eq!(result["status"], "applied", "{result}");
+    assert_eq!(result["applied_count"], 1);
+    assert_eq!(sb.read(path), original.replace("223", "225"));
+    assert!(sb.vault().join("Notes/elsewhere.md").exists());
+    // The other session's commit is news for the next audit.
+    let covered = audit::load_watermark(&sb.state()).unwrap().last_vault_head;
+    let head = sb.git(&sb.vault(), &["rev-parse", "HEAD"]);
+    assert_ne!(covered.as_deref(), Some(head.trim()));
+}
+
+/// A finding whose fix was refused is not lost: the run says so instead of `clean`, the next
+/// prompt opens with it, and it ends when the note is corrected or someone dismisses it.
+#[test]
+fn a_refused_finding_waits_for_the_next_run_until_it_is_settled() {
+    let sb = timer_sandbox();
+    let path = "Notes/current.md";
+    let original = note_text(
+        "Current",
+        "The shelf holds 223 parts.\n\nIt stands by the door.",
+    );
+    seed_notes(&sb, &[(path, &original)]);
+    let mut gone = fresh_edit(
+        &sb,
+        "too-much",
+        path,
+        &note_text("Current", "It holds 225 parts."),
+    );
+    gone["reason"] = json!("The shelf holds 225 parts, not 223");
+    gone["sources"] = json!(["The inventory"]);
+    gone["observed"] = json!("2024-01-02");
+    let run = maintenance_run(&sb, &[(&gone, "refused")]);
+    assert_eq!(
+        (&run["status"], &run["refused_count"]),
+        (&json!("refused"), &json!(1))
+    );
+    let status = ok(&sb.run(&["audit", "status"]));
+    let open = &status["open_refused"][0];
+    assert_eq!(open["request_id"], "too-much");
+    assert_eq!(open["rule"], "loss");
+    assert_eq!(open["paths"], json!([path]));
+    assert_eq!(status["runs"][0]["refused"][0]["finding"], gone["reason"]);
+    let mut text = sb.raw();
+    text.arg("--config")
+        .arg(sb.config())
+        .args(["audit", "status"]);
+    let text = String::from_utf8(text.output().unwrap().stdout).unwrap();
+    assert!(
+        text.contains("refused=1") && text.contains("225 parts, not 223") && text.contains("loss"),
+        "{text}"
+    );
+
+    // A new commit makes the next run of the same day read the Vault again.
+    let next_prompt = |note: &str| {
+        seed_notes(&sb, &[(note, &note_text(note, "News for the next run."))]);
+        maintenance_run(&sb, &[]);
+        fs::read_to_string(sb.root().join("prompt")).unwrap()
+    };
+    let prompt = next_prompt("Notes/one.md");
+    let first = prompt.find("Take these first").expect("the open findings");
+    assert!(first < prompt.find("## Vault changes since").unwrap());
+    assert!(
+        prompt.contains("225 parts, not 223") && prompt.contains("`loss`"),
+        "{prompt}"
+    );
+
+    // A correction by anyone ends it, whatever else the note says by then.
+    let fixed = original.replace("223", "225").replace("door", "window");
+    ok(&sb.run_stdin(
+        &["write", "-"],
+        &fresh_edit(&sb, "by-hand", path, &fixed).to_string(),
+    ));
+    assert!(!next_prompt("Notes/two.md").contains("Take these first"));
+
+    // One that does not hold is dismissed, with a reason.
+    seed_notes(
+        &sb,
+        &[(
+            "Notes/three.md",
+            &note_text("Three", "News for the next run."),
+        )],
+    );
+    let mut wrong = fresh_edit(
+        &sb,
+        "wrong",
+        path,
+        &note_text("Current", "It holds 9 parts."),
+    );
+    wrong["sources"] = json!(["A guess"]);
+    wrong["observed"] = json!("2024-01-02");
+    maintenance_run(&sb, &[(&wrong, "refused")]);
+    assert!(
+        !sb.run(&["audit", "dismiss", "nothing", "--reason", "No"])
+            .status
+            .success()
+    );
+    let gone = ok(&sb.run(&[
+        "audit",
+        "dismiss",
+        "wrong",
+        "--reason",
+        "The count is right",
+    ]));
+    assert_eq!(gone["status"], "dismissed");
+    assert_eq!(ok(&sb.run(&["audit", "status"]))["open_refused"], json!([]));
+}
+
+/// A folder a killed model refresh left behind, and a registered repository that cannot be read
+/// for a night, cost neither the run nor what the next one compares with.
+#[test]
+fn leftovers_and_an_absent_repository_stop_no_run() {
+    let sb = timer_sandbox();
+    let stray = sb.state().join("audit/tmp/model-probe-1-1/cache");
+    ok(&sb.run(&["audit", "status"]));
+    fs::create_dir_all(&stray).unwrap();
+    fs::write(stray.join("models.json"), "{}").unwrap();
+    let repo = sb.scratch_repo("tool");
+    let hub = "Projects/acme-api/acme-api.md";
+    let listed = format!("repositories:\n  - local: {}", repo.display());
+    let text = sb.read(hub);
+    let with = if text.contains("repositories: []") {
+        text.replace("repositories: []", &listed)
+    } else {
+        text.replacen("status: active", &format!("status: active\n{listed}"), 1)
+    };
+    assert_ne!(text, with, "{text}");
+    ok(&sb.run_stdin(
+        &["write", "-"],
+        &fresh_edit(&sb, "register", hub, &with).to_string(),
+    ));
+    assert_eq!(maintenance_run(&sb, &[])["status"], "clean");
+    assert!(!stray.exists());
+    let heads = || audit::load_watermark(&sb.state()).unwrap().last_repo_heads;
+    let known = heads();
+    assert_eq!(known.len(), 1, "{known:?}");
+
+    let away = repo.with_extension("away");
+    fs::rename(&repo, &away).unwrap();
+    ok(&sb.run(&["audit", "--force", "--trigger", "timer"]));
+    assert_eq!(heads(), known, "the baseline waits with the repository");
+    let prompt = fs::read_to_string(sb.root().join("prompt")).unwrap();
+    assert!(prompt.contains("could not be read"), "{prompt}");
 }
 
 #[test]
@@ -2434,7 +2600,7 @@ fn verified_timers_alone_rotate_the_bounded_prompt_even_after_history_is_pruned(
     command(false);
     assert_eq!(refused(&timer())["maintenance"]["page"], 1);
     let second = page();
-    assert!(second.contains("- Notes/volume-0.md:") && second.contains("- Notes/near-limit.md:"));
+    assert!(second.contains("- Notes/volume-0.md:") && !second.contains("- Notes/near-limit.md:"));
     command(true);
     let retry = ok(&timer());
     assert_eq!(retry["maintenance"]["page"], 1);

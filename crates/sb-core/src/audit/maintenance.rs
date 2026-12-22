@@ -51,31 +51,37 @@ impl Counts {
             || self.orphan_notes > before.orphan_notes
             || self.conflicts > before.conflicts
             || self.open_questions > before.open_questions
-            || self.oversized > before.oversized
+        // Not `oversized`: a correction nearly always makes its note a little longer, and one
+        // that crosses the soft limit is no worse for it.
     }
 }
 
 /// A receipt proves the branch advanced, not that the working tree and its projection
-/// still hold the judged result. Include implicit rewrites and the old names of moves.
+/// still hold the judged result. Include implicit rewrites and the old names of moves. Other
+/// sessions go on writing: a path a later commit changed is theirs, and Health is compared only
+/// when nothing but this commit stands between the two scans.
 pub(super) fn verify_commit(
     core: &Core,
     receipt: &CommittedReceipt,
     before: &Scan,
     after: &Scan,
 ) -> Result<(), AuditError> {
-    let index = &after.health.index;
-    if after.vault_head != receipt.commit_sha
-        || after.repo_heads != before.repo_heads
-        || after.day != before.day
-        || index.index_epoch != before.health.index.index_epoch
-        || index.index_generation != before.health.index.index_generation + 1
-    {
+    let repo = core.repo();
+    if !repo.is_ancestor(&receipt.commit_sha, &after.vault_head) {
         return Err(AuditError::Process(
-            "the audit inputs changed during publication".into(),
+            "the audit commit left the Vault's history".into(),
         ));
     }
-    let tree = core.repo().tree(&receipt.commit_sha)?;
+    let parent = repo.resolve_ref(&format!("{}^", receipt.commit_sha))?;
+    let alone = after.vault_head == receipt.commit_sha
+        && parent.as_deref() == Some(before.vault_head.as_str())
+        && after.day == before.day;
+    let tree = repo.tree(&receipt.commit_sha)?;
+    let now = repo.tree(&after.vault_head)?;
     for path in &receipt.changed_paths {
+        if tree.get(path) != now.get(path) {
+            continue;
+        }
         match (tree.get(path), core.vault().read(path)) {
             (Some(entry), Ok(bytes)) if core.repo().blob_id(&bytes.data) == entry.oid => {}
             (None, Err(ReadError::Absent)) => {}
@@ -86,7 +92,7 @@ pub(super) fn verify_commit(
             }
         }
     }
-    if Counts::from_health(&after.health).worsened(Counts::from_health(&before.health)) {
+    if alone && Counts::from_health(&after.health).worsened(Counts::from_health(&before.health)) {
         return Err(AuditError::Process(
             "the Health recheck found a regression after a scheduled fix".into(),
         ));

@@ -1433,9 +1433,38 @@ fn run_badge(run: &AuditRun) -> String {
         AuditStatus::Clean => ("ok", "clean"),
         AuditStatus::Applied => ("ok", "applied"),
         AuditStatus::Proposed => ("acc", "proposed"),
+        AuditStatus::Refused => ("warn", "nothing fixed"),
         AuditStatus::Failed => ("bad", "failed"),
     };
-    badge(kind, text)
+    let mut out = badge(kind, text);
+    if !run.refused.is_empty() {
+        out.push_str(&badge(
+            "warn",
+            &count(run.refused.len(), "fix refused", "fixes refused"),
+        ));
+    }
+    out
+}
+
+/// The verified findings a run could not fix: the notes, what was wrong and the rule.
+fn run_refused(run: &AuditRun) -> String {
+    if run.refused.is_empty() {
+        return String::new();
+    }
+    let rows: String = run
+        .refused
+        .iter()
+        .map(|fix| {
+            format!(
+                "<li><code>{}</code>: {} <span class=\"muted\">Refused ({}): {}</span></li>",
+                shown(&fix.note_paths().join(", ")),
+                shown(&truncate_chars(&fix.finding, 240)),
+                shown(&fix.rule),
+                shown(&truncate_chars(&fix.reason, 240)),
+            )
+        })
+        .collect();
+    format!("<ul class=\"reason\">{rows}</ul>")
 }
 
 fn run_duration(run: &AuditRun) -> Option<String> {
@@ -1568,7 +1597,7 @@ fn runs_section(view: &AuditView<'_>) -> String {
         out.push_str(&format!(
             "<li class=\"run\"><div class=\"r1\">{}{}<span class=\"muted\">{}{}{} &middot; {} scope</span>\
              <span class=\"engine\">{}</span></div><div class=\"r2\"><span class=\"muted\">{}</span>{receipts}{}</div>\
-             <p class=\"reason\">{}</p></li>",
+             <p class=\"reason\">{}</p>{}</li>",
             run_badge(run),
             utc_time(&run.started_at, "dhm"),
             escape(&run.trigger),
@@ -1579,6 +1608,7 @@ fn runs_section(view: &AuditView<'_>) -> String {
             escape(&changes),
             run_proposals(view, run),
             escape(&truncate_chars(detail, 240)),
+            run_refused(run),
         ));
     }
     out.push_str("</ol></section>");
@@ -2129,6 +2159,7 @@ mod tests {
             maintenance: None,
             proposals_created: vec!["proposal-1".to_owned()],
             applied: BTreeMap::new(),
+            refused: Vec::new(),
             summary: "One verified fix was proposed.".to_owned(),
             error: None,
         }

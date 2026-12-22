@@ -1355,12 +1355,6 @@ impl Core {
                         )? {
                             return Ok(refused(refusal));
                         }
-                        if !timer.current(&search, &ev.snap.head)? {
-                            return Ok(refused(Refusal::new(
-                                RefusalCode::Stale,
-                                "the scheduled audit's Vault, index, source heads or evidence day changed",
-                            ).paths(named)));
-                        }
                     }
                     ev
                 }

@@ -96,6 +96,15 @@ pub enum AuditAction {
         #[arg(long, default_value_t = 10, value_name = "N")]
         limit: usize,
     },
+    /// Close a finding whose fix was refused, when the note was right after all.
+    Dismiss {
+        /// The request id `audit status` and `health` show with the finding.
+        #[arg(value_name = "ID")]
+        id: String,
+        /// One line: why the finding does not hold.
+        #[arg(long, value_name = "TEXT")]
+        reason: String,
+    },
     /// Validate and save UI-level audit settings in <state>/audit/settings.json.
     Configure {
         /// Provider id: auto, a built-in provider, or custom.
@@ -297,6 +306,7 @@ fn status(config: &Config, limit: usize, json_output: bool) -> Result<Printed, F
     let runs = history.runs;
     let unreadable = history.unreadable;
     let running = is_running(&config.state_path);
+    let open = sb_core::audit::refused::load_open(&config.state_path).map_err(failure)?;
     if json_output {
         return Ok(Output::Done(json!({
             "status": "ok",
@@ -305,6 +315,7 @@ fn status(config: &Config, limit: usize, json_output: bool) -> Result<Printed, F
             "watermark": watermark,
             "runs": runs,
             "unreadable_runs": unreadable,
+            "open_refused": open,
         }))
         .into());
     }
@@ -324,6 +335,12 @@ fn status(config: &Config, limit: usize, json_output: bool) -> Result<Printed, F
             unreadable.join(", ")
         ));
     }
+    if !open.is_empty() {
+        out.push_str("\nVerified findings without a fix (`second-brain audit dismiss <id> --reason ...` closes one that does not hold):\n");
+        for fix in &open {
+            out.push_str(&refused_line(fix));
+        }
+    }
     if runs.is_empty() {
         out.push_str("No audit runs recorded.\n");
     } else {
@@ -337,7 +354,7 @@ fn status(config: &Config, limit: usize, json_output: bool) -> Result<Printed, F
                 candidates.push_str(&format!(" group_candidates={}", run.group_candidates));
             }
             out.push_str(&format!(
-                "{}  {:<17}  {:<12}  provider={} changes={} repos={}{} applied={} proposals={}  {}\n",
+                "{}  {:<17}  {:<12}  provider={} changes={} repos={}{} applied={} proposals={} refused={}  {}\n",
                 run.started_at,
                 run.id,
                 run.status.as_str(),
@@ -347,14 +364,50 @@ fn status(config: &Config, limit: usize, json_output: bool) -> Result<Printed, F
                 candidates,
                 run.applied.len(),
                 run.proposals_created.len(),
+                run.refused.len(),
                 run.summary.lines().next().unwrap_or("")
             ));
+            for fix in &run.refused {
+                out.push_str(&refused_line(fix));
+            }
             if let Some(measured) = run.maintenance.as_ref().and_then(|m| m.summary()) {
                 out.push_str(&format!("  {measured}\n"));
             }
         }
     }
     Ok(Printed::Text(out))
+}
+
+/// One refused fix: its id and day, the notes, what is wrong there and the rule that refused it.
+fn refused_line(fix: &sb_core::audit::RefusedFix) -> String {
+    let shown = sb_core::proposals::escape_controls;
+    format!(
+        "  refused {} since {}  {}\n    {}\n    rule {}: {}\n",
+        fix.request_id,
+        fix.since,
+        shown(&fix.note_paths().join(", ")),
+        shown(&fix.finding),
+        fix.rule,
+        shown(&fix.reason),
+    )
+}
+
+fn dismiss(config: &Config, id: &str, reason: &str) -> Result<Printed, Failure> {
+    sb_core::proposals::check_decision_reason(reason).map_err(|e| Failure::new("invalid", e))?;
+    match sb_core::audit::dismiss_refused(&config.state_path, id).map_err(failure)? {
+        Some(fix) => Ok(Output::Done(json!({
+            "status": "dismissed",
+            "request_id": fix.request_id,
+            "paths": fix.note_paths(),
+            "finding": fix.finding,
+            "reason": reason.trim(),
+        }))
+        .into()),
+        None => Err(Failure::new(
+            "not_found",
+            format!("no open finding has the id {id}; `second-brain audit status` lists them"),
+        )),
+    }
 }
 
 struct ConfigureInput<'a> {
@@ -568,6 +621,7 @@ fn run(config: &Config, args: &RunArgs, cli: &Cli) -> Result<Printed, Failure> {
             "run_id": outcome.run.id,
             "applied_count": outcome.run.applied.len(),
             "proposals_count": outcome.run.proposals_created.len(),
+            "refused_count": outcome.run.refused.len(),
             "maintenance": outcome.run.maintenance,
             "would_skip": outcome.would_skip,
         });
@@ -612,6 +666,7 @@ pub fn execute(
         Some(AuditAction::Run { args }) => run(config, args, cli),
         Some(AuditAction::Providers { refresh }) => providers(config, *refresh, cli.json),
         Some(AuditAction::Status { limit }) => status(config, *limit, cli.json),
+        Some(AuditAction::Dismiss { id, reason }) => dismiss(config, id, reason),
         Some(AuditAction::Configure {
             provider,
             model,

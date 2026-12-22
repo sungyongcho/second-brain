@@ -7,12 +7,14 @@
 //! to submit through the normal write turn after checking the provider's final result.
 //!
 //! State lives under `<state_path>/audit/`: `settings.json` for safe overrides, `state.json` for
-//! the incremental watermark, `runs/<run-id>.json` for bounded history, `tmp/` for per-run
-//! provider configuration and staged requests, and `audit.lock` for a non-blocking exclusive `flock`.
+//! the incremental watermark, `runs/<run-id>.json` for bounded history, `refused.json` for the
+//! verified findings no fix has settled yet ([`refused`]), `tmp/` for per-run provider
+//! configuration and staged requests, and `audit.lock` for a non-blocking exclusive `flock`.
 
 mod conflicts;
 mod guard;
 mod maintenance;
+pub mod refused;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::CString;
@@ -36,7 +38,6 @@ use crate::config::{Config, ConfigError};
 use crate::documents::time::Date;
 use crate::git::Hooks;
 use crate::health::{Finding, HealthReport};
-use crate::index;
 use crate::organize::brief;
 use crate::proposals::{self, ProposeOutcome};
 use crate::record::registry;
@@ -49,6 +50,7 @@ use crate::view::{self, Settings};
 
 pub(crate) use self::guard::timer_refusal;
 pub use self::maintenance::{Counts as HealthCounts, Maintenance};
+pub use self::refused::RefusedFix;
 pub use crate::config::{
     validate_audit_effort, validate_audit_model, validate_audit_provider, validate_audit_scope,
     validate_concrete_audit_provider, validate_provider_options,
@@ -1003,6 +1005,8 @@ pub enum AuditStatus {
     Clean,
     Applied,
     Proposed,
+    /// The run verified findings and could fix none of them: every fix was refused.
+    Refused,
     Failed,
 }
 
@@ -1014,8 +1018,20 @@ impl AuditStatus {
             AuditStatus::Clean => "clean",
             AuditStatus::Applied => "applied",
             AuditStatus::Proposed => "proposed",
+            AuditStatus::Refused => "refused",
             AuditStatus::Failed => "failed",
         }
+    }
+
+    /// Whether the run read its whole scope and reported: its watermark counts.
+    pub fn completed(self) -> bool {
+        matches!(
+            self,
+            AuditStatus::Clean
+                | AuditStatus::Applied
+                | AuditStatus::Proposed
+                | AuditStatus::Refused
+        )
     }
 }
 
@@ -1056,6 +1072,9 @@ pub struct AuditRun {
     /// Automatically applied request ids and their Vault commits, never approval receipts.
     #[serde(default)]
     pub applied: BTreeMap<String, String>,
+    /// Verified findings this run could not fix, with the rule that refused each fix.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<RefusedFix>,
     pub summary: String,
     pub error: Option<String>,
 }
@@ -1200,29 +1219,34 @@ fn reconcile_interrupted_runs(dirs: &PinnedDirs) -> Result<(), AuditError> {
     Ok(())
 }
 
+/// Removes what earlier runs left in `tmp/`, folders with their contents. An entry that cannot be
+/// removed is left where it is: names carry the run id, so it is in nobody's way. The working
+/// folder of a model refresh is not touched while one runs.
 fn sweep_tmp(dirs: &PinnedDirs) -> Result<(), AuditError> {
+    let mut refreshing = None;
     for name in dirs.tmp_names()? {
         if name == "." || name == ".." {
             continue;
         }
+        if name.starts_with(MODEL_PROBE_PREFIX)
+            && *refreshing
+                .get_or_insert_with(|| matches!(named_lock(dirs, "models.lock", false), Ok(None)))
+        {
+            continue;
+        }
         let path = dirs.root.join("tmp").join(&name);
-        match unlinkat(dirs.tmp.as_raw_fd(), &name, &path) {
-            Ok(()) => {}
-            Err(error) if dirs_not_found(&error) => {}
-            Err(AuditError::Io { ref source, .. })
-                if matches!(source.raw_os_error(), Some(libc::EISDIR | libc::EPERM)) =>
-            {
-                match unlinkat_flags(dirs.tmp.as_raw_fd(), &name, &path, libc::AT_REMOVEDIR) {
-                    Ok(()) => {}
-                    Err(error) if dirs_not_found(&error) => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            Err(error) => return Err(error),
+        if let Err(AuditError::Io { source, .. }) = unlinkat(dirs.tmp.as_raw_fd(), &name, &path)
+            && matches!(source.raw_os_error(), Some(libc::EISDIR | libc::EPERM))
+        {
+            // `tmp` is private and pinned, and `remove_dir_all` follows no symlink.
+            let _ = fs::remove_dir_all(&path);
         }
     }
     Ok(())
 }
+
+/// The name of a model refresh's working folder begins with this.
+const MODEL_PROBE_PREFIX: &str = "model-probe-";
 
 struct AuditProbeDir {
     path: PathBuf,
@@ -1238,7 +1262,7 @@ impl Drop for AuditProbeDir {
 fn create_model_probe_dir(dirs: &PinnedDirs) -> Result<AuditProbeDir, AuditError> {
     for _ in 0..100 {
         let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let name = format!("model-probe-{}-{}", std::process::id(), sequence);
+        let name = format!("{MODEL_PROBE_PREFIX}{}-{}", std::process::id(), sequence);
         let path = dirs.root.join("tmp").join(&name);
         let c = c_name(&name)?;
         // SAFETY: the pinned temporary directory descriptor and valid name are passed to mkdirat.
@@ -1292,8 +1316,14 @@ impl Drop for AuditLock {
 /// A successful acquisition first reconciles interrupted runs and sweeps stale temporary files.
 pub fn try_lock(state_path: &Path) -> Result<Option<AuditLock>, AuditError> {
     let dirs = open_dirs(state_path, true)?;
-    let Some(file) = named_lock(&dirs, "audit.lock", false)? else {
-        return Ok(None);
+    // [`is_running`] asks by taking the lock for an instant: a second look tells that from a run.
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let file = loop {
+        match named_lock(&dirs, "audit.lock", false)? {
+            Some(file) => break file,
+            None if Instant::now() >= deadline => return Ok(None),
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
     };
     reconcile_interrupted_runs(&dirs)?;
     sweep_tmp(&dirs)?;
@@ -3368,6 +3398,8 @@ struct Scan {
     vault_head: String,
     repo_heads: BTreeMap<String, String>,
     repositories: Vec<registry::Claim>,
+    /// Every repository a hub lists, here or not.
+    listed: BTreeSet<String>,
     health: HealthReport,
     health_digest: String,
     pending: BTreeSet<String>,
@@ -3396,35 +3428,14 @@ impl Scan {
     }
 }
 
-/// The parent supplies this from its own read snapshot, not from provider-controlled receipts.
+/// Which run a scheduled write belongs to and what it may do, supplied by the parent and never by
+/// the provider. The write turn judges the whole request again on the Vault as it is then, and
+/// refuses it `stale` when a path it names moved; what other sessions commit elsewhere meanwhile
+/// is no reason to throw a fix away.
 #[derive(Debug, Clone)]
 pub(crate) struct TimerBasis {
     pub run_id: String,
     pub policy: TimerPolicy,
-    index: view::IndexStatus,
-    day: Date,
-    repo_heads: BTreeMap<String, String>,
-}
-
-impl TimerBasis {
-    /// Called after recovery and refresh under the writer lock. A revision on the target
-    /// alone doesn't protect the other side of a conflict or an inbound link caller.
-    pub(crate) fn current(
-        &self,
-        search: &rusqlite::Connection,
-        head: &str,
-    ) -> Result<bool, StorageError> {
-        Ok(self.index.indexed_commit == head
-            && index::meta(search, "index_epoch")?.as_ref() == Some(&self.index.index_epoch)
-            && index::meta(search, "index_generation")?.and_then(|v| v.parse().ok())
-                == Some(self.index.index_generation)
-            && self.day == Date::utc(session::now())
-            && self.repo_heads.iter().all(|(path, expected)| {
-                git_commit(Path::new(path), "HEAD")
-                    .as_ref()
-                    .is_ok_and(|head| head == expected)
-            }))
-    }
 }
 
 fn collect_scan(
@@ -3444,8 +3455,10 @@ fn collect_scan(
     let vault_head = core.repo().head()?;
     let mut repo_heads = BTreeMap::new();
     let mut repositories = Vec::new();
+    let mut listed = BTreeSet::new();
     if let Ok(search) = view.search() {
         let claims = registry::claims_of_index(search).map_err(StorageError::from)?;
+        listed.extend(claims.iter().map(|c| c.repository.clone()));
         for claim in registry::registered(&claims, &config.vault_path) {
             if repo_heads.contains_key(&claim.repository) {
                 continue;
@@ -3481,24 +3494,38 @@ fn collect_scan(
         .map(|f| ("error", f))
         .chain(health.advisories.iter().map(|f| ("advisory", f)))
     {
+        // A detail that counts days changes every night without anything having happened.
+        let ages = matches!(
+            finding.kind.as_str(),
+            "stale_verified" | "stale_running_slice"
+        );
         rows.push((
             severity.to_owned(),
             finding.code.clone().unwrap_or_else(|| finding.kind.clone()),
             finding.paths.clone(),
-            finding.detail.clone(),
+            if ages {
+                String::new()
+            } else {
+                finding.detail.clone()
+            },
         ));
     }
     rows.sort();
     let rows_json = serde_json::to_string(&rows).expect("health rows serialize");
     let health_digest = sha256_hex(rows_json.as_bytes());
     let organize_report = if organize_enabled {
-        let mut options = crate::organize::OrganizeOptions::from_settings(&settings);
-        options.include_near_limit = timer_page.is_some();
-        match view.search() {
+        let options = crate::organize::OrganizeOptions::from_settings(&settings);
+        let mut report = match view.search() {
             Ok(search) => crate::organize::analyze_vault(search, options, None)?,
             Err(view::QueryError::IndexNotReady) => crate::organize::OrganizeReport::default(),
             Err(error) => return Err(error.into()),
+        };
+        // A nightly run splits a note over the soft limit and moves none: a grouping is a
+        // question of taste, asked on request.
+        if timer_page.is_some() {
+            report.group_suggestions.clear();
         }
+        report
     } else {
         crate::organize::OrganizeReport::default()
     };
@@ -3515,6 +3542,7 @@ fn collect_scan(
         vault_head,
         repo_heads,
         repositories,
+        listed,
         health,
         health_digest,
         pending,
@@ -3642,20 +3670,22 @@ fn collect_vault_delta(
     };
     let mut out = String::new();
     let mut paths = BTreeSet::new();
+    let mut all_listed = true;
     for commit in commits.iter().take(covered_count) {
         out.push_str(&format!(
             "- {} {}\n",
             &commit.id[..12.min(commit.id.len())],
             brief(&commit.subject, 360)
         ));
-        for path in commit.paths.iter().take(40) {
-            paths.insert(path.clone());
+        paths.extend(commit.paths.iter().cloned());
+        for path in commit.paths.iter().take(PATHS_LISTED) {
             out.push_str(&format!("  {}\n", brief(path, 360)));
         }
-        if commit.paths.len() > 40 {
+        if commit.paths.len() > PATHS_LISTED {
+            all_listed = false;
             out.push_str(&format!(
-                "  ... {} more changed paths\n",
-                commit.paths.len() - 40
+                "  ... {} more changed paths, not listed\n",
+                commit.paths.len() - PATHS_LISTED
             ));
         }
     }
@@ -3668,8 +3698,16 @@ fn collect_vault_delta(
             total - covered_count
         ));
     }
-    Ok((out, paths, covered_head, total == covered_count))
+    Ok((
+        out,
+        paths,
+        covered_head,
+        all_listed && total == covered_count,
+    ))
 }
+
+/// The most changed paths of one Vault commit the prompt lists.
+const PATHS_LISTED: usize = 200;
 
 fn parse_repo_log(text: &str) -> Vec<(String, String)> {
     text.lines()
@@ -3809,6 +3847,26 @@ fn collect_delta(
                 total - covered_count
             ));
         }
+        if !ranged && old.is_some() && scope == "incremental" {
+            repos_complete = false;
+            repo_text.push_str(
+                "Coverage note: the commit of the last audit is no longer in this history (a \
+                 rebase or another branch), so only the last 10 commits are listed.\n",
+            );
+        }
+    }
+    // A repository read before and not now, though a hub still lists it: without its baseline it
+    // would count as new next time, and its older commits as seen.
+    for (repository, old) in &watermark.last_repo_heads {
+        if scan.repo_heads.contains_key(repository) || !scan.listed.contains(repository) {
+            continue;
+        }
+        repo_text.push_str(&format!(
+            "### {}\nCoverage note: this repository could not be read; its commits since the last \
+             audit wait for the next one.\n",
+            brief(repository, 360)
+        ));
+        covered_repo_heads.insert(repository.clone(), old.clone());
     }
     if repo_text.is_empty() {
         repo_text.push_str("No registered repository changes in the selected baseline.\n");
@@ -3836,9 +3894,42 @@ fn collect_delta(
     })
 }
 
+/// The findings earlier runs verified and could not fix, for the head of the prompt.
+fn refused_excerpt(open: &[RefusedFix]) -> String {
+    let mut text = String::from(
+        "\n## Take these first: verified findings whose fix was refused\n\
+         Read each note again. When the finding still holds, send one fix that keeps to the rule \
+         the refusal names. When it no longer holds, put its id in `settled` of the final result \
+         and say why in the summary.\n",
+    );
+    for fix in open.iter().take(OPEN_LISTED) {
+        text.push_str(&format!(
+            "- `{}` since {} [{}]: {} Refused by the rule `{}` at [{}]: {}\n",
+            fix.request_id,
+            fix.since,
+            brief(&fix.note_paths().join(", "), 360),
+            brief(&fix.finding, 360),
+            fix.rule,
+            brief(&fix.paths.join(", "), 360),
+            brief(&fix.reason, 360),
+        ));
+    }
+    if open.len() > OPEN_LISTED {
+        text.push_str(&format!(
+            "- ... {} more in health\n",
+            open.len() - OPEN_LISTED
+        ));
+    }
+    text
+}
+
+/// The most refused findings the prompt lists.
+const OPEN_LISTED: usize = 20;
+
 fn build_prompt(
     scan: &Scan,
     delta: &Delta,
+    open: &[RefusedFix],
     watermark: &AuditWatermark,
     scope: &str,
     config: &Config,
@@ -3869,17 +3960,30 @@ fn build_prompt(
             "This is a scheduled audit. Submit each request with MCP propose (omit manual_review) \
              or `second-brain propose -`. Core decides whether it needs approval. A staged receipt \
              is NOT a proposal: the timer will revalidate and apply it after a successful report. \
-             A proposed receipt awaits the human owner. Never claim that a staged fix is already committed.\n\
-             Do not grow a note at or above 80% of the soft limit or create a new oversized note. \
-             Move original text intact, not a summary. Include the check date in observed and \
-             the exact resolved_source in sources when closing an evidence record. If a fix is \
-             refused, correct the cause or defer it; never ask for approval just to bypass a refusal.\n",
+             A proposed receipt awaits the human owner. Never claim that a staged fix is already committed.\n",
         );
+        prompt.push_str(&format!(
+            "Correct a wrong statement in place: change the words that are wrong and leave every \
+             other line as it is. In one note a fix may replace at most {} words, add at most {} \
+             in new lines and at most {} characters in all; it never drops a line, a table row or \
+             a sentence, and adds no paragraph of its own. Never reword a quotation or a received \
+             original. A note with kept_whole may be corrected, not split. Name the evidence in \
+             sources and give the day of the check in observed: today is {} (UTC). When a split \
+             is in scope, move original text intact, not a summary. When closing an evidence \
+             record, put its exact resolved_source in sources. If a fix is refused, the refusal \
+             names the rule and the path: correct that and send the fix again, or leave it; Core \
+             keeps the finding. Never ask for approval just to bypass a refusal.\n",
+            guard::MAX_LOST_WORDS,
+            guard::MAX_ADDED_WORDS,
+            guard::growth_limit(config.soft_doc_chars),
+            scan.day,
+        ));
         if scan.repairs_only(watermark, scope) {
             prompt.push_str(
                 "There are no new source commits. This is a repair-only pass: a routine request \
-                 must reduce an existing problem, relocate existing detail or close an open record \
-                 with a source. Do not create standalone notes. No change is better than speculative work.\n",
+                 must correct a wrong statement, reduce an existing problem, relocate existing \
+                 detail or close an open record with a source. Do not create standalone notes. No \
+                 change is better than speculative work.\n",
             );
         }
     } else {
@@ -3908,7 +4012,8 @@ fn build_prompt(
     if stage_routine {
         prompt.push_str(
             "For staged fixes only use `SECOND_BRAIN_AUDIT_RESULT: {\"outcome\":\"staged\",\"staged\":[\"<request_id>\"],\"summary\":\"1-3 sentence summary\"}`. \
-             If both kinds were returned, use outcome proposed with both arrays. List each id exactly once in its receipt's array.\n",
+             If both kinds were returned, use outcome proposed with both arrays. List each id exactly once in its receipt's array. \
+             Never list a refused id: Core records it. With nothing staged or proposed the outcome is clean.\n",
         );
     }
     prompt.push_str(&format!(
@@ -3923,6 +4028,9 @@ fn build_prompt(
         fingerprint = scan.fingerprint,
         health_digest = scan.health_digest,
     ));
+    if stage_routine && !open.is_empty() {
+        prompt.push_str(&refused_excerpt(open));
+    }
     prompt.push_str(&format!(
         "\n## Vault changes since the audit baseline\n{}\n\
          ## Registered repository changes\n{}\n\
@@ -4199,6 +4307,11 @@ impl TimerBatch {
         format!("{run_id}-fixes.jsonl")
     }
 
+    /// The file beside it that takes a [`RefusedFix`] a line, under the same lock.
+    fn refused_name(run_id: &str) -> String {
+        format!("{run_id}-refused.jsonl")
+    }
+
     fn open(dirs: &PinnedDirs, run_id: &str) -> Result<Option<Self>, AuditError> {
         let name = Self::name(run_id);
         let path = dirs.root.join("tmp").join(&name);
@@ -4249,11 +4362,55 @@ impl TimerBatch {
     }
 }
 
+/// Notes a refused fix in the run's own file. Called under the lock of the run's batch.
+fn note_refused(dirs: &PinnedDirs, run_id: &str, fix: &RefusedFix) -> Result<(), AuditError> {
+    let name = TimerBatch::refused_name(run_id);
+    let path = dirs.root.join("tmp").join(&name);
+    let mut file = openat(
+        dirs.tmp.as_raw_fd(),
+        &name,
+        libc::O_WRONLY | libc::O_APPEND | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        0,
+        &path,
+    )?;
+    let mut line = serde_json::to_vec(fix).expect("a refused fix serializes");
+    line.push(b'\n');
+    let held = file.metadata().map_err(|e| io_error(&path, e))?.len() as usize;
+    if held + line.len() > OUTPUT_CAP {
+        return Ok(());
+    }
+    file.write_all(&line).map_err(|e| io_error(&path, e))
+}
+
+/// The refused fixes a run noted, in order, the last attempt of each request id.
+fn noted_refused(dirs: &PinnedDirs, run_id: &str) -> Result<Vec<RefusedFix>, AuditError> {
+    let name = TimerBatch::refused_name(run_id);
+    let path = dirs.root.join("tmp").join(&name);
+    let Some(bytes) = openat_read(dirs.tmp.as_raw_fd(), &name, &path)? else {
+        return Ok(Vec::new());
+    };
+    let mut found: Vec<RefusedFix> = Vec::new();
+    for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        // A line cut short by a killed provider ends the list; the ones before it are whole.
+        let Ok(fix) = serde_json::from_slice::<RefusedFix>(line) else {
+            break;
+        };
+        found.retain(|f| f.request_id != fix.request_id);
+        found.push(fix);
+    }
+    Ok(found)
+}
+
+/// The text a document holds in the work tree now.
+fn note_text(core: &Core, path: &str) -> Option<String> {
+    let read = core.vault().read(path).ok()?;
+    String::from_utf8(read.data).ok()
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TimerPolicy {
     pub repairs_only: bool,
     pub splits: bool,
-    pub groups: bool,
 }
 
 impl AuditRun {
@@ -4261,7 +4418,6 @@ impl AuditRun {
         self.maintenance.as_ref().map(|m| TimerPolicy {
             repairs_only: m.repairs_only,
             splits: self.organize && self.split_candidates > 0,
-            groups: self.organize && self.group_candidates > 0,
         })
     }
 }
@@ -4330,6 +4486,17 @@ pub fn submit_fix(
         batch.stage(request)?;
         return Ok(staged(false));
     }
+    if batch.is_some()
+        && !manual_review
+        && let Some(refusal) = judged.refused()
+    {
+        let day = Date::utc(session::now()).to_string();
+        let finding = clean_text(&request.reason, SUMMARY_CHARS);
+        let fix = RefusedFix::new(request, refusal, id, &day, finding, &|path| {
+            note_text(core, path)
+        });
+        note_refused(&dirs, id, &fix)?;
+    }
     Ok(judged)
 }
 
@@ -4340,6 +4507,9 @@ struct TerminalResult {
     proposals: Vec<String>,
     #[serde(default)]
     staged: Vec<String>,
+    /// Earlier refused findings that no longer hold.
+    #[serde(default)]
+    settled: Vec<String>,
     #[serde(default)]
     summary: String,
 }
@@ -4567,6 +4737,7 @@ fn outcome_run(
         }),
         proposals_created: Vec::new(),
         applied: BTreeMap::new(),
+        refused: Vec::new(),
         summary: String::new(),
         error: None,
     }
@@ -4586,13 +4757,15 @@ fn unresolved_provider(effective: &EffectiveAuditSettings) -> DetectedProvider {
     }
 }
 
+/// Reads the provider's result into the run. Returns the earlier refused findings the provider
+/// found settled.
 fn finish_from_child(
     run: &mut AuditRun,
     output: ChildOutput,
     fixes: &[WriteRequest],
     timeout: Duration,
     effective: &EffectiveAuditSettings,
-) {
+) -> BTreeSet<String> {
     let (stdout_text, stream_failed) = provider_stdout(&run.provider, &output.stdout);
     let terminal = parse_terminal_result(&stdout_text);
     let stderr = clean_text(
@@ -4606,7 +4779,7 @@ fn finish_from_child(
             ERROR_CHARS,
         ));
         run.summary = "The audit prompt could not be delivered to the provider.".to_owned();
-        return;
+        return BTreeSet::new();
     }
     if output.timed_out || !output.status.is_some_and(|s| s.success()) {
         run.status = AuditStatus::Failed;
@@ -4625,13 +4798,13 @@ fn finish_from_child(
         };
         run.error = Some(clean_text(&detail, ERROR_CHARS));
         run.summary = reason;
-        return;
+        return BTreeSet::new();
     }
     if stream_failed {
         run.status = AuditStatus::Failed;
         run.error = Some("provider stream-json reported an error or tool denial".to_owned());
         run.summary = "The provider reported an error or a denied tool.".to_owned();
-        return;
+        return BTreeSet::new();
     }
     let Some(result) = terminal else {
         run.status = AuditStatus::Failed;
@@ -4639,7 +4812,7 @@ fn finish_from_child(
             "provider exited 0 without a terminal SECOND_BRAIN_AUDIT_RESULT marker".to_owned(),
         );
         run.summary = "The provider exited without a verifiable audit result.".to_owned();
-        return;
+        return BTreeSet::new();
     };
     let attributed: BTreeSet<_> = run.proposals_created.iter().map(String::as_str).collect();
     let staged: BTreeSet<_> = fixes.iter().map(|r| r.request_id.as_str()).collect();
@@ -4660,7 +4833,7 @@ fn finish_from_child(
         run.status = AuditStatus::Failed;
         run.error = Some("the final SECOND_BRAIN_AUDIT_RESULT must match all proposed and staged request ids and summarize a clean run".into());
         run.summary = "The provider result did not match the audited requests.".into();
-        return;
+        return BTreeSet::new();
     }
     run.status = status;
     run.summary = if result.summary.trim().is_empty() {
@@ -4672,8 +4845,13 @@ fn finish_from_child(
     } else {
         clean_text(&redact_sensitive(&result.summary, effective), SUMMARY_CHARS)
     };
+    result.settled.into_iter().collect()
 }
 
+/// Commits the staged fixes, each judged again by the write turn. A fix the turn refuses, because
+/// a note it names moved meanwhile or a rule now stands against it, is noted as refused and the
+/// others go on. Only what stops every write, or a result that is not the judged one, ends the
+/// run as failed.
 fn apply_fixes(
     core: &Core,
     run: &mut AuditRun,
@@ -4697,16 +4875,18 @@ fn apply_fixes(
         }
         Ok(after)
     };
-    let mut checked = None;
+    ctx.timer = Some(TimerBasis {
+        run_id: run.id.clone(),
+        policy,
+    });
+    let mut checked: Option<Scan> = None;
     for request in fixes {
+        // Other sessions go on writing: Health before the fix is Health right before it.
+        let head = core.repo().head()?;
+        if checked.as_ref().unwrap_or(scan).vault_head != head {
+            checked = Some(measure()?);
+        }
         let before = checked.as_ref().unwrap_or(scan);
-        ctx.timer = Some(TimerBasis {
-            run_id: run.id.clone(),
-            policy,
-            index: before.health.index.clone(),
-            day: before.day,
-            repo_heads: before.repo_heads.clone(),
-        });
         // Never approve a proposal. This ordinary turn rechecks revisions, governance and the
         // entire composed change (including inbound rewrites) under the writer lock.
         match core.write(request, &ctx)? {
@@ -4728,12 +4908,19 @@ fn apply_fixes(
                     "a staged audit request was already committed outside this run".into(),
                 ));
             }
-            Outcome::Refused(refusal) => {
+            Outcome::Refused(refusal) if refusal.code == RefusalCode::Busy => {
                 return Err(AuditError::Process(format!(
-                    "staged request {} was refused: {}",
-                    request.request_id,
-                    refusal.code.as_str(),
+                    "staged request {} could not be written: {}",
+                    request.request_id, refusal.detail,
                 )));
+            }
+            Outcome::Refused(refusal) => {
+                let day = scan.day.to_string();
+                let finding = clean_text(&request.reason, SUMMARY_CHARS);
+                let current = |path: &str| note_text(core, path);
+                run.refused.push(RefusedFix::new(
+                    request, &refusal, &run.id, &day, finding, &current,
+                ));
             }
         }
     }
@@ -4847,9 +5034,19 @@ fn run_impl(
         ));
     }
     let today = scan.day.to_string();
+    // Findings earlier runs could not fix, as far as their notes still say what was wrong.
+    let none = BTreeSet::new();
+    let current = |path: &str| note_text(&core, path);
+    let open = if timer {
+        let kept = refused::load_open(&config.state_path)?;
+        refused::merge(kept, &[], &none, &scan.pending, &current)
+    } else {
+        Vec::new()
+    };
     let retry = timer
         && watermark.last_timer_day.as_ref() != Some(&today)
-        && maintenance::needs_repair(&scan.health, &scan.organize_report, &scan.pending);
+        && (!open.is_empty()
+            || maintenance::needs_repair(&scan.health, &scan.organize_report, &scan.pending));
     let would_skip = effective.scope == "incremental"
         && !request.forced
         && !retry
@@ -4898,6 +5095,7 @@ fn run_impl(
     let prompt = build_prompt(
         &scan,
         &delta,
+        &open,
         &watermark,
         &effective.scope,
         config,
@@ -4947,6 +5145,11 @@ fn run_impl(
     let mut guards = Vec::new();
     if stage_routine {
         guards.push(create_temp_file(&dirs, &TimerBatch::name(&run_id), b"")?);
+        guards.push(create_temp_file(
+            &dirs,
+            &TimerBatch::refused_name(&run_id),
+            b"",
+        )?);
     }
     for (name, bytes) in &invocation.temp_files {
         let bytes = if name
@@ -4965,6 +5168,7 @@ fn run_impl(
     write_run_in(&dirs, &run)?;
     let mut covered_head = delta.covered_vault_head.clone();
     let mut covered_fingerprint = delta.complete_coverage.then(|| scan.fingerprint.clone());
+    let mut settled = BTreeSet::new();
     let timeout = Duration::from_secs(
         request
             .timeout_secs
@@ -4989,7 +5193,7 @@ fn run_impl(
             let fixes = batch
                 .as_ref()
                 .map_or(&[][..], |batch| batch.fixes.as_slice());
-            finish_from_child(&mut run, output, fixes, timeout, &effective);
+            settled = finish_from_child(&mut run, output, fixes, timeout, &effective);
             if timer && fixes.len() + run.proposals_created.len() > MAX_STAGED_FIXES {
                 return Err(AuditError::Invalid(
                     "too many requests in one scheduled audit".into(),
@@ -5001,9 +5205,13 @@ fn run_impl(
             let after = apply_fixes(&core, &mut run, fixes, &scan, || {
                 collect_scan(config, &core, &opts, false, effective.organize, timer_page)
             })?;
-            // Our own verified commits are not new sources. A standing finding can wait
-            // until the next day, but a newly exposed candidate still needs its first pass.
-            if !run.applied.is_empty() && covered_head == scan.vault_head {
+            // Our own verified commits are not new sources, but one of another session among
+            // them is. A standing finding can wait until the next day, but a newly exposed
+            // candidate still needs its first pass.
+            if !run.applied.is_empty()
+                && covered_head == scan.vault_head
+                && only_applied(&core, &scan.vault_head, &after.vault_head, &run)?
+            {
                 covered_head = after.vault_head.clone();
                 let complete = delta.complete_coverage
                     && after.complete_excerpt()
@@ -5045,6 +5253,28 @@ fn run_impl(
             run.summary = "The audit failed unexpectedly.".to_owned();
         }
     }
+    if stage_routine {
+        // Every fix Core refused, also when the provider died later: what it refused was read
+        // and judged. One that was sent again in a form the rules allow is settled by now.
+        let mut refused = noted_refused(&dirs, &run_id)?;
+        refused.append(&mut run.refused);
+        let state = core.storage()?.open(crate::storage::Db::State)?;
+        let pending = proposals::pending_paths(&state)?;
+        run.refused = refused::of_run(&refused, &pending, &current);
+        for fix in &mut run.refused {
+            fix.finding = clean_text(&redact_sensitive(&fix.finding, &effective), SUMMARY_CHARS);
+        }
+        let left = refused::merge(open.clone(), &run.refused, &settled, &pending, &current);
+        refused::save_open(&dirs, &left)?;
+        if matches!(run.status, AuditStatus::Clean | AuditStatus::Applied) && run.applied.is_empty()
+        {
+            run.status = if run.refused.is_empty() {
+                AuditStatus::Clean
+            } else {
+                AuditStatus::Refused
+            };
+        }
+    }
     drop(guards);
     run.finished_at = Some(now_parts().0);
     run.summary = clean_text(&redact_sensitive(&run.summary, &effective), SUMMARY_CHARS);
@@ -5055,10 +5285,7 @@ fn run_impl(
     // Terminal state first, watermark second, pruning last: a crash can never leave a watermark
     // pointing at a run whose terminal record was not durable yet.
     write_run_in(&dirs, &run)?;
-    if matches!(
-        run.status,
-        AuditStatus::Clean | AuditStatus::Applied | AuditStatus::Proposed
-    ) {
+    if run.status.completed() {
         save_watermark_in(
             &dirs,
             &AuditWatermark {
@@ -5086,6 +5313,30 @@ fn run_impl(
         would_skip,
         dry_run: false,
     })
+}
+
+/// Whether every commit from `old` to `new` is one this run applied.
+fn only_applied(core: &Core, old: &str, new: &str, run: &AuditRun) -> Result<bool, AuditError> {
+    let listed = core.repo().run(&["rev-list", &format!("{old}..{new}")])?;
+    let own: BTreeSet<&str> = run.applied.values().map(String::as_str).collect();
+    Ok(String::from_utf8_lossy(&listed)
+        .lines()
+        .all(|commit| own.contains(commit)))
+}
+
+/// Closes an open refused finding by its request id, with the reason on record in the answer: for
+/// a note that was right after all. `None` when no open finding has the id.
+pub fn dismiss_refused(state_path: &Path, id: &str) -> Result<Option<RefusedFix>, AuditError> {
+    let Some(_lock) = try_lock(state_path)? else {
+        return Err(AuditError::Busy);
+    };
+    let mut open = refused::load_open(state_path)?;
+    let Some(at) = open.iter().position(|fix| fix.request_id == id) else {
+        return Ok(None);
+    };
+    let found = open.remove(at);
+    refused::save_open(&open_dirs(state_path, false)?, &open)?;
+    Ok(Some(found))
 }
 
 /// Runs one semantic drift audit after acquiring the audit lock, unless this is a dry run.
@@ -5242,6 +5493,7 @@ mod tests {
             maintenance: None,
             proposals_created: Vec::new(),
             applied: BTreeMap::new(),
+            refused: Vec::new(),
             summary: "clean".to_owned(),
             error: None,
         }

@@ -24,7 +24,8 @@ projection from the files.
 ## Semantic drift audits
 
 Audit state is plain JSON under `<state_path>/audit/`: `settings.json` for the UI-writable
-overrides, `state.json` for the watermark, `runs/<run-id>.json` for bounded run history, `tmp/`
+overrides, `state.json` for the watermark, `runs/<run-id>.json` for bounded run history,
+`refused.json` for the verified findings no fix has settled yet, `tmp/`
 for per-run provider files and staged timer requests, `audit.lock` for the advisory lock that serializes runs, and
 `settings.lock` for settings updates. The audit directory and those children are opened through
 pinned directory descriptors with `O_NOFOLLOW` name lookups, so replacing a component with a
@@ -41,7 +42,8 @@ to `second-brain mcp --profile audit`, which serves the read tools plus `propose
 `write` and `withdraw`. The child receives `SECOND_BRAIN_AUDIT=1` and cannot commit through
 the write tool. Manual audits and strict mode force human review.
 
-Only the timer parent in normal mode creates `tmp/<run-id>-fixes.jsonl`. Submissions use the
+Only the timer parent in normal mode creates `tmp/<run-id>-fixes.jsonl` and, beside it,
+`tmp/<run-id>-refused.jsonl` for the submissions Core refused. Submissions use the
 ordinary proposal judge. A gated request becomes one proposal; only `approval_not_needed`
 allows the request to be staged under the batch lock. The parent verifies the provider's exit
 and final report against both the attributed proposals and the batch, then runs a fresh,
@@ -49,12 +51,17 @@ unapproved write turn for each staged request. The batch holds at most two reque
 in total. It is not a pending queue and is never replayed by another run.
 
 The timer uses the same [maintenance rules](cli.md#scheduled-repairs) at submission and under
-the writer lock. It checks the composed corpus, not just the bytes named by the provider. The
-parent pins the indexed Vault commit, index epoch and generation, registered repository heads
-and UTC day. Each settled turn must advance the index by one generation. A fresh scan checks
+the writer lock. It checks the composed corpus, not just the bytes named by the provider. Other
+sessions go on writing while a provider works, so nothing outside the paths of a fix is pinned: the
+write turn judges the whole request again on the Vault as it is then, conflicts and inbound links
+included, and refuses `stale` when a path it names moved. After each commit a fresh scan checks
 Health, and the safe reader compares every changed path with the commit, including rewritten
-callers and the vacated paths of moves. Only that verified snapshot can start the next turn.
+callers. Health is compared only when no other commit stands between the two scans. A refused fix
+is recorded and the next one goes on; a failed check ends the run.
 The commits are independent: a later failure preserves earlier receipts but not a new watermark.
+
+A refusal ends an attempt, not the finding. `refused.json` holds each open one with digests of the
+lines it would have replaced, never their text; it is open while one of those lines still stands.
 
 `state.json` holds the last verified timer day and the next page independently of the bounded
 run history. Successful timers advance the page; manual, failed and skipped runs do not.

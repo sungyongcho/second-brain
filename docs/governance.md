@@ -73,9 +73,10 @@ including computed rewrites. One gated change keeps the entire request in review
 request returns `staged`, not a proposal. It does not start `on_proposal`. Only after the
 provider exits successfully and reports exactly the submitted ids does the timer recheck and
 commit routine requests through the normal writer. It never approves a proposal. A scheduled
-change that fails a maintenance check is refused, not turned into a new task for the owner.
-See [scheduled repairs](cli.md#scheduled-repairs) for the extra checks on consolidation,
-claim closure and document size.
+change that fails a maintenance check is refused, not turned into a new task for the owner: Core
+keeps the finding for the next run and for the next session that reads it.
+See [scheduled repairs](cli.md#scheduled-repairs) for the extra checks on corrections,
+consolidation, claim closure and document size.
 
 A proposal made for an audit run carries that run's id as `audit_run_id` in its diff manifest.
 Replaying the same request id and
@@ -202,7 +203,8 @@ actions that writes `models-cache.json`; all writes use owner-only files. The or
 inherits its configured default until an explicit override is saved. Custom commands,
 `extra_args` and timeouts remain in `config.toml` only. Expand split or grouping candidates to
 inspect the affected paths and link callers. Factual fixes and structural work use separate
-requests. Each run shows its automatically applied request and commit ids separately and
+requests. Each run shows its automatically applied request and commit ids separately, the verified
+findings it could not fix with the rule that refused each, and
 links each pending proposal id to its review page. A settled proposal id is labeled with its
 final state (`committed`, `withdrawn` or `refused`) without a dead review link. The page never
 edits a provider command or reveals its arguments. A daily systemd user timer can run the same

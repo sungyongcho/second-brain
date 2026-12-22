@@ -369,11 +369,20 @@ requires review. See [governance.md](governance.md) for the exact gates.
 ### Scheduled repairs
 
 The timer checks Health even when no source has changed. On a new UTC day it can retry a
-shared paragraph, a conflict, an unresolved link, a broken anchor, a missing lead, an orphan,
-a document problem or an over-limit note with a split review. A question alone, a held save
-or a path waiting for review does not trigger a retry. An incremental pass with unchanged
-Vault and repository heads is **repair only**: fix an existing issue or reorganize existing
-material, not a request to add another note.
+verified finding whose fix was refused, a shared paragraph, a conflict, an unresolved link, a
+broken anchor, a missing lead, an orphan, a document problem or an over-limit note with a split
+review. A question alone, a held save or a path waiting for review does not trigger a retry. An
+incremental pass with unchanged Vault and repository heads is **repair only**: correct a wrong
+statement, fix an existing issue or reorganize existing material, not a request to add another
+note.
+
+- **Corrections:** a wrong statement is corrected in place, in a note of any size. Every line of
+  the note stays, moves to a linked note of the same scope, or is corrected: a corrected line keeps
+  at least half of its words and is at most three words shorter. One note may lose at most 40 words
+  and gain at most 40 in new lines and an eighth of the soft limit in all. The request names its
+  evidence in `sources` and the day of the check in `observed` (UTC, or one day ahead for a
+  provider that writes its local date). These rules cannot tell a wrong correction of similar
+  length from a right one: the cited source and the list of applied fixes are what to check.
 
 - **Duplicates:** keep one original and replace the other copies with body wikilinks to it.
   Keep the surrounding instructions, examples and references. Rewording a copy to hide it
@@ -383,17 +392,28 @@ material, not a request to add another note.
   resolution, even if no other value is on file. The source must already be committed. New
   evidence belongs in a separate review. Without a clear replacement, leave both claims in
   place and explain the uncertainty in the run summary. See [evidence.md](evidence.md).
-- **Size:** with organization enabled the timer also considers notes at 80% of the soft limit
-  with separable topics. A routine fix cannot grow a note already at that threshold or cross
-  the soft limit. Move the original material, link the parent to the destination and retarget
-  inbound `#anchor` callers in the same request. Do not trim facts or mark a note `kept_whole`
-  to clear an advisory.
+- **Size:** with organization enabled the timer considers splits of notes over the soft limit.
+  Move the original material, link the parent to the destination and retarget inbound `#anchor`
+  callers in the same request; the parent may gain one line for each part that says what it
+  holds. Do not trim facts or mark a note `kept_whole` to clear an advisory. A note with
+  `kept_whole` is corrected like any other and never split.
 
 Submit a factual correction and structural work as separate, disjoint requests. If both touch
-the same note, correct the facts first and defer the split. Use `move` for a suggested cluster;
-`delete` with a `successor` for consolidation still requires approval. The timer accepts at most
+the same note, correct the facts first and defer the split. A scheduled run moves and groups no
+notes: `second-brain organize` and a manual audit name those candidates. `delete` with a
+`successor` for consolidation still requires approval. The timer accepts at most
 two requests per run, counting staged fixes and proposals together. It refuses overlaps with
 pending proposals, held saves and earlier staged changes, including implicit link rewrites.
+
+A refused fix does not lose its finding. Core records the notes, the finding, the rule and the
+reason, whatever the provider reports. The run lists them (`refused`), and those that still stand
+open the next prompt. A finding ends when the wrong lines are gone from its note, whoever corrected
+them; when a proposal covers it; when a later run finds it settled; or when someone closes it:
+
+```sh
+second-brain audit status                                   # open_refused in JSON
+second-brain audit dismiss <request-id> --reason "The note was right"
+```
 
 ### Providers and results
 
@@ -445,24 +465,27 @@ applies nothing, leaves any proposals for review and does not advance the waterm
 the timer revalidates each staged request through the normal writer. After each commit it checks
 the published paths against Git and reads Health again before trying the next fix. The final
 status is `applied` for automatic fixes alone or `proposed` if there are proposals. `clean`
-means the provider submitted no changes, not that every finding is gone. A refused write or
-failed recheck stops the run without advancing the watermark. Earlier independent commits
-remain recorded in the run's `applied` map.
+means the provider submitted no changes, not that every finding is gone, and `refused` that it
+found something wrong and no fix passed. Other sessions may commit during the run: a staged fix is
+refused only when a note it names changed or a rule now stands against it, and the other fix still
+goes in. A failed recheck stops the run without advancing the watermark. Earlier independent
+commits remain recorded in the run's `applied` map.
 
 Incremental coverage is bounded so one run cannot fall permanently behind: each run covers at
 most 30 Vault commits and, for each registered repository, at most 15 commits. When more commits
 are pending, the watermark advances only to the last covered commit, leaving the uncovered newer
 commits for the next run. The unchanged-input fingerprint is saved only when coverage reaches
 the current heads and the Health and structural excerpts are complete. Each prompt shows at most
-40 Health findings, six split reviews and six grouping suggestions. On successive verified timer
-runs these lists rotate independently. A new candidate revealed by a repair waits for another
-pass. A full audit uses the same prompt bounds.
+20 refused findings, 40 Health findings, six split reviews and, on request, six grouping
+suggestions. On successive verified timer runs these lists rotate independently. A new candidate
+revealed by a repair waits for another pass. A full audit uses the same prompt bounds. A registered
+repository that cannot be read keeps its baseline, and the prompt says that its commits wait.
 
 `--dry-run` is strictly read-only for audit state and telemetry: it invokes no provider and
 writes neither `<state_path>/audit/` nor `metrics.sqlite`. Its output contains the prompt and
 display-safe effective settings, never `command` or `extra_args`. `--trigger timer` prints the
-minimal result object (`status`, `run_id`, `applied_count`, `proposals_count`, `maintenance`
-and `would_skip`), without the prompt, paths, free text or provider arguments. `maintenance`
+minimal result object (`status`, `run_id`, `applied_count`, `proposals_count`, `refused_count`,
+`maintenance` and `would_skip`), without the prompt, paths, free text or provider arguments. `maintenance`
 gives the zero-based page, `repairs_only` flag and before/after counts. `after` is null without
 a completed recheck. Use `audit status` or the viewer's `/audit` page for the run history.
 

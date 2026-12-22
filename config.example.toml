@@ -66,7 +66,7 @@ gate_all_writes = false
 # fast = false            # optional global fast-mode default
 # enabled_providers = ["codex", "claude-code"]
 # scope = "incremental"   # incremental or full
-# organize = true         # include deterministic split and grouping candidates in audits
+# organize = true         # include deterministic split candidates in audits (grouping in manual ones)
 # extra_args = []
 # command = []            # [program, arg...] for provider = "custom"; the command receives
 #                         # SECOND_BRAIN_AUDIT_* values for the effective provider options

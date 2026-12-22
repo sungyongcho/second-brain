@@ -17,6 +17,11 @@ on `write`:
   (finished slices can never be deleted). A blank payload is still judged as text: a forbidden
   character or a bare CR refuses `judged` (`text_invalid`).
 
+A few decisions are the owner's although Core commits them without asking: cancelling or holding a
+slice, adding one to a completed plan, and moving a plan in a TODO's `order`. The role cards of a
+slice and a TODO name them under **Needs the owner's word**, so that an agent makes them only when
+the owner said so and quotes the words.
+
 A rule file can continue in Markdown parts. Its optional `parts` frontmatter lists
 full Vault paths in reading order. For example, `System/rules/shared.md` can declare
 

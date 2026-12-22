@@ -65,6 +65,24 @@ pub fn approvals(role: Role) -> Vec<ApprovalKind> {
     kinds
 }
 
+/// What the owner decides about a document of a role although Core commits it without asking.
+fn owners_word(role: Role) -> Option<&'static str> {
+    match role {
+        Role::Slice => Some(
+            "- cancellation, hold, revival (a new slice in a completed plan): the owner decides \
+             them. Core commits such a change without asking, so make it only on the owner's word \
+             and quote it in `reason` and `sources`. A cancelled slice is finished and never \
+             changes again.",
+        ),
+        Role::Todo => Some(
+            "- order_move: the owner decides when a plan moves in `order`. Core commits it without \
+             asking, so make it only on the owner's word and quote it in `reason` and `sources`. \
+             Adding a new plan and removing a finished one are no move.",
+        ),
+        _ => None,
+    }
+}
+
 fn article(word: &str) -> String {
     let an = word.starts_with(['a', 'e', 'i', 'o', 'u']);
     format!("{} {word}", if an { "an" } else { "a" })
@@ -220,6 +238,12 @@ pub(crate) fn card_for(role: Role, path: &str, limits: SizeLimits) -> String {
     for kind in approvals(role) {
         lines.push(format!("- {}: {}.", kind.as_str(), approval_meaning(kind)));
     }
+    if let Some(words) = owners_word(role) {
+        lines.push(String::new());
+        lines.push("## Needs the owner's word".to_owned());
+        lines.push(String::new());
+        lines.push(words.to_owned());
+    }
     lines.join("\n") + "\n"
 }
 
@@ -246,6 +270,11 @@ mod tests {
             assert_eq!(a, card(role, 8000, 16000));
             assert!(a.starts_with(&format!("# Role: {}\n", role.as_str())));
             assert!(a.contains("- deletion: deleting or retiring the document."));
+            // What the owner decides and Core does not gate is named where it can happen.
+            assert_eq!(
+                a.contains("## Needs the owner's word"),
+                matches!(role, Role::Slice | Role::Todo)
+            );
             assert!(a.contains("New documents may contain at most 16,000 characters"));
             assert!(a.contains("Existing documents may grow to 20,000 characters"));
             assert!(a.contains("The soft limit is 8,000 characters"));

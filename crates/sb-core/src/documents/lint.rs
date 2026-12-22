@@ -375,6 +375,7 @@ fn document_problems_at_limit(doc: &Document, max: usize) -> Vec<Problem> {
     let mut found = fields(doc);
     if doc.role() == Role::Rules {
         found.extend(super::rule_parts::listed(doc.path(), &doc.header).problems);
+        found.extend(super::rule_parts::serves(doc.path(), &doc.header).problems);
     }
     found.extend(body_problems(doc));
     found.extend(size_problem(doc.path(), &doc.text, max));

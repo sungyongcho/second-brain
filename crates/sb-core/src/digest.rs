@@ -23,6 +23,12 @@ pub enum Change {
         revision: Option<String>,
         text: String,
     },
+    /// Replaces exact passages of `path` as it stands at `revision`, and leaves the rest of it.
+    Replace {
+        path: String,
+        revision: String,
+        passages: Vec<Passage>,
+    },
     /// Deletes `path`, optionally naming the document that succeeds it.
     Delete {
         path: String,
@@ -36,6 +42,15 @@ pub enum Change {
         to: String,
         revision: String,
     },
+}
+
+/// One exact passage of a document and the text that takes its place.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Passage {
+    /// It must stand in the document exactly once.
+    pub old: String,
+    pub new: String,
 }
 
 /// A field that must be present and may be null (serde treats a missing `Option` as null).
@@ -61,7 +76,7 @@ fn optional(value: &Option<String>) -> String {
 }
 
 fn change_json(change: &Change) -> String {
-    // Keys in sorted order: kind, path, revision, successor, text, to.
+    // Keys in sorted order: kind, passages, path, revision, successor, text, to.
     match change {
         Change::Put {
             path,
@@ -73,6 +88,28 @@ fn change_json(change: &Change) -> String {
             optional(revision),
             json_string(text)
         ),
+        Change::Replace {
+            path,
+            revision,
+            passages,
+        } => {
+            let passages: Vec<String> = passages
+                .iter()
+                .map(|p| {
+                    format!(
+                        "{{\"new\":{},\"old\":{}}}",
+                        json_string(&p.new),
+                        json_string(&p.old)
+                    )
+                })
+                .collect();
+            format!(
+                "{{\"kind\":\"replace\",\"passages\":[{}],\"path\":{},\"revision\":{}}}",
+                passages.join(","),
+                json_string(path),
+                json_string(revision)
+            )
+        }
         Change::Delete {
             path,
             revision,
@@ -152,6 +189,32 @@ mod tests {
         assert!(!json.contains("successor"));
         assert!(json.ends_with("\"observed\":null,\"reason\":\"r\",\"sources\":[]}"));
         assert_eq!(input_digest(&request).len(), 64);
+    }
+
+    #[test]
+    fn a_replacement_digests_its_passages_in_order() {
+        let request = |passages: &[(&str, &str)]| ChangeRequest {
+            reason: "r".into(),
+            sources: vec![],
+            observed: None,
+            changes: vec![Change::Replace {
+                path: "Notes/a.md".into(),
+                revision: "0".repeat(64),
+                passages: passages
+                    .iter()
+                    .map(|(old, new)| Passage {
+                        old: (*old).into(),
+                        new: (*new).into(),
+                    })
+                    .collect(),
+            }],
+        };
+        let one = request(&[("223", "225"), ("red", "blue")]);
+        assert!(canonical_json(&one).starts_with(
+            "{\"changes\":[{\"kind\":\"replace\",\"passages\":[{\"new\":\"225\",\"old\":\"223\"},{\"new\":\"blue\",\"old\":\"red\"}],\"path\":\"Notes/a.md\",\"revision\":\"0000"
+        ));
+        let other = request(&[("red", "blue"), ("223", "225")]);
+        assert_ne!(input_digest(&one), input_digest(&other));
     }
 
     #[test]

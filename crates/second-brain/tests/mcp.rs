@@ -469,6 +469,7 @@ fn pull_note_schema_and_handler_validate_the_same_shapes() {
         json!({"pulls": [{"path": "Notes/search-glossary.md"}]}),
         json!({"pulls": [{"path": "Notes/repeated-headings.md", "section": "Client > Setup"}]}),
         json!({"pulls": [{"path": "Notes/repeated-headings.md", "start_line": 17, "end_line": 19}]}),
+        json!({"pulls": [{"path": "Notes/repeated-headings.md", "start_line": 17}]}),
         json!({"path": "Notes/search-glossary.md", "include_rules": true, "known_rules": ["stale"]}),
         json!({"path": "Notes/search-glossary.md", "include_rules": false, "known_rules": []}),
     ];
@@ -479,7 +480,6 @@ fn pull_note_schema_and_handler_validate_the_same_shapes() {
         json!({"pulls": [{"path": "Notes/a.md"}], "section": "A"}),
         json!({"pulls": [{"path": "Notes/a.md"}], "start_line": 1}),
         json!({"pulls": [{"path": "Notes/a.md"}], "end_line": 1}),
-        json!({"pulls": [{"path": "Notes/a.md", "start_line": 1}]}),
         json!({"pulls": [{"path": "Notes/a.md", "end_line": 2}]}),
         json!({"pulls": [{"path": "Notes/a.md", "section": "A", "start_line": 1, "end_line": 1}]}),
         json!({"path": "Notes/a.md", "end_line": 2}),

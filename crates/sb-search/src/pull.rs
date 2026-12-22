@@ -11,7 +11,9 @@
 //!   level. Several matches refuse with `ambiguous_section` and every matching span. The
 //!   breadcrumb `frontmatter`, which `search_vault` reports for the frontmatter chunk, names the
 //!   frontmatter lines when no heading has that name.
-//! - `start_line`/`end_line`: 1-based, inclusive.
+//! - `start_line`/`end_line`: 1-based, inclusive. A span that runs past the end of the document
+//!   returns the lines that exist, and `note` says where it ends; one that starts past the end is
+//!   refused.
 //! - `revision`: when the disk holds another revision, the pull refuses with `stale` and the
 //!   refreshed section spans, so a line span never silently returns shifted lines.
 //! - A missing document refuses with `source_not_found`, up to [`CANDIDATES`] nearest indexed
@@ -95,6 +97,13 @@ pub struct Pulled {
     /// The returned text ends inside `end_line`, rather than at its end.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub partial_line: bool,
+    /// How the answer differs from what was asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The links beside the text come from an index that lags the text or the Vault: one added or
+    /// removed since is missing or wrong here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub links_stale: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outbound_links: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -455,6 +464,7 @@ fn correct_committed(
     if fresh_row {
         return Ok(());
     }
+    document.links_stale = true;
     document.indexed_finished = None;
     let committed = head.blob_at(path)?.map(|bytes| revision(&bytes));
     document.committed = committed.as_deref() == Some(document.revision.as_str());
@@ -508,6 +518,7 @@ struct Document {
     sections: Vec<Section>,
     frontmatter: OnceCell<Option<Section>>,
     committed: bool,
+    links_stale: bool,
     indexed_finished: Option<bool>,
     evidence: OnceCell<evidence::Reading>,
     /// The indexed row's `head_revision`; the outer `None` means no row (or no index).
@@ -601,6 +612,7 @@ fn load_document(
         sections: all,
         frontmatter: OnceCell::new(),
         committed,
+        links_stale: false,
         indexed_finished,
         evidence: OnceCell::new(),
         indexed_head_revision,
@@ -663,7 +675,7 @@ fn lines_outside(
     r
 }
 
-/// A line span that ends past the document: an item refusal in a batch, an invalid request
+/// A line span that starts past the document: an item refusal in a batch, an invalid request
 /// alone.
 fn past_end(
     path: &str,
@@ -671,12 +683,9 @@ fn past_end(
     (first, last): (usize, usize),
     total: usize,
     batch: bool,
-) -> Result<Option<PullRefusal>, SearchError> {
-    if last <= total {
-        return Ok(None);
-    }
+) -> Result<PullRefusal, SearchError> {
     if batch {
-        return Ok(Some(lines_outside(path, revision, first, last, total)));
+        return Ok(lines_outside(path, revision, first, last, total));
     }
     Err(SearchError::InvalidRequest(format!(
         "lines {first}:{last} are outside 1:{total} of {path}"
@@ -993,16 +1002,26 @@ fn evaluate_document(
         text: String::new(),
         truncated: false,
         partial_line: false,
+        note: None,
+        links_stale: false,
         outbound_links: None,
         inbound_links: None,
     };
-    if req.map {
-        let span = req.lines;
-        if let Some((first, last)) = span
-            && let Some(r) = past_end(path, rev, (first, last), total, batch)?
-        {
-            return Ok(PullOutcome::Refused(r));
+    let span = match req.lines {
+        Some((first, last)) if first > total => {
+            return past_end(path, rev, (first, last), total, batch).map(PullOutcome::Refused);
         }
+        Some((first, last)) => {
+            if last > total {
+                pulled.note = Some(format!(
+                    "{path} ends at line {total}, before the line {last} asked for."
+                ));
+            }
+            Some((first, last.min(total)))
+        }
+        None => None,
+    };
+    if req.map {
         pulled.mode = "map";
         if let Some((first, last)) = span {
             pulled.start_line = first;
@@ -1050,10 +1069,7 @@ fn evaluate_document(
                 return Ok(PullOutcome::Refused(r));
             }
         }
-    } else if let Some((first, last)) = req.lines {
-        if let Some(r) = past_end(path, rev, (first, last), total, batch)? {
-            return Ok(PullOutcome::Refused(r));
-        }
+    } else if let Some((first, last)) = span {
         pulled.mode = "lines";
         pulled.start_line = first;
         pulled.end_line = last;
@@ -1090,6 +1106,7 @@ fn evaluate_document(
         };
         pulled.outbound_links = Some(outbound);
         pulled.inbound_links = Some(inbound);
+        pulled.links_stale = document.links_stale;
     }
     Ok(PullOutcome::Pulled(pulled))
 }

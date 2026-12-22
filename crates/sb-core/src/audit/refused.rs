@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{AuditError, PinnedDirs, read_root_json, write_json_at};
+use crate::turn::request::replace_passages;
 use crate::turn::{Change, Refusal, WriteRequest};
 use crate::vault::revision;
 
@@ -78,10 +79,19 @@ impl RefusedFix {
             .changes
             .iter()
             .filter_map(|change| match change {
-                Change::Put { path, text, .. } => {
+                Change::Put { path, .. } | Change::Replace { path, .. } => {
                     let old = current(path);
+                    let text = match change {
+                        Change::Put { text, .. } => text.clone(),
+                        // Passages that do not stand there would have replaced nothing.
+                        Change::Replace { passages, .. } => {
+                            let old = old.clone().unwrap_or_default();
+                            replace_passages(&old, passages).unwrap_or(old)
+                        }
+                        _ => String::new(),
+                    };
                     let mut left = digests(old.as_deref().unwrap_or_default());
-                    for (line, n) in digests(text) {
+                    for (line, n) in digests(&text) {
                         if let Some(count) = left.get_mut(&line) {
                             *count = count.saturating_sub(n);
                         }

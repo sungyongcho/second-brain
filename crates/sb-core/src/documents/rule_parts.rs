@@ -52,6 +52,58 @@ pub(crate) fn listed<'a>(parent: &str, header: &'a Value) -> Parts<'a> {
     list
 }
 
+/// The roles of the documents a rule part serves, as its `roles` property names them.
+#[derive(Default)]
+pub(crate) struct Serves {
+    /// None when the part serves every document, as one without the property does. So does one
+    /// whose property is wrong: a mistake there must not hide a rule.
+    pub roles: Option<Vec<Role>>,
+    pub problems: Vec<Problem>,
+}
+
+impl Serves {
+    pub fn applies_to(&self, role: Role) -> bool {
+        self.roles
+            .as_ref()
+            .is_none_or(|roles| roles.contains(&role))
+    }
+}
+
+pub(crate) fn serves(path: &str, header: &Value) -> Serves {
+    let mut found = Serves::default();
+    let Some(value) = header.get("roles") else {
+        return found;
+    };
+    let invalid = |detail: String| Problem::new(Code::FieldInvalid, path, detail).field("roles");
+    if part_location(path).is_none() {
+        found.problems.push(invalid(
+            "only a rule part names the roles it serves; a rule file serves every document it \
+             applies to"
+                .into(),
+        ));
+        return found;
+    }
+    let names: Vec<&str> = Role::ALL.iter().map(|role| role.as_str()).collect();
+    let roles: Option<Vec<Role>> = match value {
+        Value::Seq(items) if !items.is_empty() => items
+            .iter()
+            .map(|item| {
+                let name = item.as_str()?;
+                Role::ALL.into_iter().find(|role| role.as_str() == name)
+            })
+            .collect(),
+        _ => None,
+    };
+    match roles {
+        Some(roles) => found.roles = Some(roles),
+        None => found.problems.push(invalid(format!(
+            "roles must list one or more of {}",
+            names.join(", ")
+        ))),
+    }
+    found
+}
+
 /// Compare declarations with the proposed inventory, including parts that failed to parse.
 pub(super) fn membership_problems(corpus: &Corpus) -> Vec<Problem> {
     let mut found = Vec::new();

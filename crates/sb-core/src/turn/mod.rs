@@ -44,9 +44,10 @@ use self::publish::{FileMode, Obstacle, Placed, Publisher, hold_undone, obstacle
 pub use self::publish::{HELD_DIR, held_saves};
 pub use self::recover::RecoveryReport;
 use self::recover::{Settling, align_index, settle};
+use self::request::replace_passages;
 pub use self::request::{
     Advisory, Approval, ApprovedVia, Change, CommittedReceipt, HeldSave, InvalidRequest, Outcome,
-    Refusal, RefusalCode, Rewritten, TRAILER_KEYS, WriteRequest, acknowledgement_trailers,
+    Passage, Refusal, RefusalCode, Rewritten, TRAILER_KEYS, WriteRequest, acknowledgement_trailers,
     commit_trailers,
 };
 use crate::config::{Config, ConfigError};
@@ -556,8 +557,9 @@ impl Core {
         let mut specs = Vec::new();
         for (path, (before, after)) in &changes {
             if !named.contains(path) {
-                specs.extend(before.iter().chain(after.iter()).map(|e| e.oid.clone()));
+                specs.extend(before.iter().map(|e| e.oid.clone()));
             }
+            specs.extend(after.iter().map(|e| e.oid.clone()));
         }
         let blobs: BTreeMap<String, Vec<u8>> = specs
             .iter()
@@ -591,6 +593,11 @@ impl Core {
             input_digest: digest.to_owned(),
             commit_sha: commit.to_owned(),
             changed_paths: changes.keys().cloned().collect(),
+            revisions: changes
+                .iter()
+                .filter(|(path, (_, after))| named.contains(*path) && after.is_some())
+                .map(|(path, (_, after))| (path.clone(), rev(after)))
+                .collect(),
             advisories: stored.advisories,
             split_hints: stored.split_hints,
             information: stored.information,
@@ -744,6 +751,55 @@ impl Core {
         }))
     }
 
+    /// The request with each replaced passage as the whole text it leaves, so that every later step
+    /// judges, gates and commits it like any other write. The revisions are already checked: the
+    /// text at `HEAD` is the one the caller read.
+    fn with_whole_texts(
+        &self,
+        request: &WriteRequest,
+        snap: &Snapshot,
+    ) -> Result<Result<WriteRequest, Refusal>, CoreError> {
+        let mut whole = request.clone();
+        let mut faults = Vec::new();
+        for change in &mut whole.changes {
+            let Change::Replace {
+                path,
+                revision,
+                passages,
+            } = change
+            else {
+                continue;
+            };
+            let bytes = self.repo.blob_at(&snap.head, path)?.unwrap_or_default();
+            let done = match String::from_utf8(bytes) {
+                Ok(text) => replace_passages(&text, passages),
+                Err(_) => Err(vec!["the document is not UTF-8 text".to_owned()]),
+            };
+            match done {
+                Ok(text) => {
+                    *change = Change::Put {
+                        path: std::mem::take(path),
+                        revision: Some(std::mem::take(revision)),
+                        text,
+                    };
+                }
+                Err(found) => faults.push((path.clone(), found)),
+            }
+        }
+        if faults.is_empty() {
+            return Ok(Ok(whole));
+        }
+        let detail: Vec<String> = faults
+            .iter()
+            .map(|(path, found)| format!("{path}: {}", found.join("; ")))
+            .collect();
+        Ok(Err(Refusal::new(
+            RefusalCode::PassageMismatch,
+            detail.join("; "),
+        )
+        .paths(faults.into_iter().map(|(path, _)| path))))
+    }
+
     /// Step 5: the caller's changes with every link to a moved or retired document rewritten.
     fn compose(&self, request: &WriteRequest, snap: &Snapshot) -> Result<Composed, CoreError> {
         let mut moves = BTreeMap::new();
@@ -797,6 +853,7 @@ impl Core {
                     modes.insert(path.clone(), mode_of(path));
                     changes.push((path.clone(), Some(text.into_bytes())));
                 }
+                Change::Replace { .. } => unreachable!("a passage became its whole text"),
                 Change::Delete { path, .. } => changes.push((path.clone(), None)),
                 Change::Move { path, to, .. } => {
                     let data = self.repo.blob_at(&snap.head, path)?.unwrap_or_default();
@@ -1016,6 +1073,11 @@ impl Core {
             refusal.current = current;
             return Ok(Err(refusal));
         }
+
+        let request = &match self.with_whole_texts(request, &snap)? {
+            Ok(request) => request,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
 
         // Step 5: inbound link rewrites.
         let composed = self.compose(request, &snap)?;
@@ -1705,6 +1767,13 @@ impl Core {
             .into_iter()
             .collect();
         self.count_writes(&entries, &composed.moves);
+        let named: BTreeSet<String> = request.paths().into_iter().collect();
+        let revisions = composed
+            .changes
+            .iter()
+            .filter(|(path, _)| named.contains(path))
+            .filter_map(|(path, data)| Some((path.clone(), revision(data.as_ref()?))))
+            .collect();
 
         Ok(Turned::Outcome(Outcome::Committed(CommittedReceipt {
             status: "committed",
@@ -1712,6 +1781,7 @@ impl Core {
             input_digest: digest,
             commit_sha: commit,
             changed_paths,
+            revisions,
             advisories,
             split_hints: Vec::new(),
             information: verdict.size.information,

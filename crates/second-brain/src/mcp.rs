@@ -69,6 +69,13 @@ pub struct Tool {
     pub call: fn(&Ctx, &Map<String, Json>) -> Result<Output, Failure>,
 }
 
+impl Tool {
+    /// Whether the tool changes nothing in the Vault: every tool the read-only profile serves.
+    pub fn reads(&self) -> bool {
+        self.profiles.contains(&Profile::ReadOnly)
+    }
+}
+
 /// The registry.
 pub const TOOLS: &[Tool] = &[
     Tool {
@@ -101,7 +108,7 @@ pub const TOOLS: &[Tool] = &[
         name: "pull_note",
         description: "Stage-2 reader: a whole document (up to 64 KiB, with revision, committed \
                       flag and links), one section by breadcrumb, or a 1-based inclusive line \
-                      span. map:true returns just the navigation map (optionally of a line span); \
+                      span; `note` says when a document ends before the span does. map:true returns just the navigation map (optionally of a line span); \
                       use as_of on a whole-note map for dated claims from that note only. Long full pulls \
                       also carry a map. Pass path or pulls for a batch sharing a 64 KiB text budget; \
                       include_rules adds the applicable Vault rules. Pass the revision from \
@@ -116,14 +123,15 @@ pub const TOOLS: &[Tool] = &[
         name: "context",
         description: "Without owner: the owners, pending proposals and open followups. With \
                       owner (Projects/<p>, a project slug, or System): its hub, running slices, \
-                      open plans, recent logs and health summary.",
+                      open plans and health summary, and by path and title its notes, newest \
+                      logs and deployments. Pull the ones that matter.",
         profiles: READS,
         schema: owner_schema,
         call: call_context,
     },
     Tool {
         name: "rules",
-        description: "Role cards and ordered rule paths for one or more documents. Each rule file is followed by its listed parts. The shared files object includes each path once. Known revisions are marked omitted.",
+        description: "Role cards and ordered rule paths for one or more documents. Each rule file is followed by its listed parts; left_out names the parts that serve other document roles. The shared files object includes each path once. Known revisions are marked omitted.",
         profiles: READS,
         schema: rules_schema,
         call: call_rules,
@@ -158,10 +166,12 @@ pub const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "write",
-        description: "Atomically judge and commit a change set (put, move, delete) built on the \
-                      revisions you read; updates the index synchronously and returns the receipt \
-                      with role-specific size advisories and information. Refuses approval_required for rule changes, \
-                      written-log changes, evidence loss and deletions: use propose for those.",
+        description: "Atomically judge and commit a change set (put, replace, move, delete) built on \
+                      the revisions you read. To change part of a document use replace: it takes \
+                      the exact passage and its new text, not the whole document. Updates the index \
+                      and returns the receipt with the new `revisions` and size advisories. \
+                      Refuses approval_required for rule changes, written-log changes, evidence \
+                      loss and deletions: use propose for those.",
         profiles: FULL,
         schema: request_schema,
         call: call_write,
@@ -310,7 +320,7 @@ fn pull_schema() -> Json {
             shape(&["path", "revision", "section"], &["path", "section"]),
             shape(
                 &["path", "revision", "map", "start_line", "end_line"],
-                &["path", "start_line", "end_line"]
+                &["path", "start_line"]
             )
         ]
     });
@@ -427,6 +437,31 @@ fn request_schema() -> Json {
                             "text": {"type": "string"}
                         },
                         "required": ["kind", "path", "revision", "text"],
+                        "additionalProperties": false
+                    },
+                    {
+                        "type": "object",
+                        "properties": {
+                            "kind": {"const": "replace"},
+                            "path": path,
+                            "revision": revision,
+                            "passages": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": sb_core::turn::request::MAX_PASSAGES,
+                                "description": "Changes part of a document without sending the rest of it.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "old": {"type": "string", "minLength": 1, "description": "Copied exactly from the document at that revision, where it stands once."},
+                                        "new": {"type": "string"}
+                                    },
+                                    "required": ["old", "new"],
+                                    "additionalProperties": false
+                                }
+                            }
+                        },
+                        "required": ["kind", "path", "revision", "passages"],
                         "additionalProperties": false
                     },
                     {
@@ -610,11 +645,6 @@ fn batch_pull_request(value: &Json, index: usize) -> Result<PullRequest, Failure
         ) {
             return Err(invalid(format!("unknown argument pulls[{index}].{key}")));
         }
-    }
-    if args.contains_key("start_line") != args.contains_key("end_line") {
-        return Err(invalid(format!(
-            "pulls[{index}]: start_line and end_line must be passed together"
-        )));
     }
     pull_request(args).map_err(|e| {
         if e.code == "invalid_request" {
@@ -874,11 +904,16 @@ impl Server {
             .tools
             .iter()
             .map(|t| {
-                json!({
+                let mut listed = json!({
                     "name": t.name,
                     "description": t.description,
                     "inputSchema": (t.schema)(),
-                })
+                });
+                // Clients that ask before a tool with effects need not ask before a read.
+                if t.reads() {
+                    listed["annotations"] = json!({"readOnlyHint": true, "openWorldHint": false});
+                }
+                listed
             })
             .collect();
         json!({ "tools": tools })

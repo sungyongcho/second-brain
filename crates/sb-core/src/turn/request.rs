@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
-pub use crate::digest::Change;
+pub use crate::digest::{Change, Passage};
 use crate::digest::{ChangeRequest, input_digest};
 use crate::documents::time::parse_date;
 use crate::documents::{ApprovalKind, Problem};
@@ -29,6 +29,8 @@ pub const MAX_SOURCES: usize = 32;
 pub const MAX_SOURCE_CHARS: usize = 1_000;
 /// The most changes in one request.
 pub const MAX_CHANGES: usize = 100;
+/// The most passages one change replaces.
+pub const MAX_PASSAGES: usize = 50;
 
 /// A write (or propose) request.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -56,9 +58,10 @@ impl Change {
     /// The path the change names first (`path`).
     pub fn path(&self) -> &str {
         match self {
-            Change::Put { path, .. } | Change::Delete { path, .. } | Change::Move { path, .. } => {
-                path
-            }
+            Change::Put { path, .. }
+            | Change::Replace { path, .. }
+            | Change::Delete { path, .. }
+            | Change::Move { path, .. } => path,
         }
     }
 
@@ -74,9 +77,79 @@ impl Change {
     pub fn revision(&self) -> Option<&str> {
         match self {
             Change::Put { revision, .. } => revision.as_deref(),
-            Change::Delete { revision, .. } | Change::Move { revision, .. } => Some(revision),
+            Change::Replace { revision, .. }
+            | Change::Delete { revision, .. }
+            | Change::Move { revision, .. } => Some(revision),
         }
     }
+}
+
+/// `text` with each passage replaced, or what is wrong with the passages: one that stands
+/// nowhere or more than once in `text`, or two that overlap. Every passage is looked for in the
+/// text as it was read, so their order does not matter.
+pub fn replace_passages(text: &str, passages: &[Passage]) -> Result<String, Vec<String>> {
+    let line_of = |at: usize| text[..at].matches('\n').count() + 1;
+    let mut faults = Vec::new();
+    let mut places: Vec<(usize, usize, &str)> = Vec::new();
+    for (i, passage) in passages.iter().enumerate() {
+        let old = passage.old.as_str();
+        // Overlapping occurrences count: `aa` stands twice in `aaa`.
+        let mut found = Vec::new();
+        let mut from = 0;
+        while let Some(at) = text[from..].find(old).map(|at| from + at) {
+            found.push(at);
+            from = at + text[at..].chars().next().map_or(1, char::len_utf8);
+        }
+        let head: String = old.chars().take(60).collect();
+        let shown = crate::wording::quoted(&head);
+        let more = if head.len() < old.len() { "…" } else { "" };
+        match found[..] {
+            [at] => places.push((at, at + old.len(), &passage.new)),
+            [] => {
+                let line = old.lines().find(|l| !l.trim().is_empty()).unwrap_or(old);
+                let near = text.lines().position(|l| l.contains(line.trim()));
+                let near = near.map_or(String::new(), |n| {
+                    format!(
+                        "; its first line stands on line {}, so compare what follows",
+                        n + 1
+                    )
+                });
+                faults.push(format!(
+                    "passage {} ({shown}{more}) stands nowhere{near}",
+                    i + 1
+                ));
+            }
+            _ => {
+                let lines: Vec<String> = found
+                    .iter()
+                    .take(5)
+                    .map(|at| line_of(*at).to_string())
+                    .collect();
+                faults.push(format!(
+                    "passage {} ({shown}{more}) stands {} times, on lines {}",
+                    i + 1,
+                    found.len(),
+                    lines.join(", ")
+                ));
+            }
+        }
+    }
+    places.sort_unstable();
+    if places.windows(2).any(|w| w[1].0 < w[0].1) {
+        faults.push("two passages overlap; send them as one".to_owned());
+    }
+    if !faults.is_empty() {
+        return Err(faults);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (from, to, new) in places {
+        out.push_str(&text[done..from]);
+        out.push_str(new);
+        done = to;
+    }
+    out.push_str(&text[done..]);
+    Ok(out)
 }
 
 fn hex64(text: &str) -> bool {
@@ -146,7 +219,7 @@ impl WriteRequest {
         let removed: BTreeSet<&str> = self
             .changes
             .iter()
-            .filter(|c| !matches!(c, Change::Put { .. }))
+            .filter(|c| !matches!(c, Change::Put { .. } | Change::Replace { .. }))
             .map(Change::path)
             .collect();
         for change in &self.changes {
@@ -181,6 +254,25 @@ impl WriteRequest {
                 }
                 Change::Put { text, .. } if text.contains('\0') => {
                     return Err(bad("a body holds NUL"));
+                }
+                Change::Replace { path, passages, .. } => {
+                    if passages.is_empty() || passages.len() > MAX_PASSAGES {
+                        return Err(bad(format!(
+                            "a replacement in {path} holds 1 to {MAX_PASSAGES} passages"
+                        )));
+                    }
+                    if passages.iter().any(|p| p.old.is_empty()) {
+                        return Err(bad(format!(
+                            "a passage of {path} is empty: `old` holds the text to replace, copied \
+                             from the document"
+                        )));
+                    }
+                    if passages.iter().any(|p| p.old == p.new) {
+                        return Err(bad(format!("a passage of {path} replaces itself")));
+                    }
+                    if passages.iter().any(|p| p.new.contains('\0')) {
+                        return Err(bad("a body holds NUL"));
+                    }
                 }
                 _ => {}
             }
@@ -227,6 +319,7 @@ pub enum RefusalCode {
     RequestConflict,
     Busy,
     LinkUnrewritable,
+    PassageMismatch,
     SourceNotFound,
     AmbiguousSection,
     Unreadable,
@@ -236,7 +329,7 @@ pub enum RefusalCode {
 }
 
 impl RefusalCode {
-    pub const ALL: [RefusalCode; 14] = [
+    pub const ALL: [RefusalCode; 15] = [
         RefusalCode::Stale,
         RefusalCode::ManualEdit,
         RefusalCode::Judged,
@@ -245,6 +338,7 @@ impl RefusalCode {
         RefusalCode::RequestConflict,
         RefusalCode::Busy,
         RefusalCode::LinkUnrewritable,
+        RefusalCode::PassageMismatch,
         RefusalCode::SourceNotFound,
         RefusalCode::AmbiguousSection,
         RefusalCode::Unreadable,
@@ -263,6 +357,7 @@ impl RefusalCode {
             RefusalCode::RequestConflict => "request_conflict",
             RefusalCode::Busy => "busy",
             RefusalCode::LinkUnrewritable => "link_unrewritable",
+            RefusalCode::PassageMismatch => "passage_mismatch",
             RefusalCode::SourceNotFound => "source_not_found",
             RefusalCode::AmbiguousSection => "ambiguous_section",
             RefusalCode::Unreadable => "unreadable",
@@ -300,6 +395,10 @@ impl RefusalCode {
             }
             RefusalCode::LinkUnrewritable => {
                 "Write each named link on one line without an escape, then send the change again."
+            }
+            RefusalCode::PassageMismatch => {
+                "Nothing was written. Pull the lines you mean at this revision and copy each \
+                 passage exactly as it stands, with enough text around it to stand once."
             }
             RefusalCode::SourceNotFound => "Use search_vault to locate the document.",
             RefusalCode::AmbiguousSection => {
@@ -460,6 +559,8 @@ pub struct CommittedReceipt {
     pub input_digest: String,
     pub commit_sha: String,
     pub changed_paths: Vec<String>,
+    /// The new revision of each document the request wrote: what its next change builds on.
+    pub revisions: BTreeMap<String, String>,
     pub advisories: Vec<Advisory>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub split_hints: Vec<crate::organize::SplitPlan>,
@@ -723,7 +824,7 @@ mod tests {
         ));
         let keys: BTreeSet<&str> = t.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, TRAILER_KEYS.into_iter().collect());
-        assert_eq!(RefusalCode::ALL.len(), 14);
+        assert_eq!(RefusalCode::ALL.len(), 15);
         // The acknowledging trailers close the message, and read back from it.
         assert_eq!(
             t[t.len() - 2..],

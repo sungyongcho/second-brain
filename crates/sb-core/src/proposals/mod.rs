@@ -457,7 +457,7 @@ pub(crate) fn manifest_of(
         let path = change.path();
         let held = before_of(path);
         let entry = match change {
-            Change::Put { text, .. } => {
+            Change::Put { .. } | Change::Replace { .. } => {
                 let written = after_of(path);
                 ExplicitChange {
                     kind: "put".into(),
@@ -468,7 +468,8 @@ pub(crate) fn manifest_of(
                     before_text: held.map(|b| lossy(b)),
                     after_revision: written.map(|b| revision(b)),
                     after_text: written.map(|b| lossy(b)),
-                    blanked: crate::documents::text::blank_payload(text)
+                    blanked: written
+                        .is_some_and(|b| crate::documents::text::blank_payload(&lossy(b)))
                         && held.is_some_and(|b| !lossy(b).trim().is_empty()),
                 }
             }

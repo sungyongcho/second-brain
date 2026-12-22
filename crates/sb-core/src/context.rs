@@ -4,10 +4,11 @@
 //! running slices and note count, the pending proposals, the open followups of the session and
 //! in total, and how current the index is.
 //!
-//! With an owner: its hub, running slices, open plans in `TODO.md` order, knowledge notes, the
-//! most recent logs (at most `context_max_logs` of them and `context_max_bytes` of JSON, with
-//! `logs_truncated` set when any was left out), the deployments that link into the owner, and a
-//! summary of its persisted health.
+//! With an owner: its hub, running slices, open plans in `TODO.md` order, and by path and title its
+//! notes, its most recent logs (at most `context_max_logs`) and the deployments that link into it,
+//! with a summary of its persisted health. It names what there is and leaves the reading to
+//! `pull_note`. The answer holds at most `context_max_bytes` of JSON: past it notes are left out,
+//! the last by path first. `logs_truncated` and `notes_truncated` say when any was left out.
 //!
 //! `index_only` reads `search.sqlite` and `state.sqlite` read-only and nothing else: no Git
 //! call, no stat walk, no writer lock (the `hook session-start` path).
@@ -69,6 +70,22 @@ pub struct NoteRef {
     pub summary: String,
 }
 
+/// A document an owner's context names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Named {
+    pub path: String,
+    pub title: String,
+}
+
+impl From<NoteRef> for Named {
+    fn from(note: NoteRef) -> Named {
+        Named {
+            path: note.path,
+            title: note.title,
+        }
+    }
+}
+
 /// The owner's hub.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Hub {
@@ -108,15 +125,6 @@ pub struct OpenPlan {
     pub slices: Vec<PlanSlice>,
 }
 
-/// A recent log, with its indexed text.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct RecentLog {
-    pub path: String,
-    pub title: String,
-    pub summary: String,
-    pub text: String,
-}
-
 /// `context` of one owner.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct OwnerContext {
@@ -124,11 +132,14 @@ pub struct OwnerContext {
     pub hub: Hub,
     pub running_slices: Vec<RunningSlice>,
     pub plans: Vec<OpenPlan>,
-    pub notes: Vec<NoteRef>,
-    pub logs: Vec<RecentLog>,
+    pub notes: Vec<Named>,
+    pub notes_total: usize,
+    pub notes_truncated: bool,
+    /// The newest first.
+    pub logs: Vec<Named>,
     pub logs_total: usize,
     pub logs_truncated: bool,
-    pub deployments: Vec<NoteRef>,
+    pub deployments: Vec<Named>,
     pub health: HealthSummary,
     pub open_followups: FollowupCounts,
     #[serde(flatten)]
@@ -223,22 +234,41 @@ pub fn answer(
          WHERE path >= ?1 AND path < ?2 AND +scope = ?3 AND +role = 'note' ORDER BY path",
         [&lo, &hi, &base.owner],
     )?;
-    let (logs, logs_total, logs_truncated) = logs(search, base.logs, settings)?;
-    let deployments = deployments(search, &base.owner, &base.hub.path)?;
-    Ok(Context::Owner(Box::new(OwnerContext {
+    let named = |refs: Vec<NoteRef>| refs.into_iter().map(Named::from).collect::<Vec<_>>();
+    let logs_total = base.logs.len();
+    let mut logs = named(base.logs);
+    logs.truncate(settings.context_max_logs as usize);
+    let deployments = named(deployments(search, &base.owner, &base.hub.path)?);
+    let mut answer = OwnerContext {
         owner: base.owner,
         hub: base.hub,
         running_slices: base.running_slices,
         plans: base.plans,
-        notes,
+        notes: Vec::new(),
+        notes_total: notes.len(),
+        notes_truncated: false,
+        logs_truncated: logs.len() < logs_total,
         logs,
         logs_total,
-        logs_truncated,
         deployments,
         health: base.health,
         open_followups: base.open_followups,
         index: base.index,
-    })))
+    };
+    let mut bytes = json_len(&answer);
+    for note in named(notes) {
+        bytes += json_len(&note) + 1;
+        if bytes > settings.context_max_bytes as usize {
+            break;
+        }
+        answer.notes.push(note);
+    }
+    answer.notes_truncated = answer.notes.len() < answer.notes_total;
+    Ok(Context::Owner(Box::new(answer)))
+}
+
+fn json_len(value: &impl Serialize) -> usize {
+    serde_json::to_string(value).map_or(0, |text| text.len())
 }
 
 /// Owner context for `hook session-start`, with up to the smaller of `max_logs` and
@@ -507,43 +537,6 @@ fn plans(
             ordered,
         })
         .collect())
-}
-
-/// The newest logs (by their dated name) that fit both caps.
-fn logs(
-    search: &Connection,
-    all: Vec<NoteRef>,
-    settings: &Settings,
-) -> Result<(Vec<RecentLog>, usize, bool), QueryError> {
-    let total = all.len();
-    let mut text_of = search.prepare(
-        "SELECT c.text FROM chunks c JOIN notes n ON n.id = c.note_id WHERE n.path = ?1 \
-         ORDER BY c.ord",
-    )?;
-    let mut kept = Vec::new();
-    let mut bytes = 0usize;
-    for log in all {
-        if kept.len() >= settings.context_max_logs as usize {
-            break;
-        }
-        let parts: Vec<String> = text_of
-            .query_map([&log.path], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        let entry = RecentLog {
-            path: log.path,
-            title: log.title,
-            summary: log.summary,
-            text: parts.join("\n\n"),
-        };
-        let size = serde_json::to_string(&entry).map(|s| s.len()).unwrap_or(0);
-        if bytes + size > settings.context_max_bytes as usize {
-            break;
-        }
-        bytes += size;
-        kept.push(entry);
-    }
-    let truncated = kept.len() < total;
-    Ok((kept, total, truncated))
 }
 
 fn deployments(search: &Connection, owner: &str, hub: &str) -> Result<Vec<NoteRef>, QueryError> {

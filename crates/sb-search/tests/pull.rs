@@ -190,7 +190,7 @@ fn line_spans_are_one_based_and_inclusive() {
         "Short definitions of search terms used across the Vault."
     );
     assert_eq!((p.mode, p.start_line, p.end_line), ("lines", 3, 3));
-    for lines in [(0, 1), (4, 3), (1, 15)] {
+    for lines in [(0, 1), (4, 3), (15, 16)] {
         let err = pull_note(
             &fx.options(),
             &PullRequest {
@@ -543,6 +543,39 @@ fn batch_size_is_bounded() {
     );
 }
 
+/// Links come from the index, the text from the disk: when a writer holds the index back, the
+/// answer says that they may differ.
+#[test]
+fn a_pull_flags_links_older_than_its_text() {
+    let fx = Fx::new(&[]);
+    let pull = || match pull_note(&fx.options(), &path(GLOSSARY)).unwrap() {
+        PullOutcome::Pulled(p) => p,
+        PullOutcome::Refused(r) => panic!("refused: {r:?}"),
+    };
+    assert!(!pull().links_stale);
+    let common = fx.core().repo().common_dir().to_owned();
+    let lock = sb_core::lock::WriterLock::acquire(&common, std::time::Duration::from_secs(1));
+    let text = std::fs::read_to_string(fx.root().join(GLOSSARY)).unwrap();
+    fx.edit(GLOSSARY, &format!("{text}\nRun as in [[{DEPLOYMENT}]].\n"));
+    let stale = pull();
+    assert!(stale.links_stale && stale.text.contains("Run as in [["));
+    assert!(
+        !stale
+            .outbound_links
+            .unwrap()
+            .contains(&DEPLOYMENT.to_owned())
+    );
+    drop(lock);
+    let fresh = pull();
+    assert!(!fresh.links_stale);
+    assert!(
+        fresh
+            .outbound_links
+            .unwrap()
+            .contains(&DEPLOYMENT.to_owned())
+    );
+}
+
 #[test]
 fn batch_reports_committed_for_judge_rejected_notes() {
     let broken = "---\nstate: [unclosed\n---\n# Broken Note\n\nCommitted despite bad YAML.\n";
@@ -555,7 +588,7 @@ fn batch_reports_committed_for_judge_rejected_notes() {
 }
 
 #[test]
-fn batch_turns_past_eof_and_unreadable_siblings_into_item_refusals() {
+fn batch_answers_what_exists_and_turns_the_rest_into_item_refusals() {
     let fx = Fx::new(&[]);
     let batch = pull_notes(
         &fx.options(),
@@ -565,22 +598,35 @@ fn batch_turns_past_eof_and_unreadable_siblings_into_item_refusals() {
                 lines: Some((1, 10_000)),
                 ..path(REPEATED)
             },
+            PullRequest {
+                lines: Some((9_000, 10_000)),
+                ..path(REPEATED)
+            },
         ],
     )
     .unwrap();
     assert!(matches!(&batch.results[0], PullBatchItem::Ok(_)));
-    let outside = match &batch.results[1] {
+    let whole = std::fs::read_to_string(fx.root().join(REPEATED)).unwrap();
+    let total = whole.lines().count();
+    let PullBatchItem::Ok(all) = &batch.results[1] else {
+        panic!("not pulled: {:?}", batch.results[1]);
+    };
+    assert_eq!((all.start_line, all.end_line), (1, total));
+    assert_eq!(all.text.trim_end(), whole.trim_end());
+    assert_eq!(
+        all.note.as_deref(),
+        Some(&*format!(
+            "{REPEATED} ends at line {total}, before the line 10000 asked for."
+        ))
+    );
+    let outside = match &batch.results[2] {
         PullBatchItem::Refused(r) => r,
         other => panic!("not refused: {other:?}"),
     };
     assert_eq!(outside.code, "lines_out_of_range");
-    let total = std::fs::read_to_string(fx.root().join(REPEATED))
-        .unwrap()
-        .lines()
-        .count();
     assert_eq!(
         outside.detail,
-        format!("lines 1:10000 are outside 1:{total} of {REPEATED}")
+        format!("lines 9000:10000 are outside 1:{total} of {REPEATED}")
     );
     assert_eq!(
         outside.next_step,

@@ -113,6 +113,7 @@ pub(crate) fn card_for(role: Role, path: &str, limits: SizeLimits) -> String {
     }
     if role == Role::Rules {
         lines.push("- A rule file may continue in the parts it lists. Use `parts` for the full Vault paths in reading order. Each part belongs to one rule file and cannot list parts of its own.".into());
+        lines.push("- A part may name in `roles` the document roles it serves, such as `[plan, slice]`: `rules` then leaves it out of the answer for any other document and names it there. Without `roles` a part serves every document its rule file applies to.".into());
         if let Some((parent, _)) = super::path::part_location(path) {
             lines.push(format!("This part must be listed by `{parent}`."));
         } else if path.ends_with(".md") {

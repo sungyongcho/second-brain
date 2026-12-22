@@ -651,12 +651,71 @@ fn the_full_profile_serves_eleven_tools_and_round_trips_writes() {
             "refused stale"
         ]
     );
-    // The read-only profile lists eight tools.
-    let (responses, _) = env.mcp(
-        &["--profile", "read-only"],
-        &[rpc(1, "tools/list", json!({}))],
+    // The read-only profile lists eight tools, and each says that it only reads, so a client that
+    // asks before a tool with effects need not ask for it. The writing tools claim nothing.
+    let listed = |args: &[&str]| -> Vec<Value> {
+        let (responses, _) = env.mcp(args, &[rpc(1, "tools/list", json!({}))]);
+        responses[0]["result"]["tools"].as_array().unwrap().clone()
+    };
+    let read_only = |tool: &Value| tool["annotations"]["readOnlyHint"] == true;
+    let reads = listed(&["--profile", "read-only"]);
+    assert_eq!(reads.len(), 8);
+    assert!(reads.iter().all(read_only));
+    let writes: Vec<Value> = listed(&[]).into_iter().filter(|t| !read_only(t)).collect();
+    let names: Vec<&str> = writes.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(names, ["write", "propose", "withdraw"]);
+    assert!(writes.iter().all(|t| t.get("annotations").is_none()));
+}
+
+/// A request of the wrong shape hears what is wrong with it, and a small slip is no refusal.
+#[test]
+fn a_pull_answers_or_says_what_is_wrong() {
+    let env = Env::indexed();
+    let path = "Notes/search-glossary.md";
+    let total = std::fs::read_to_string(env.root().join(path))
+        .unwrap()
+        .lines()
+        .count();
+    let ask = |arguments: Value| {
+        let (responses, _) = env.mcp(&[], &[call(1, "pull_note", arguments)]);
+        payload(&responses[0])
+    };
+    let (all, err) = ask(json!({"path": path, "start_line": 1, "end_line": 9000}));
+    assert!(!err && all["end_line"] == total, "{all}");
+    assert!(
+        all["note"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("ends at line {total}"))
     );
-    assert_eq!(responses[0]["result"]["tools"].as_array().unwrap().len(), 8);
+    let (one, err) = ask(json!({"pulls": [{"path": path, "start_line": 1}]}));
+    assert!(!err && one["results"][0]["end_line"] == 1, "{one}");
+    for (arguments, says) in [
+        (
+            json!({"path": path, "end_line": 3}),
+            "start_line is required",
+        ),
+        (
+            json!({"path": path, "section": "Terms", "start_line": 1}),
+            "path, section, start_line, which do not go together",
+        ),
+        (
+            json!({"pulls": [{"path": path, "end_line": 3}]}),
+            "pulls[0].start_line is required",
+        ),
+        (
+            json!({"path": path, "lines": "1:3"}),
+            "unknown argument lines",
+        ),
+    ] {
+        let (wrong, err) = ask(arguments.clone());
+        assert!(
+            err && wrong["code"] == "invalid_request",
+            "{arguments}: {wrong}"
+        );
+        let detail = wrong["detail"].as_str().unwrap();
+        assert!(detail.contains(says), "{arguments}: {detail}");
+    }
 }
 
 #[test]
@@ -892,6 +951,22 @@ fn writes_and_proposals_judge_rule_parts_as_one_change_set() {
             "lead",
             vec![put_parent(&[part]), put_part("# Format\n")],
             "lead_missing",
+        ),
+        (
+            "roles",
+            vec![
+                put_parent(&[part]),
+                put_part(&format!("---\nroles: [logs]\n---\n{body}")),
+            ],
+            "field_invalid",
+        ),
+        (
+            "roles-of-a-parent",
+            vec![
+                json!({"kind":"put","path":parent,"revision":env.rev(parent),
+                "text":"---\nroles: [log]\n---\n# Shared\n\nVault rules.\n"}),
+            ],
+            "field_invalid",
         ),
     ] {
         let request = json!({"request_id": id, "reason":"Split shared rules", "changes":changes});

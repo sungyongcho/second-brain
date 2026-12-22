@@ -121,6 +121,28 @@ request again does not help. Only what concerns the whole Vault is left unfinish
 disk or a lock on the Git index. An explicit `recover` also drops ledger rows a deleted
 branch left behind, and a resend of such a request applies again as a new write.
 
+A change set holds changes of four kinds. `put` writes a whole document, `move` renames one, `delete`
+removes one, and `replace` changes part of one without sending the rest:
+
+```json
+{
+  "request_id": "shelf-count",
+  "reason": "The shelf holds 225 parts, not 223",
+  "changes": [{
+    "kind": "replace",
+    "path": "Notes/shelf.md",
+    "revision": "<the revision you read>",
+    "passages": [{"old": "holds 223 parts", "new": "holds 225 parts"}]
+  }]
+}
+```
+
+Each `old` is copied from the document at that revision and must stand in it exactly once. A passage
+that is missing, stands twice or overlaps another refuses `passage_mismatch` with the line numbers,
+and an older revision refuses `stale`; nothing is written. A replacement is judged, gated and shown
+to the owner as the whole document it leaves. The receipt gives the new revision of each written
+document in `revisions`, so that the next change needs no read.
+
 A **held save** is text Core wrote that its path does not hold. The receipt (also a replay's) lists
 it in `held_saves`, `health` reports it as an error, and the bytes stand under
 `.git/second-brain-held/`. There are three causes:
@@ -232,6 +254,16 @@ A required file can be `missing` or `unreadable` (with detail). An absent option
 owner rule does not appear in the list. Each rule file is followed immediately by its
 listed parts in reading order, even when the parent revision is known. The shared
 `files` object includes each part on first encounter with its own status and revision.
+A part can name the document roles it serves (see [governance.md](governance.md)): one that serves
+none of the asked documents is not sent, and `left_out` names it.
+
+## Context
+
+`context <owner>` names an owner's working set: its hub, running slices and open plans, and by path
+and title its notes, its newest logs (`context_max_logs`) and the deployments that link into it,
+with the first health findings. It sends no text of a note or a log: `pull` reads the one that
+matters. The answer stays within `context_max_bytes` of JSON; notes that do not fit are left out and
+`notes_truncated` says so beside `notes_total`. Without an owner it lists the owners.
 
 ## History
 
@@ -590,7 +622,9 @@ names the words found nowhere (`absent`). `unindexed` names documents the search
 such as a note whose frontmatter broke; `health` says what is wrong with them.
 
 `pull` (alias `read`) returns a whole document, one section or a
-line span from disk, and refuses with `stale`, `ambiguous_section`, `section_not_found` or
+line span from disk. A span that runs past the end returns the lines there are, and `note` says where
+the document ends. `links_stale: true` marks links that come from an index older than the text. It
+refuses with `stale`, `ambiguous_section`, `section_not_found` or
 `source_not_found` (with up to three candidate paths) instead of guessing. A whole document
 longer than 64 KiB is cut after its last whole line within the bound (`truncated: true`) and
 `end_line` names that line, so `--lines <end_line + 1>:<last>` continues it. When the first line

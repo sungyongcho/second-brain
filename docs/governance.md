@@ -31,7 +31,15 @@ Use `principal/` for `PRINCIPAL.md`, `System/rules/projects/` for the Projects a
 and `Projects/<project>/rules/` for a project's `RULES.md`. The System owner's
 `RULES.md` uses `System/rules/owner/` because `System/rules/` already holds the
 Vault-wide rule files. Every file in a parts folder must appear exactly once in its
-parent's list. A part has an H1 and a lead and cannot declare `parts`. It has the same
+parent's list. A part whose rules concern some documents only can say so in its frontmatter:
+
+```yaml
+roles: [plan, slice]
+```
+
+`rules` then sends it for documents of those roles and names it in `left_out` for the others. The
+roles are `hub`, `rules`, `todo`, `plan`, `slice`, `log`, `account` and `note`. Without `roles` a part
+serves every document its rule file applies to. A part has an H1 and a lead and cannot declare `parts`. It has the same
 approval requirement, isolation exemption and size policy as its parent. Propose the
 parent list and any new parts together.
 

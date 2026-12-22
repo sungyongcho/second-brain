@@ -355,7 +355,7 @@ fn a_map_pull_returns_no_text_and_checks_the_revision() {
     assert!(m.previews.is_empty() && part.text.is_empty());
     assert_eq!((m.total_headings, m.total_lines), (2, 11));
     for (span, wanted) in [
-        ((1, 12), "outside 1:11"),
+        ((12, 14), "outside 1:11"),
         ((0, 1), "start_line"),
         ((4, 3), "end_line"),
     ] {
@@ -363,6 +363,10 @@ fn a_map_pull_returns_no_text_and_checks_the_revision() {
         assert_eq!(err.code(), "invalid_request", "{span:?}");
         assert!(err.to_string().contains(wanted), "{span:?}: {err}");
     }
+    // A span past the end maps the lines there are and says so.
+    let past = pulled(dir.pull(map_of("Notes/small.md", (1, 12))));
+    assert_eq!((past.start_line, past.end_line), (1, 11));
+    assert!(past.note.unwrap().contains("ends at line 11"));
     // A real section still takes no line span.
     let both = PullRequest {
         lines: Some((1, 2)),
@@ -628,7 +632,7 @@ fn a_batch_repeats_maps_beside_text_and_keeps_the_text_budget() {
                 ..map(RELAY)
             },
             map_of(RELAY, (10, 19)),
-            map_of(RELAY, (1, 100_000)),
+            map_of(RELAY, (99_999, 100_000)),
         ],
     )
     .unwrap();

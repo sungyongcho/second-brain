@@ -8,13 +8,13 @@
 |---|---|---|---|
 | 1 | `search_vault` | read-only, full, audit | Stage-1 hybrid search (BM25 lanes, structural graph PPR, optional vectors). |
 | 2 | `list_documents` | read-only, full, audit | List documents under a Vault area or folder in path order, with path, role, title and filtered total. |
-| 3 | `pull_note` | read-only, full, audit | Stage-2 reader: a whole document (up to 64 KiB, with revision, committed flag and links), one section by breadcrumb, or a 1-based inclusive line span. |
+| 3 | `pull_note` | read-only, full, audit | Stage-2 reader: a whole document (up to 64 KiB, with revision, committed flag and links), one section by breadcrumb, or a 1-based inclusive line span; `note` says when a document ends before the span does. |
 | 4 | `context` | read-only, full, audit | Without owner: the owners, pending proposals and open followups. |
 | 5 | `rules` | read-only, full, audit | Role cards and ordered rule paths for one or more documents. |
 | 6 | `history` | read-only, full, audit | A document's commits, newest first, across moves and retirements. |
 | 7 | `health` | read-only, full, audit | Errors and advisories (stale verification, stale slices, document size, broken anchors, orphan notes, open followups, conflicting evidence and open questions) and informational sizes for protected documents, for the Vault or one owner. |
 | 8 | `evidence` | read-only, full, audit | Look up sb-evidence records by exact key or browse them. |
-| 9 | `write` | full | Atomically judge and commit a change set (put, move, delete) built on the revisions you read; updates the index synchronously and returns the receipt with role-specific size advisories and information. |
+| 9 | `write` | full | Atomically judge and commit a change set (put, replace, move, delete) built on the revisions you read. |
 | 10 | `propose` | full, audit | Submit a gated change set for the human owner's review, including the full diff and computed inbound link rewrites. |
 | 11 | `withdraw` | full | Withdraw your pending proposal or close your open followups for a refused write. |
 
@@ -144,7 +144,7 @@ Input schema:
 
 Profiles: `read-only`, `full`, `audit`
 
-Stage-2 reader: a whole document (up to 64 KiB, with revision, committed flag and links), one section by breadcrumb, or a 1-based inclusive line span. map:true returns just the navigation map (optionally of a line span); use as_of on a whole-note map for dated claims from that note only. Long full pulls also carry a map. Pass path or pulls for a batch sharing a 64 KiB text budget; include_rules adds the applicable Vault rules. Pass the revision from search_vault to detect stale spans. Answer from the document that owns the fact now, cite its path, and report disagreeing sources side by side with their dates.
+Stage-2 reader: a whole document (up to 64 KiB, with revision, committed flag and links), one section by breadcrumb, or a 1-based inclusive line span; `note` says when a document ends before the span does. map:true returns just the navigation map (optionally of a line span); use as_of on a whole-note map for dated claims from that note only. Long full pulls also carry a map. Pass path or pulls for a batch sharing a 64 KiB text budget; include_rules adds the applicable Vault rules. Pass the revision from search_vault to detect stale spans. Answer from the document that owns the fact now, cite its path, and report disagreeing sources side by side with their dates.
 
 Input schema:
 
@@ -345,8 +345,7 @@ Input schema:
             },
             "required": [
               "path",
-              "start_line",
-              "end_line"
+              "start_line"
             ],
             "type": "object"
           }
@@ -411,7 +410,7 @@ Input schema:
 
 Profiles: `read-only`, `full`, `audit`
 
-Without owner: the owners, pending proposals and open followups. With owner (Projects/<p>, a project slug, or System): its hub, running slices, open plans, recent logs and health summary.
+Without owner: the owners, pending proposals and open followups. With owner (Projects/<p>, a project slug, or System): its hub, running slices, open plans and health summary, and by path and title its notes, newest logs and deployments. Pull the ones that matter.
 
 Input schema:
 
@@ -431,7 +430,7 @@ Input schema:
 
 Profiles: `read-only`, `full`, `audit`
 
-Role cards and ordered rule paths for one or more documents. Each rule file is followed by its listed parts. The shared files object includes each path once. Known revisions are marked omitted.
+Role cards and ordered rule paths for one or more documents. Each rule file is followed by its listed parts; left_out names the parts that serve other document roles. The shared files object includes each path once. Known revisions are marked omitted.
 
 Input schema:
 
@@ -583,7 +582,7 @@ Input schema:
 
 Profiles: `full`
 
-Atomically judge and commit a change set (put, move, delete) built on the revisions you read; updates the index synchronously and returns the receipt with role-specific size advisories and information. Refuses approval_required for rule changes, written-log changes, evidence loss and deletions: use propose for those.
+Atomically judge and commit a change set (put, replace, move, delete) built on the revisions you read. To change part of a document use replace: it takes the exact passage and its new text, not the whole document. Updates the index and returns the receipt with the new `revisions` and size advisories. Refuses approval_required for rule changes, written-log changes, evidence loss and deletions: use propose for those.
 
 Input schema:
 
@@ -626,6 +625,54 @@ Input schema:
               "path",
               "revision",
               "text"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "replace"
+              },
+              "passages": {
+                "description": "Changes part of a document without sending the rest of it.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "new": {
+                      "type": "string"
+                    },
+                    "old": {
+                      "description": "Copied exactly from the document at that revision, where it stands once.",
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "old",
+                    "new"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 50,
+                "minItems": 1,
+                "type": "array"
+              },
+              "path": {
+                "description": "Vault path, e.g. Notes/topic.md.",
+                "type": "string"
+              },
+              "revision": {
+                "description": "The revision you read (from search_vault or pull_note).",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "path",
+              "revision",
+              "passages"
             ],
             "type": "object"
           },
@@ -773,6 +820,54 @@ Input schema:
               "path",
               "revision",
               "text"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "replace"
+              },
+              "passages": {
+                "description": "Changes part of a document without sending the rest of it.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "new": {
+                      "type": "string"
+                    },
+                    "old": {
+                      "description": "Copied exactly from the document at that revision, where it stands once.",
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "old",
+                    "new"
+                  ],
+                  "type": "object"
+                },
+                "maxItems": 50,
+                "minItems": 1,
+                "type": "array"
+              },
+              "path": {
+                "description": "Vault path, e.g. Notes/topic.md.",
+                "type": "string"
+              },
+              "revision": {
+                "description": "The revision you read (from search_vault or pull_note).",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "path",
+              "revision",
+              "passages"
             ],
             "type": "object"
           },

@@ -1283,6 +1283,47 @@ fn timer_checks_both_fixes_against_the_result_of_the_first_and_bounds_the_batch(
     assert!(!sb.vault().join("Notes/routine.md").exists());
 }
 
+/// A scheduled fix may name the wrong passage alone. It is judged by the note it leaves, and what
+/// it could not correct is on record as with a whole note.
+#[test]
+fn a_scheduled_fix_may_replace_one_passage() {
+    let sb = timer_sandbox();
+    let (path, other) = ("Notes/current.md", "Notes/other.md");
+    let text = note_text(
+        "Current",
+        "The shelf holds 223 parts.\n\nIt stands by the door.",
+    );
+    let kept = note_text(
+        "Other",
+        "The door is red.\n\nThe window is small and faces the yard.",
+    );
+    seed_notes(&sb, &[(path, &text), (other, &kept)]);
+    let passage = |id: &str, path: &str, old: &str, new: &str| {
+        json!({
+            "request_id": id, "reason": "The shelf holds 225 parts, not 223",
+            "sources": ["The inventory"], "observed": "2024-01-02",
+            "changes": [{
+                "kind": "replace", "path": path, "revision": revision_of(&sb.vault().join(path)),
+                "passages": [{"old": old, "new": new}],
+            }],
+        })
+    };
+    let fix = passage("count", path, "holds 223 parts", "holds 225 parts");
+    let loss = passage(
+        "loss",
+        other,
+        "The window is small and faces the yard.",
+        "Small.",
+    );
+    let run = maintenance_run(&sb, &[(&fix, "staged"), (&loss, "refused")]);
+    assert_eq!(run["applied_count"], 1);
+    assert_eq!(sb.read(path), text.replace("223", "225"));
+    assert_eq!(sb.read(other), kept);
+    let open = ok(&sb.run(&["audit", "status"]))["open_refused"].clone();
+    assert_eq!(open[0]["request_id"], "loss");
+    assert_eq!(open[0]["notes"][0]["lines"].as_array().unwrap().len(), 1);
+}
+
 #[test]
 fn a_late_refusal_keeps_the_first_fix_and_notes_the_second() {
     let sb = timer_sandbox();

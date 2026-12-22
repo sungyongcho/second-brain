@@ -4,9 +4,10 @@
 //! `System/rules/plans.md` (for a `todo`, `plan`, `slice` or `log`), `System/rules/<Area>.md`
 //! (for a path under an area) and the owner's `RULES.md` (for an owned path). Every file but
 //! the owner's `RULES.md` that is absent is marked as missing; the owner's is read only where
-//! it exists. Each parent is followed by its listed parts. No Git call, index or lock is involved.
+//! it exists. Each parent is followed by its listed parts. A part whose `roles` property leaves out
+//! the document's role is named and not sent. No Git call, index or lock is involved.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use indexmap::IndexMap;
@@ -14,8 +15,10 @@ use serde::Serialize;
 
 use crate::config::Config;
 use crate::documents::card::card_for;
+use crate::documents::rule_parts::{self, Serves};
 use crate::documents::size::SizeLimits;
-use crate::documents::{FileKind, PRINCIPAL, Role, load_header, place, rule_parts, text};
+use crate::documents::yaml::Value;
+use crate::documents::{FileKind, PRINCIPAL, Role, load_header, place, text};
 use crate::vault::{ReadError, Vault, revision};
 use crate::view::QueryError;
 
@@ -25,7 +28,7 @@ pub const SHARED: &str = "System/rules/shared.md";
 pub const PLANS: &str = "System/rules/plans.md";
 
 /// A rule file shared by every target that references its path.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum RuleFile {
     Included { revision: String, text: String },
@@ -46,6 +49,15 @@ pub struct PathRules {
 pub struct RulesAnswer {
     pub paths: Vec<PathRules>,
     pub files: IndexMap<String, RuleFile>,
+    /// The listed parts that serve other document roles than the asked ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
+}
+
+/// A rule file and what follows it, read once for every target.
+struct Parent {
+    file: RuleFile,
+    parts: Vec<(String, RuleFile, Serves)>,
 }
 
 /// The rule paths a document path's answer reads, and its owner's `RULES.md`, if any.
@@ -123,23 +135,51 @@ fn omit_known(file: RuleFile, known: &HashSet<&String>) -> RuleFile {
     }
 }
 
-fn read_parent(vault: &Vault, path: &str) -> (RuleFile, Vec<String>) {
+fn header_of(file: &RuleFile) -> Result<Option<Value>, String> {
+    let RuleFile::Included { text, .. } = file else {
+        return Ok(None);
+    };
+    load_header(text, text::split(text))
+        .map(Some)
+        .map_err(|(detail, _)| detail)
+}
+
+fn read_parent(vault: &Vault, path: &str) -> Parent {
     let file = read_rule(vault, path);
-    let RuleFile::Included { text, .. } = &file else {
-        return (file, Vec::new());
+    let header = match header_of(&file) {
+        Ok(Some(header)) => header,
+        Ok(None) => {
+            return Parent {
+                file,
+                parts: Vec::new(),
+            };
+        }
+        Err(detail) => {
+            return Parent {
+                file: RuleFile::Unreadable { detail },
+                parts: Vec::new(),
+            };
+        }
     };
-    let header = match load_header(text, text::split(text)) {
-        Ok(header) => header,
-        Err((detail, _)) => return (RuleFile::Unreadable { detail }, Vec::new()),
-    };
-    let parts = rule_parts::listed(path, &header);
-    let status = match parts.problems.into_iter().next() {
+    let listed = rule_parts::listed(path, &header);
+    let file = match listed.problems.into_iter().next() {
         Some(problem) => RuleFile::Unreadable {
             detail: problem.detail,
         },
         None => file,
     };
-    (status, parts.paths.into_iter().map(str::to_owned).collect())
+    let parts = listed
+        .paths
+        .into_iter()
+        .map(|part| {
+            let file = read_rule(vault, part);
+            // A part whose properties cannot be read serves everyone, as its text is sent whole.
+            let header = header_of(&file).ok().flatten();
+            let serves = header.map(|h| rule_parts::serves(part, &h));
+            (part.to_owned(), file, serves.unwrap_or_default())
+        })
+        .collect();
+    Parent { file, parts }
 }
 
 /// Read each candidate once, including absent optional owner rules.
@@ -170,28 +210,30 @@ fn rules_with_limits(
         ));
     }
     let vault = Vault::open(vault_path)?;
-    let known = known.iter().collect();
-    let mut files = IndexMap::new();
-    let mut continuations = HashMap::new();
+    let known: HashSet<&String> = known.iter().collect();
+    let mut read: BTreeMap<String, Parent> = BTreeMap::new();
+    let mut files: IndexMap<String, RuleFile> = IndexMap::new();
     let mut targets = Vec::with_capacity(paths.len());
     for path in paths {
         let (role, parents, owner) = rule_paths(path)?;
         let mut applicable = Vec::new();
         for parent in parents.into_iter().chain(owner.iter().cloned()) {
-            let parts = continuations.entry(parent.clone()).or_insert_with(|| {
-                let (file, parts) = read_parent(&vault, &parent);
-                if owner.as_ref() == Some(&parent) && file == RuleFile::Missing {
-                    return Vec::new();
+            let found = read
+                .entry(parent.clone())
+                .or_insert_with(|| read_parent(&vault, &parent));
+            if owner.as_ref() == Some(&parent) && found.file == RuleFile::Missing {
+                continue;
+            }
+            let serving = found
+                .parts
+                .iter()
+                .filter(|(_, _, serves)| serves.applies_to(role))
+                .map(|(part, file, _)| (part, file));
+            for (name, file) in std::iter::once((&parent, &found.file)).chain(serving) {
+                applicable.push(name.clone());
+                if !files.contains_key(name) {
+                    files.insert(name.clone(), omit_known(file.clone(), &known));
                 }
-                files.insert(parent.clone(), omit_known(file, &known));
-                for part in &parts {
-                    files.insert(part.clone(), omit_known(read_rule(&vault, part), &known));
-                }
-                parts
-            });
-            if files.contains_key(&parent) {
-                applicable.push(parent);
-                applicable.extend(parts.iter().cloned());
             }
         }
         targets.push(PathRules {
@@ -201,9 +243,16 @@ fn rules_with_limits(
             card: card_for(role, path, limits),
         });
     }
+    let left_out = read
+        .values()
+        .flat_map(|parent| &parent.parts)
+        .map(|(part, ..)| part.clone())
+        .filter(|part| !files.contains_key(part))
+        .collect();
     Ok(RulesAnswer {
         paths: targets,
         files,
+        left_out,
     })
 }
 

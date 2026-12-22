@@ -213,8 +213,9 @@ fn object_at(
     Ok(())
 }
 
-/// Exactly one branch must hold. When none does, the error of the branch whose `kind` constant
-/// the value names explains it best.
+/// Exactly one branch must hold. When none does, the error of the branch the caller meant explains
+/// it best: the one whose `kind` constant the value names, else the first that knows every argument
+/// given. Without such a branch the arguments do not go together, and the answer says which do.
 fn one_of(branches: &[Json], value: &Json, path: &str) -> Result<(), String> {
     let results: Vec<Result<(), String>> = branches.iter().map(|b| at(b, value, path)).collect();
     match results.iter().filter(|r| r.is_ok()).count() {
@@ -224,13 +225,60 @@ fn one_of(branches: &[Json], value: &Json, path: &str) -> Result<(), String> {
                 let constant = &b["properties"]["kind"]["const"];
                 !constant.is_null() && value.get("kind") == Some(constant)
             });
-            match named {
-                Some((_, Err(e))) => Err(e.clone()),
-                _ => Err(format!(
-                    "{} matches none of the allowed shapes",
-                    place(path)
-                )),
+            if let Some((_, Err(e))) = named {
+                return Err(e.clone());
             }
+            let kinds: Vec<String> = branches
+                .iter()
+                .map(|b| &b["properties"]["kind"]["const"])
+                .filter(|kind| !kind.is_null())
+                .map(Json::to_string)
+                .collect();
+            if kinds.len() == branches.len() {
+                return Err(format!(
+                    "{}.kind must be one of {}",
+                    place(path),
+                    kinds.join(", ")
+                ));
+            }
+            let Some(given) = value.as_object() else {
+                return Err(format!("{} must be object", place(path)));
+            };
+            let knows = |branch: &Json| {
+                let known = branch["properties"].as_object();
+                given
+                    .keys()
+                    .all(|key| known.is_some_and(|k| k.contains_key(key)))
+            };
+            if let Some((_, Err(e))) = branches.iter().zip(&results).find(|(b, _)| knows(b)) {
+                return Err(e.clone());
+            }
+            let shapes: Vec<String> = branches
+                .iter()
+                .filter_map(|b| b["properties"].as_object())
+                .map(|known| {
+                    known
+                        .keys()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .collect();
+            Err(format!(
+                "{} {} {}, which do not go together; use the arguments of one form: {}",
+                place(path),
+                if path.is_empty() {
+                    "combine"
+                } else {
+                    "combines"
+                },
+                given
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                shapes.join(" | ")
+            ))
         }
         _ => Err(format!(
             "{} matches more than one allowed shape",
@@ -244,6 +292,34 @@ mod tests {
     use serde_json::json;
 
     use super::check;
+
+    /// A request that fits none of several forms hears what is wrong with the one it meant.
+    #[test]
+    fn a_wrong_shape_is_told_by_the_form_it_meant() {
+        let form = |keys: &[&str], required: &[&str]| {
+            let properties: serde_json::Map<String, serde_json::Value> =
+                keys.iter().map(|k| ((*k).to_owned(), json!({}))).collect();
+            json!({"type": "object", "properties": properties, "required": required,
+                   "additionalProperties": false})
+        };
+        let schema = json!({"oneOf": [
+            form(&["path", "map"], &["path"]),
+            form(&["path", "section"], &["path", "section"]),
+            form(&["path", "from", "to"], &["path", "from"]),
+        ]});
+        for (bad, says) in [
+            (json!({"path": "a", "to": 3}), "from is required"),
+            (json!({"from": 3}), "path is required"),
+            (
+                json!({"path": "a", "section": "b", "map": true}),
+                "the arguments combine path, section, map, which do not go together; use the \
+                 arguments of one form: path, map | path, section | path, from, to",
+            ),
+            (json!("a"), "the arguments must be object"),
+        ] {
+            assert_eq!(check(&schema, &bad), Err(says.to_owned()), "{bad}");
+        }
+    }
 
     /// The keywords a registry schema may use: the checked ones and the annotations.
     const KEYWORDS: &[&str] = &[
@@ -315,7 +391,7 @@ mod tests {
             ),
             (
                 json!({"id": "a", "list": [{"kind": "z"}]}),
-                "list[0] matches none",
+                "list[0].kind must be one of \"x\", \"y\"",
             ),
             (
                 json!({"id": "a", "either": 3}),

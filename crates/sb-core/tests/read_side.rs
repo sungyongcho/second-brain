@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::time::{Duration, Instant, SystemTime};
 
-use sb_core::context::{self, Context, NoteRef, Overview, OwnerContext, context_with, hook_owner};
+use sb_core::context::{self, Context, Named, Overview, OwnerContext, context_with, hook_owner};
 use sb_core::documents::ApprovalKind;
 use sb_core::documents::paragraphs::paragraph_key;
 use sb_core::health::{Finding, HealthReport, health_with};
@@ -967,15 +967,23 @@ fn context_lists_owners_and_an_owner_working_set() {
     assert_eq!(c.deployments[0].path, "Deployments/acme-api-production.md");
     assert_eq!(c.logs.len(), 1);
     assert!(!c.logs_truncated);
-    assert!(c.logs[0].text.contains("## Outcome"));
     assert_eq!(c.health.error_count, 0);
     let json = serde_json::to_value(Context::Owner(Box::new(c))).unwrap();
     assert_eq!(json["logs_truncated"], false);
+    // Logs, notes and deployments are named, not told: `pull_note` reads the one that matters.
+    for list in ["logs", "notes", "deployments"] {
+        let first = json[list][0].as_object().unwrap();
+        assert_eq!(
+            first.keys().collect::<Vec<_>>(),
+            ["path", "title"],
+            "{list}"
+        );
+    }
     assert_eq!(json["index_ready"], true);
 }
 
 #[test]
-fn context_caps_recent_logs_by_count_and_bytes() {
+fn context_names_the_newest_logs_and_stays_within_its_bytes() {
     let logs: Vec<(String, String)> = (1..=12)
         .map(|d| log(d, &format!("entry-{d}"), &format!("Outcome of entry {d}.")))
         .collect();
@@ -994,31 +1002,32 @@ fn context_caps_recent_logs_by_count_and_bytes() {
         "Projects/acme-api/logs/2026-02-03-entry-3.md"
     );
 
-    // Three logs of about 10 KiB each: two fit in 24 KiB.
-    let big: Vec<(String, String)> = (1..=3)
-        .map(|d| {
-            let words: String = (0..1_400).map(|i| format!("w{d}x{i} ")).collect::<String>();
-            log(d, &format!("big-{d}"), words.trim_end())
-        })
+    // A log of any size costs its name alone, and an owner with many notes still gets a bounded
+    // answer that says what it left out.
+    let words: String = (0..9_000).map(|i| format!("w{i} ")).collect();
+    let mut many: Vec<(String, String)> = (1..=3)
+        .map(|d| log(d, &format!("big-{d}"), words.trim_end()))
         .collect();
-    let extra: Vec<(&str, &str)> = big.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    many.extend((0..400).map(|n| {
+        (
+            format!("Projects/acme-api/topic-{n:03}-with-a-rather-long-name.md"),
+            format!("# Topic {n}\n\nOne of many. See [[Projects/acme-api/acme-api]].\n"),
+        )
+    }));
+    let extra: Vec<(&str, &str)> = many.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     let fx = indexed(&extra);
     let c = owner_context(&fx, &Settings::default(), false);
-    let bytes: usize = c
-        .logs
-        .iter()
-        .map(|l| serde_json::to_string(l).unwrap().len())
-        .sum();
-    assert!(bytes <= 24_576);
-    assert_eq!(c.logs.len(), 2);
-    assert!(c.logs_truncated);
+    assert_eq!((c.logs.len(), c.logs_truncated), (4, false));
+    assert!(c.notes_truncated && c.notes.len() < c.notes_total && c.notes_total > 400);
+    let json = serde_json::to_string(&Context::Owner(Box::new(c))).unwrap();
+    assert!((20_000..=24_576).contains(&json.len()), "{}", json.len());
     let roomy = Settings {
         context_max_bytes: 1024 * 1024,
         ..Settings::default()
     };
     let c = owner_context(&fx, &roomy, false);
-    assert_eq!(c.logs.len(), 4);
-    assert!(!c.logs_truncated);
+    assert_eq!(c.notes.len(), c.notes_total);
+    assert!(!c.notes_truncated);
 }
 
 #[test]
@@ -1457,6 +1466,48 @@ fn rules_deliver_ordered_parts_even_for_known_parents() {
     assert!(matches!(answer.files[local], RuleFile::Unreadable { .. }));
 }
 
+/// A part that names the roles it serves goes to the documents of those roles and is named for the
+/// others, so nobody takes a shorter answer for the whole of the rules.
+#[test]
+fn a_rule_part_serves_the_roles_it_names() {
+    use sb_core::rules::{PLANS, RuleFile};
+
+    let (slices, all, mistyped) = (
+        "System/rules/plans/slices.md",
+        "System/rules/plans/everyone.md",
+        "System/rules/plans/mistyped.md",
+    );
+    let parent =
+        format!("---\nparts: [{all}, {slices}, {mistyped}]\n---\n# Plans\n\nObligations.\n");
+    let fx = Fixture::corpus(&[
+        (PLANS, &parent),
+        (
+            slices,
+            "---\nroles: [plan, slice]\n---\n# Slices\n\nHow a slice moves.\n",
+        ),
+        (all, "# Everyone\n\nWhat holds for all.\n"),
+        (
+            mistyped,
+            "---\nroles: [plans]\n---\n# Mistyped\n\nA rule is not lost to a typo.\n",
+        ),
+    ]);
+    let log = "Projects/acme-api/logs/2026-01-05-new.md".to_owned();
+    let slice = "Projects/acme-api/plans/p/slices/new.md".to_owned();
+    let ask = |paths: &[String]| rules_with(&fx.root(), 8000, 16000, paths, &[]).unwrap();
+    let answer = ask(std::slice::from_ref(&log));
+    let has = |path: &str| answer.paths[0].files.iter().any(|f| f == path);
+    assert!(has(PLANS) && has(all) && has(mistyped) && !has(slices));
+    assert!(!answer.files.contains_key(slices));
+    assert_eq!(answer.left_out, [slices]);
+    // Asked for both, the file comes once and each document lists what applies to it.
+    let answer = ask(&[log, slice]);
+    assert!(!answer.paths[0].files.contains(&slices.to_owned()));
+    assert!(answer.paths[1].files.contains(&slices.to_owned()));
+    assert!(matches!(answer.files[slices], RuleFile::Included { .. }));
+    let json = serde_json::to_value(&answer).unwrap();
+    assert!(json.get("left_out").is_none(), "{json}");
+}
+
 /// Owner-scoped `health` must return the exact same findings and size notices as full-Vault
 /// `health` filtered by `within(path, owner)`, including cross-owner shared paragraphs and
 /// incoming body links from outside the owner.
@@ -1580,8 +1631,8 @@ fn owner_scoped_health_matches_filtered_full_health() {
 }
 
 /// `hook_owner` matches `context::answer` on the fields rendered by `hook session-start`.
-/// It returns the newest `min(max_logs, context_max_logs)` log summaries regardless of the
-/// full-body `context_max_bytes` limit.
+/// It returns the newest `min(max_logs, context_max_logs)` logs with their summaries, whatever
+/// `context_max_bytes` leaves of a full context.
 #[test]
 fn hook_owner_matches_full_owner_context_fields() {
     let logs: Vec<(String, String)> = (1..=7)
@@ -1614,25 +1665,22 @@ fn hook_owner_matches_full_owner_context_fields() {
     assert_eq!(compact.health, full.health);
     assert_eq!(compact.open_followups, full.open_followups);
     assert_eq!(compact.index, full.index);
-    let full_logs: Vec<_> = full
-        .logs
-        .iter()
-        .take(5)
-        .map(|l| NoteRef {
-            path: l.path.clone(),
-            title: l.title.clone(),
-            summary: l.summary.clone(),
-        })
-        .collect();
-    assert_eq!(full_logs.len(), 5);
-    assert_eq!(compact.logs, full_logs);
+    let full_logs = compact.logs.clone();
+    let named: Vec<Named> = full_logs.iter().cloned().map(Named::from).collect();
+    assert_eq!(named, full.logs[..5]);
+    assert!(
+        full_logs
+            .iter()
+            .all(|l| l.summary.starts_with("What happened on day"))
+    );
 
     let byte_limited = Settings {
         context_max_bytes: 500,
         ..settings
     };
     let full = full_for(&byte_limited);
-    assert!(full.logs_truncated && full.logs.len() < 5);
+    assert!(full.notes_truncated && full.notes.is_empty());
+    assert_eq!(full.logs.len(), 8);
     assert_eq!(hook_for(&byte_limited).logs, full_logs);
 
     let count_limited = Settings {

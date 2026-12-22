@@ -89,8 +89,8 @@ same transaction, using the session recorded on the proposal. Each write turn al
 open followups left behind for that session and a settled proposal, recording `settled`.
 A session can withdraw its own refused write by full request ID and give a one-line reason
 that is recorded on each open followup it closes. A transient refusal leaves the proposal pending and its followups open.
-`approve`, `reject` and `ui` refuse `human_presence_required` when a coding-agent marker (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION`,
-`T3_AGENT`, `CURSOR_AGENT`, `DEVIN_SESSION`, `CI`, `SECOND_BRAIN_AUDIT`) is set. All three require terminals on stdin and stdout by default.
+`approve`, `reject` and `ui` refuse `human_presence_required` when a [coding-agent marker](../SECURITY.md#approval-guard)
+is set. All three require terminals on stdin and stdout by default.
 Only the viewer can opt out with `[ui] without_terminal`. The `approve` command also asks for the proposal
 id for a single approval. With `approve --all`, review the list and type its count. Each
 proposal gets its own decision, oldest first. An earlier commit can make a later proposal

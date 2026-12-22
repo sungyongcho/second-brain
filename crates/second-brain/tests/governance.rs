@@ -279,7 +279,7 @@ fn approve_reject_and_ui_require_a_human_at_a_terminal() {
         assert_eq!(refusal["code"], "human_presence_required", "{args:?}");
     }
     // An agent marker is named in the refusal.
-    for marker in ["CLAUDECODE", "CODEX_SESSION", "T3_AGENT", "CI"] {
+    for marker in ["CLAUDECODE", "CODEX_THREAD_ID", "T3CODE_THREAD_ID", "CI"] {
         let out = env
             .command()
             .env(marker, "1")
@@ -300,6 +300,55 @@ fn approve_reject_and_ui_require_a_human_at_a_terminal() {
     let listed = ok(&env.run(&["proposals", "list"]));
     assert_eq!(listed["proposals"][0]["state"], "pending");
     assert!(env.root().join(LONE).exists());
+}
+
+/// Naming a configured Vault by its path chooses the Vault, not its owner's rules: the
+/// configuration of that Vault, and its state directory, stay in force. Another Vault takes
+/// none of it.
+#[test]
+fn naming_the_vault_keeps_its_configuration() {
+    let env = Env::indexed();
+    let config = env
+        .vault
+        .env()
+        .home()
+        .join(".config/second-brain/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let write_config = |vault: &Path| {
+        fs::write(
+            &config,
+            format!(
+                "vault_path = {:?}\nstate_path = {:?}\n\n[governance]\ngate_all_writes = true\n",
+                vault,
+                env.state_dir()
+            ),
+        )
+        .unwrap();
+    };
+    let write = |id: &str| {
+        let note = json!({"request_id": id, "reason": "Add a note", "changes": [{
+            "kind": "put", "path": format!("Notes/{id}.md"), "revision": null,
+            "text": "# Named\n\nA note written under a named Vault.\n\n[[PRINCIPAL]]\n"}]});
+        let mut cmd = env.vault.env().command(BIN);
+        cmd.arg("--vault").arg(env.root()).args(["--json", "write"]);
+        cmd.arg(note.to_string()).output().unwrap()
+    };
+    write_config(&env.root());
+    assert_eq!(refused(&write("held"))["code"], "approval_required");
+    // The same Vault through another spelling of its path.
+    let link = env.state.path().join("link");
+    std::os::unix::fs::symlink(env.root(), &link).unwrap();
+    write_config(&link);
+    assert_eq!(refused(&write("held-too"))["code"], "approval_required");
+    // A file that does not load may be the one: nothing is written past it.
+    fs::write(&config, "vault_path = 3\n").unwrap();
+    let broken = write("broken");
+    assert!(!broken.status.success());
+    let said = String::from_utf8_lossy(&[broken.stdout, broken.stderr].concat()).into_owned();
+    assert!(said.contains("may configure this Vault"), "{said}");
+    // The configuration of another Vault says nothing about this one.
+    write_config(&env.state.path().join("elsewhere"));
+    ok(&write("free"));
 }
 
 /// `status`, `health` and `context` count open followups by one liveness rule: a refusal left by

@@ -140,7 +140,12 @@ fn missing_opener_reports_an_error_without_a_link() {
 fn terminal_opt_out_applies_only_to_an_unmarked_viewer() {
     let sb = Sandbox::new();
     configure(&sb, r#"["./absent-opener", "{url}"]"#, false);
-    let out = sb.cmd().env("T3_AGENT", "1").arg("ui").output().unwrap();
+    let out = sb
+        .cmd()
+        .env("CODEX_THREAD_ID", "1")
+        .arg("ui")
+        .output()
+        .unwrap();
     assert_eq!(refused(&out)["code"], "human_presence_required");
     for args in [
         vec!["approve", "id"],

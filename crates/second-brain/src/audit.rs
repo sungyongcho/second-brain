@@ -552,12 +552,11 @@ pub(crate) fn config_file(cli: &Cli) -> Result<Option<PathBuf>, Failure> {
     if let Some(path) = &cli.config {
         return crate::absolute(path).map(Some);
     }
-    if cli.vault.is_none()
-        && let Some(path) = crate::default_config_path().filter(|p| p.is_file())
-    {
-        return Ok(Some(path));
-    }
-    Ok(None)
+    let Some(vault) = &cli.vault else {
+        return Ok(crate::default_config_path().filter(|p| p.is_file()));
+    };
+    let env = sb_core::config::Environment::from_process();
+    Ok(crate::configured_vault(&crate::absolute(vault)?, &env)?.map(|(path, _)| path))
 }
 
 fn run(config: &Config, args: &RunArgs, cli: &Cli) -> Result<Printed, Failure> {

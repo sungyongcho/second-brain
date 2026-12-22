@@ -488,6 +488,9 @@ async fn review(
         let core = Core::open(worker.options()?).map_err(|e| e.to_string())?;
         let mut queue = proposals::list_proposals(&core, true).map_err(|e| e.to_string())?;
         let mut index = None;
+        let marked = |list: &mut [proposals::Proposal]| {
+            proposals::mark_outdated(&core, list).map_err(|e| e.to_string())
+        };
         if let Some(id) = id {
             let Some(i) = queue.iter().position(|p| p.request_id == id) else {
                 return Ok(None);
@@ -496,7 +499,10 @@ async fn review(
                 Ok(p) if p.state == "pending" && p.request_id == id => queue[i] = p,
                 _ => return Ok(None),
             }
+            marked(&mut queue[i..=i])?;
             index = Some(i);
+        } else {
+            marked(&mut queue)?;
         }
         Ok(Some((queue, index)))
     })

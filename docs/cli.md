@@ -69,6 +69,11 @@ to the browser too. Set `without_terminal = true` under `[ui]` to allow a deskto
 When either stream lacks a terminal, opening is automatic and the viewer prints only its
 address and a delivery notice. Active coding-agent markers still refuse startup.
 
+`proposals list`, `proposals show`, `approve` and the viewer say when a pending proposal can no
+longer be applied, with the paths that moved since the review (`outdated` in JSON). A review shows
+the observation date and the sources the commit will record, and every character that does not show
+of itself as an escape such as `\u{200b}`.
+
 The default opener is `xdg-open` on Linux and `open` on macOS. Set `[ui] open` to a program
 and arguments, with `{url}` in at least one argument. Set `window = true` for a foreground
 window process to stop the viewer when the window closes and close the window when the viewer
@@ -575,9 +580,11 @@ takes the client's `clientInfo.name`).
 `--config <path>` reads that configuration file. Without `--config`, the default path is
 `$SECOND_BRAIN_CONFIG`, else `$XDG_CONFIG_HOME/second-brain/config.toml`; when `XDG_CONFIG_HOME`
 is unset or not absolute, the fallback is `$HOME/.config/second-brain/config.toml`. Passing
-`--vault <dir>` without `--config` skips that default file entirely and runs with every other
-setting at its default. Passing `--config <path> --vault <dir>` overrides `vault_path` from that
-file, and `--state <dir>` overrides `state_path` in either mode.
+`--vault <dir>` without `--config` keeps that default file when it configures the same Vault, so
+that naming a Vault by its path never switches off its `[governance]`, limits or state directory.
+For any other Vault every other setting is at its default. A default file that does not load is an
+error then, because it may configure this Vault. Passing `--config <path> --vault <dir>` overrides
+`vault_path` from that file, and `--state <dir>` overrides `state_path` in either mode.
 
 `--session <id>` names the session that owns followups; without it, `SECOND_BRAIN_SESSION`, then
 `CLAUDE_CODE_SESSION_ID` (as `claude:<id>`), then the calling process supplies the identity.

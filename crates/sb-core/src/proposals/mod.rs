@@ -57,14 +57,28 @@ named paths again, build the change set on their current revisions and send a fr
 /// The next step of `propose` when nothing is gated.
 pub const NOT_NEEDED_NEXT_STEP: &str = "Use write directly.";
 
-/// Environment variables that mark a coding agent's process.
-pub const AGENT_MARKERS: [&str; 8] = [
+/// Environment variables that mark a coding agent's process: the names the clients set in the
+/// shell of their command tool, read from inside each of them (`tests/agent_markers.rs` in the
+/// `second-brain` crate holds what was found, with the versions).
+///
+/// - `AI_AGENT`: Claude Code and Devin, and any client that follows the same convention.
+/// - `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`: Claude Code.
+/// - `CODEX_THREAD_ID`, `CODEX_CI`: Codex.
+/// - `ANTIGRAVITY_AGENT`, `ANTIGRAVITY_CONVERSATION_ID`: Antigravity, whose command tool runs in
+///   a terminal, so that nothing else tells it from the owner.
+/// - `CURSOR_AGENT`: Cursor.
+/// - `T3CODE_THREAD_ID`: every agent T3 Code starts. Its own terminals drop the variable.
+/// - `CI` and `SECOND_BRAIN_AUDIT`: a build job and an audit's provider.
+pub const AGENT_MARKERS: [&str; 11] = [
+    "AI_AGENT",
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
-    "CODEX_SESSION",
-    "T3_AGENT",
+    "CODEX_THREAD_ID",
+    "CODEX_CI",
+    "ANTIGRAVITY_AGENT",
+    "ANTIGRAVITY_CONVERSATION_ID",
     "CURSOR_AGENT",
-    "DEVIN_SESSION",
+    "T3CODE_THREAD_ID",
     "CI",
     "SECOND_BRAIN_AUDIT",
 ];
@@ -519,6 +533,133 @@ pub(crate) fn manifest_of(
     })
 }
 
+/// Why a change set as it composes now is not the one the owner reviewed: another diff, another
+/// rewrite of an inbound link, or, for a purge, another set of files under its owner folder. A
+/// purge re-enumerates the folder, so that a file added since the review (a new note, a finished
+/// slice) is never left behind or deleted unseen.
+pub(crate) fn drifted(
+    core: &Core,
+    request: &WriteRequest,
+    ev: &crate::turn::Evaluated,
+    reviewed: &DiffManifest,
+) -> Result<Option<Refusal>, CoreError> {
+    let stale = |detail: String, paths: Vec<String>| {
+        let mut refusal = Refusal::new(RefusalCode::Stale, detail).paths(paths);
+        refusal.next_step = STALE_NEXT_STEP.to_owned();
+        Ok(Some(refusal))
+    };
+    let mut now = manifest_of(core, request, ev)?;
+    now.purge = reviewed.purge.clone();
+    now.manual_review = reviewed.manual_review;
+    now.audit_run_id = reviewed.audit_run_id.clone();
+    if &now != reviewed {
+        return stale(
+            "the diff Core composes now differs from the reviewed diff manifest".to_owned(),
+            now.drift(reviewed),
+        );
+    }
+    if let Some(scope) = &reviewed.purge {
+        let members = purge_members(&ev.snap, &scope.owner);
+        if members != scope.members {
+            let drift: BTreeSet<&String> = members
+                .iter()
+                .chain(scope.members.iter())
+                .filter(|p| !(members.contains(p) && scope.members.contains(p)))
+                .collect();
+            return stale(
+                format!(
+                    "the files under {} changed since the purge was reviewed",
+                    scope.owner
+                ),
+                drift.into_iter().cloned().collect(),
+            );
+        }
+    }
+    Ok(None)
+}
+
+/// What the approval of a pending proposal would refuse as the Vault stands, so that its owner
+/// learns it before the review and not after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Outdated {
+    /// The refusal code: `stale` ends the proposal, `manual_edit` leaves it pending.
+    pub code: String,
+    pub detail: String,
+    /// The paths that moved since the review.
+    pub paths: Vec<String>,
+}
+
+impl Outdated {
+    /// The notice above the decision: what would happen, which paths moved, what to do.
+    pub fn notice(&self) -> String {
+        let waits = RefusalCode::ALL
+            .into_iter()
+            .any(|c| c.as_str() == self.code && transient(c));
+        format!(
+            "{} {}: {}.{} {}",
+            if waits {
+                "This proposal cannot be applied yet."
+            } else {
+                "This proposal can no longer be applied."
+            },
+            "Approving it now would answer",
+            escape_controls(&format!("{}, {}", self.code, self.detail)),
+            if self.paths.is_empty() {
+                String::new()
+            } else {
+                format!(" Moved: {}.", escape_controls(&self.paths.join(", ")))
+            },
+            if waits {
+                "Commit or discard the edit first; the proposal stays pending."
+            } else {
+                "Reject it, and ask for a new proposal if the change is still wanted."
+            }
+        )
+    }
+}
+
+/// Fills [`Proposal::outdated`] of every pending proposal of `list` from one snapshot. Nothing is
+/// written, and no lock is taken: an approval judges again.
+pub fn mark_outdated(core: &Core, list: &mut [Proposal]) -> Result<(), CoreError> {
+    if !list.iter().any(|p| p.state == "pending") {
+        return Ok(());
+    }
+    let state = core.storage()?.open(Db::State)?;
+    let snap = core.snapshot()?;
+    for p in list.iter_mut().filter(|p| p.state == "pending") {
+        let stored: Option<(Option<String>, String)> = state
+            .query_row(
+                "SELECT change_set, diff_manifest FROM proposals \
+                 WHERE request_id = ?1 AND state = 'pending'",
+                [&p.request_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(StorageError::from)?;
+        let Some((Some(change_set), manifest)) = stored else {
+            continue;
+        };
+        let (Ok(request), Ok(reviewed)) = (
+            WriteRequest::from_json(&change_set),
+            serde_json::from_str::<DiffManifest>(&manifest),
+        ) else {
+            continue;
+        };
+        let none = BTreeSet::new();
+        let refusal =
+            match core.evaluate_with(&request, snap.clone(), &none, reviewed.manual_review)? {
+                Ok((ev, _)) => drifted(core, &request, &ev, &reviewed)?,
+                Err(refusal) => Some(refusal),
+            };
+        p.outdated = refusal.map(|r| Outdated {
+            code: r.code.as_str().to_owned(),
+            detail: r.detail,
+            paths: r.paths,
+        });
+    }
+    Ok(())
+}
+
 /// A stored proposal.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Proposal {
@@ -541,6 +682,9 @@ pub struct Proposal {
     /// The withdrawal or rejection reason.
     pub reason: Option<String>,
     pub refusal: Option<Json>,
+    /// Why a pending proposal can no longer be applied ([`mark_outdated`] fills it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outdated: Option<Outdated>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manifest: Option<DiffManifest>,
 }
@@ -572,6 +716,7 @@ fn row_to_proposal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Proposal> {
         withdrawn_by: r.get(9)?,
         reason: r.get(10)?,
         refusal: refusal.and_then(|t| serde_json::from_str(&t).ok()),
+        outdated: None,
         manifest: Some(manifest),
     })
 }

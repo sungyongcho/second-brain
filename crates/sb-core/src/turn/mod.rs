@@ -1373,43 +1373,10 @@ impl Core {
                 gated: BTreeMap::new(),
             },
         };
-        if let Some(reviewed) = &ctx.reviewed {
-            let mut now = crate::proposals::manifest_of(self, request, &ev)?;
-            now.purge = reviewed.purge.clone();
-            now.manual_review = reviewed.manual_review;
-            now.audit_run_id = reviewed.audit_run_id.clone();
-            if &now != reviewed {
-                let mut refusal = Refusal::new(
-                    RefusalCode::Stale,
-                    "the diff Core composes now differs from the reviewed diff manifest",
-                )
-                .paths(now.drift(reviewed));
-                refusal.next_step = crate::proposals::STALE_NEXT_STEP.to_owned();
-                return self.refuse(&mut state, request, ctx, refusal);
-            }
-            // A purge re-enumerates its owner folder under the lock: a file added since the
-            // review (a new note, a finished slice) is never left behind or deleted unseen.
-            if let Some(scope) = &reviewed.purge {
-                let members = crate::proposals::purge_members(&ev.snap, &scope.owner);
-                if members != scope.members {
-                    let drift: BTreeSet<String> = members
-                        .iter()
-                        .chain(scope.members.iter())
-                        .filter(|p| !(members.contains(p) && scope.members.contains(p)))
-                        .cloned()
-                        .collect();
-                    let mut refusal = Refusal::new(
-                        RefusalCode::Stale,
-                        format!(
-                            "the files under {} changed since the purge was reviewed",
-                            scope.owner
-                        ),
-                    )
-                    .paths(drift);
-                    refusal.next_step = crate::proposals::STALE_NEXT_STEP.to_owned();
-                    return self.refuse(&mut state, request, ctx, refusal);
-                }
-            }
+        if let Some(reviewed) = &ctx.reviewed
+            && let Some(refusal) = crate::proposals::drifted(self, request, &ev, reviewed)?
+        {
+            return self.refuse(&mut state, request, ctx, refusal);
         }
         if let Some(approval) = &ctx.approval {
             let mut wanted = approval.rewritten.clone();

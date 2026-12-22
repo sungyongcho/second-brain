@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
@@ -12,8 +12,8 @@ use sb_core::documents::ApprovalKind;
 use sb_core::git::trailers;
 use sb_core::lock::WriterLock;
 use sb_core::proposals::{
-    self, DiffManifest, ProposeOutcome, approve_proposal, get_proposal, list_proposals, propose,
-    reject_proposal, withdraw_proposal,
+    self, DiffManifest, ProposeOutcome, approve_proposal, get_proposal, list_proposals,
+    mark_outdated, propose, reject_proposal, withdraw_proposal,
 };
 use sb_core::scaffold::OWNER_RULES_TEMPLATE;
 use sb_core::session::SessionIdentity;
@@ -471,6 +471,64 @@ fn an_inbound_link_added_after_propose_makes_the_approval_stale() {
         Some("refused")
     );
     assert_eq!(followup_reason(&fx, "other", gone), None);
+}
+
+/// A pending proposal another edit has overtaken says so before anyone approves it, with the
+/// paths that moved; an untouched one stays clean, and looking decides nothing.
+#[test]
+fn an_overtaken_proposal_is_marked_before_its_approval() {
+    let fx = Fixture::corpus(&[]);
+    let core = fx.core();
+    let gone = "Notes/organization-chart.md";
+    let retire = request(
+        "req-retire",
+        vec![delete(&fx, gone, Some("Notes/foo-and-bar.md"))],
+    );
+    let drop = request("req-drop", vec![delete(&fx, LONE, None)]);
+    for req in [&retire, &drop] {
+        proposed(&propose(&core, req, &who()).unwrap());
+    }
+    let marked = || {
+        let mut list = list_proposals(&core, true).unwrap();
+        mark_outdated(&core, &mut list).unwrap();
+        list.into_iter()
+            .map(|p| (p.request_id, p.outdated))
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert!(marked().values().all(Option::is_none));
+
+    // A new link to the retired note, and an edit of the deleted one.
+    committed(&fx.write(&request(
+        "req-new-link",
+        vec![put(
+            "Notes/new-link.md",
+            None,
+            "# New Link\n\nThe chart: [[Notes/organization-chart]].\n",
+        )],
+    )));
+    let found = marked();
+    let overtaken = found["req-retire"].as_ref().expect("a notice");
+    assert_eq!(overtaken.code, "stale");
+    assert_eq!(overtaken.paths, ["Notes/new-link.md"]);
+    let notice = overtaken.notice();
+    assert!(
+        notice.contains("can no longer be applied") && notice.contains("Notes/new-link.md"),
+        "{notice}"
+    );
+    assert!(found["req-drop"].is_none());
+
+    // The owner's own uncommitted edit only holds it up.
+    fx.edit(LONE, &format!("{}\nEdited by hand.\n", fx.read(LONE)));
+    let found = marked();
+    let waiting = found["req-drop"].as_ref().expect("a notice");
+    assert_eq!(waiting.code, "manual_edit");
+    assert!(
+        waiting.notice().contains("stays pending"),
+        "{}",
+        waiting.notice()
+    );
+    assert_eq!(proposal_state(&fx, "req-retire").0, "pending");
+    assert_eq!(proposal_state(&fx, "req-drop").0, "pending");
 }
 
 #[test]

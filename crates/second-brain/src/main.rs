@@ -505,6 +505,27 @@ fn audit_env_path(name: &str) -> Result<Option<PathBuf>, Failure> {
         .transpose()
 }
 
+/// The default configuration file and what it says, when it configures `vault`. A command that
+/// names a configured Vault by its path keeps its owner's settings: `--vault` chooses a Vault,
+/// and never switches `[governance]`, a limit or the state directory back to a default. A file
+/// that does not load may be the one that configures this Vault, so it is an error.
+fn configured_vault(vault: &Path, env: &Environment) -> Result<Option<(PathBuf, Config)>, Failure> {
+    let Some(path) = default_config_path().filter(|path| path.is_file()) else {
+        return Ok(None);
+    };
+    let config = Config::load(&path, env).map_err(|e| {
+        Failure::new(
+            "config",
+            format!(
+                "{e}; {} may configure this Vault: repair it, or name another file with --config",
+                path.display()
+            ),
+        )
+    })?;
+    let same = sb_core::config::resolved(&config.vault_path) == sb_core::config::resolved(vault);
+    Ok(same.then_some((path, config)))
+}
+
 fn load_config(cli: &Cli) -> Result<Config, Failure> {
     let env = Environment::from_process();
     let audit = audit_context(cli);
@@ -527,7 +548,10 @@ fn load_config(cli: &Cli) -> Result<Config, Failure> {
         return Ok(Config::load(&path, &env)?.with_paths(vault.as_deref(), state.as_deref())?);
     }
     if let Some(vault) = &vault {
-        return Ok(Config::from_paths(vault, state.as_deref(), &env)?);
+        return Ok(match configured_vault(vault, &env)? {
+            Some((_, config)) => config.with_paths(Some(vault), state.as_deref())?,
+            None => Config::from_paths(vault, state.as_deref(), &env)?,
+        });
     }
     let path = default_config_path().ok_or_else(|| {
         Failure::new(
@@ -629,6 +653,9 @@ fn list_text(list: &[proposals::Proposal]) -> String {
             proposals::escape_controls(&p.request_reason),
             proposals::escape_controls(&p.paths.join(", ")),
         ));
+        if let Some(outdated) = &p.outdated {
+            out.push_str(&format!("    {}\n", outdated.notice()));
+        }
     }
     out
 }
@@ -642,6 +669,19 @@ fn show_text(p: &proposals::Proposal, color: bool) -> String {
         proposals::escape_controls(&p.request_reason)
     );
     if let Some(m) = &p.manifest {
+        // The commit records both, so the review shows both.
+        if let Some(observed) = &m.observed {
+            out.push_str(&format!(
+                "Observed {}\n",
+                proposals::escape_controls(observed)
+            ));
+        }
+        for source in &m.sources {
+            out.push_str(&format!(
+                "Source   {}\n",
+                proposals::escape_controls(source)
+            ));
+        }
         // What changes and why it waits for review, then the exact diff.
         out.push_str(&m.summary().text());
         out.push('\n');
@@ -655,6 +695,9 @@ fn show_text(p: &proposals::Proposal, color: bool) -> String {
             ));
         }
         out.push('\n');
+    }
+    if let Some(outdated) = &p.outdated {
+        out.push_str(&format!("{}\n", outdated.notice()));
     }
     if p.state == "pending" {
         out.push_str(&format!(
@@ -784,8 +827,17 @@ fn approve(config: &Config, id: Option<&str>, json: bool) -> Result<Printed, Fai
     approve_one(&core, id).map(Printed::from)
 }
 
+/// One proposal, marked when it can no longer be applied.
+fn shown_proposal(core: &Core, id: &str) -> Result<Result<proposals::Proposal, Refusal>, Failure> {
+    let mut found = proposals::get_proposal(core, id)?;
+    if let Ok(p) = &mut found {
+        proposals::mark_outdated(core, std::slice::from_mut(p))?;
+    }
+    Ok(found)
+}
+
 fn approve_one(core: &Core, id: &str) -> Result<Output, Failure> {
-    let proposal = match proposals::get_proposal(core, id)? {
+    let proposal = match shown_proposal(core, id)? {
         Ok(p) => p,
         Err(refusal) => return Ok(Output::Refused(refusal.to_json())),
     };
@@ -961,22 +1013,19 @@ fn run(cli: &Cli) -> Result<Printed, Failure> {
             match action {
                 None | Some(ProposalsAction::List { .. }) => {
                     let all = matches!(action, Some(ProposalsAction::List { all: true }));
-                    let list = proposals::list_proposals(&core, !all)?;
+                    let mut list = proposals::list_proposals(&core, !all)?;
+                    proposals::mark_outdated(&core, &mut list)?;
                     if cli.json {
                         Ok(Output::Done(json!({"status": "ok", "proposals": list})).into())
                     } else {
                         Ok(Printed::Text(list_text(&list)))
                     }
                 }
-                Some(ProposalsAction::Show { id, no_color }) => {
-                    match proposals::get_proposal(&core, id)? {
-                        Err(refusal) => Ok(Output::Refused(refusal.to_json()).into()),
-                        Ok(p) if cli.json => {
-                            Ok(Output::Done(with_status("ok", to_json(&p))).into())
-                        }
-                        Ok(p) => Ok(Printed::Text(show_text(&p, color_wanted(*no_color)))),
-                    }
-                }
+                Some(ProposalsAction::Show { id, no_color }) => match shown_proposal(&core, id)? {
+                    Err(refusal) => Ok(Output::Refused(refusal.to_json()).into()),
+                    Ok(p) if cli.json => Ok(Output::Done(with_status("ok", to_json(&p))).into()),
+                    Ok(p) => Ok(Printed::Text(show_text(&p, color_wanted(*no_color)))),
+                },
             }
         }
         Command::Approve { id, .. } => approve(&config, id.as_deref(), cli.json),
@@ -1410,13 +1459,17 @@ fn home_dir() -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
-/// The configuration file a command reads, or `None` for `--vault` alone; the doctor report
-/// redacts the home directory.
+/// The configuration file a command reads, or `None` for a `--vault` no file configures; the
+/// doctor report redacts the home directory.
 fn config_shown(cli: &Cli) -> Option<String> {
-    let path = match &cli.config {
-        Some(path) => Some(path.clone()),
-        None if cli.vault.is_some() => None,
-        None => default_config_path(),
+    let path = match (&cli.config, &cli.vault) {
+        (Some(path), _) => Some(path.clone()),
+        (None, Some(vault)) => absolute(vault)
+            .and_then(|vault| configured_vault(&vault, &Environment::from_process()))
+            .ok()
+            .flatten()
+            .map(|(path, _)| path),
+        (None, None) => default_config_path(),
     }?;
     Some(path.display().to_string())
 }

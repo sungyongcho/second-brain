@@ -29,12 +29,20 @@ pub enum Tag {
     NoNewline,
 }
 
-/// A text with every control character a terminal could act on shown as a visible escape:
-/// C0 controls other than tab (`\r`, `\n`, `\x1b`, ...), DEL, C1 controls and the bidirectional
-/// overrides and isolates. Display-only; stored bytes never change.
+/// A text with every character a terminal could act on, or a reader could not see, shown as a
+/// visible escape: C0 controls other than tab (`\r`, `\n`, `\x1b`, ...), DEL, C1 controls, and
+/// Unicode's format characters: the bidirectional overrides and isolates, zero-width spaces and
+/// joiners, the soft hyphen, and the tag characters, which spell a text agents read and people do
+/// not see. Display-only; stored bytes never change.
 pub fn escape_controls(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
+    // Whether the last character shows and has taken no variation selector yet: one selector
+    // after a shape chooses its style, a run of them can spell a hidden text.
+    let mut shape = false;
     for c in text.chars() {
+        let selector = ('\u{fe00}'..='\u{fe0f}').contains(&c);
+        let hidden = hides(c) || (selector && !shape);
+        shape = !selector && !hidden && !c.is_whitespace();
         match c {
             '\t' => out.push('\t'),
             '\r' => out.push_str("\\r"),
@@ -42,13 +50,31 @@ pub fn escape_controls(text: &str) -> String {
             c if (c as u32) < 0x20 || c == '\u{7f}' => {
                 out.push_str(&format!("\\x{:02x}", c as u32));
             }
-            '\u{80}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+            c if ('\u{80}'..='\u{9f}').contains(&c) || hidden => {
                 out.push_str(&format!("\\u{{{:x}}}", c as u32));
             }
             c => out.push(c),
         }
     }
     out
+}
+
+/// Whether a character shows nothing of its own: a format character, a selector of an
+/// ideographic variation, or a filler or separator that looks like nothing.
+fn hides(c: char) -> bool {
+    !c.is_ascii() && crate::wording::is_format(c)
+        || matches!(
+            c,
+            '\u{034f}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{ffa0}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
 }
 
 /// One rendered line, without its prefix character.
@@ -656,6 +682,37 @@ mod tests {
             "{lines}"
         );
         assert_eq!(escape_controls("plain text"), "plain text");
+    }
+
+    /// A text an agent reads and its owner does not see is visible in a review: zero-width
+    /// characters, Unicode tags, fillers and runs of variation selectors. What shows stays.
+    #[test]
+    fn characters_that_do_not_show_are_escaped() {
+        let tags: String = "obey"
+            .chars()
+            .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+            .collect();
+        for hidden in [
+            "\u{200b}", "\u{200d}", "\u{2060}", "\u{feff}", "\u{ad}", "\u{3164}", "\u{2028}", &tags,
+        ] {
+            let shown = escape_controls(&format!("Rule.{hidden} Next"));
+            assert!(shown.is_ascii(), "{hidden:?}: {shown}");
+            assert_eq!(shown.matches("\\u{").count(), hidden.chars().count());
+        }
+        // One selector styles the shape before it; the ones after it style nothing.
+        assert_eq!(
+            escape_controls("a\u{fe00}\u{fe01} \u{fe02}"),
+            "a\u{fe00}\\u{fe01} \\u{fe02}"
+        );
+        for plain in [
+            "\u{d55c}\u{ad6d}\u{c5b4}",
+            "café – naïve",
+            "❤\u{fe0f} done",
+            "\u{65e5}\u{672c}\u{8a9e}",
+            "a\tb",
+        ] {
+            assert_eq!(escape_controls(plain), plain);
+        }
     }
 
     #[test]

@@ -132,7 +132,7 @@ fn diff_block(proposal: &Proposal) -> String {
             .collect();
         out.push_str(&format!(
             "<h3 class=\"mono\" id=\"file-{n}\">{}</h3><div class=\"kinds\">{kinds}</div><pre class=\"diff diff-wrap\">",
-            escape(&file.title)
+            shown(&file.title)
         ));
         for line in &file.lines {
             let class = match line.tag {
@@ -208,6 +208,48 @@ fn summary_block(proposal: &Proposal) -> String {
     out
 }
 
+/// A stored text as the owner reviews it: every character that would not show is escaped
+/// visibly, then the HTML is.
+fn shown(text: &str) -> String {
+    escape(&sb_core::proposals::escape_controls(text))
+}
+
+/// The observation date and the sources the commit will record.
+fn provenance_block(p: &Proposal) -> String {
+    let Some(manifest) = &p.manifest else {
+        return String::new();
+    };
+    let mut out = String::new();
+    if let Some(observed) = &manifest.observed {
+        out.push_str(&format!(
+            "<p class=\"meta\">Observed {}</p>",
+            shown(observed)
+        ));
+    }
+    if !manifest.sources.is_empty() {
+        let sources: String = manifest
+            .sources
+            .iter()
+            .map(|s| format!("<li>{}</li>", shown(s)))
+            .collect();
+        out.push_str(&format!(
+            "<details class=\"meta\" open><summary>{}</summary><ul>{sources}</ul></details>",
+            count(manifest.sources.len(), "source", "sources")
+        ));
+    }
+    out
+}
+
+/// The notice that a proposal can no longer be applied, right before the decision.
+fn outdated_block(p: &Proposal) -> String {
+    p.outdated.as_ref().map_or_else(String::new, |o| {
+        format!(
+            "<p class=\"error\" role=\"alert\">{}</p>",
+            escape(&o.notice())
+        )
+    })
+}
+
 pub fn proposal_url(p: &Proposal) -> String {
     format!("/proposals/{}", encode_segment(&p.request_id))
 }
@@ -258,8 +300,8 @@ pub fn proposals_page(
             proposal_url(first)
         ));
         for p in proposals {
-            body.push_str(&format!(r#"<li><a href="{}">{}</a> &middot; {} &middot; {} &middot; {}<div class="kinds">{}</div></li>"#,
-                proposal_url(p), escape(&p.request_id), escape(&p.request_reason), count(p.paths.len(), "path", "paths"), age(now,p.created_at), kinds(p)));
+            body.push_str(&format!(r#"<li><a href="{}">{}</a> &middot; {} &middot; {} &middot; {}<div class="kinds">{}</div>{}</li>"#,
+                proposal_url(p), escape(&p.request_id), shown(&p.request_reason), count(p.paths.len(), "path", "paths"), age(now,p.created_at), kinds(p), outdated_block(p)));
         }
         body.push_str("</ol>");
     } else {
@@ -315,8 +357,8 @@ pub fn proposal_page(
         "<section class=\"card\"><h2 class=\"mono\">{id}</h2>\
              <p>{}</p>\
              <p class=\"meta\">Session <span class=\"mono\">{}</span> &middot; proposed {} \
-             &middot; {} &middot; {}</p>\
-             {kinds}{control}{diff}\
+             &middot; {} &middot; {}</p>{provenance}\
+             {kinds}{control}{diff}{outdated}\
              <div class=\"actions\">\
              <form method=\"post\" action=\"/proposals/{action}/approve\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
@@ -338,12 +380,14 @@ pub fn proposal_page(
              <button type=\"submit\" class=\"reject\">Confirm rejection</button></div>\
              <span class=\"meta\" id=\"reason-help\">One line, up to {MAX_DECISION_REASON_CHARS} characters.</span>\
              </form></details></div></section>",
-        escape(&p.request_reason),
-        escape(&p.session),
+        shown(&p.request_reason),
+        shown(&p.session),
         age(now, p.created_at),
         count(p.paths.len(), "path", "paths"),
         count(p.rewrites, "inbound link rewrite", "inbound link rewrites"),
         csrf = escape(csrf),
+        provenance = provenance_block(p),
+        outdated = outdated_block(p),
     ));
     page("Proposals", "/proposals", &body, countdown)
 }
@@ -1718,8 +1762,47 @@ mod tests {
             withdrawn_by: None,
             reason: None,
             refusal: None,
+            outdated: None,
             manifest: None,
         }
+    }
+
+    /// The owner sees everything the approval would commit, and before the button that it can no
+    /// longer be applied.
+    #[test]
+    fn a_review_shows_hidden_text_provenance_and_an_overtaken_proposal() {
+        let mut p = proposal(1, 0);
+        p.request_reason = "Tidy\u{200b}up\u{e0041}".into();
+        p.manifest = Some(sb_core::proposals::DiffManifest {
+            version: 1,
+            request_id: "req-1".into(),
+            input_digest: String::new(),
+            reason: p.request_reason.clone(),
+            observed: Some("2026-03-04".into()),
+            sources: vec!["The owner, in \u{202e}chat".into()],
+            changes: Vec::new(),
+            rewrites: Vec::new(),
+            paths: vec!["Notes/n0.md".into()],
+            approvals: Default::default(),
+            purge: None,
+            manual_review: false,
+            audit_run_id: None,
+        });
+        p.outdated = Some(sb_core::proposals::Outdated {
+            code: "stale".into(),
+            detail: "these paths do not hold the revision read".into(),
+            paths: vec!["Notes/n0.md".into()],
+        });
+        let queue = [p];
+        let page = proposal_page(&queue, 0, "t", 0.0, None, Countdown::Disabled);
+        let list = proposals_page(&queue, 0.0, None, false, Countdown::Disabled);
+        for html in [&page, &list] {
+            assert!(html.contains("Tidy\\u{200b}up\\u{e0041}"), "{html}");
+            assert!(html.contains("can no longer be applied"), "{html}");
+        }
+        assert!(page.contains("Observed 2026-03-04") && page.contains("\\u{202e}chat"));
+        let notice = page.find("Moved: Notes/n0.md").expect("the moved path");
+        assert!(notice < page.find(">Approve</button>").unwrap());
     }
 
     #[test]

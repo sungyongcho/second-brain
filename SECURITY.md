@@ -52,8 +52,11 @@ process; it changes no approval requirement, and approval still requires the hum
 
 By default, `approve`, `reject` and `ui` refuse `human_presence_required` unless both standard input and
 standard output are an interactive terminal and none of these coding-agent environment markers
-is set: `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION`, `T3_AGENT`, `CURSOR_AGENT`,
-`DEVIN_SESSION`, `CI`, `SECOND_BRAIN_AUDIT`. `approve <id>` also asks the operator to type the proposal id (or its first
+is set: `AI_AGENT` (Claude Code, Devin), `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`,
+`CODEX_CI`, `ANTIGRAVITY_AGENT`, `ANTIGRAVITY_CONVERSATION_ID`, `CURSOR_AGENT`, `T3CODE_THREAD_ID`
+(every agent T3 Code starts, not its own terminals), `CI`, `SECOND_BRAIN_AUDIT`. The names were read
+in the shell of each client's command tool and are held in a test: some of those shells are
+terminals, so that only a marker tells the agent from the owner. `approve <id>` also asks the operator to type the proposal id (or its first
 twelve characters) before it commits. Bulk approval asks for the displayed queue count. Every approved commit carries `Approved: tty` or
 `Approved: ui` and `Proposal-Id` trailers, and `second-brain status` lists Core commits whose
 trailers disagree.
@@ -74,7 +77,12 @@ hostile process with the owner's permissions.
 Single-proposal review shows the full unified diff of the stored manifest: every explicit
 change and every inbound link rewrite Core computed. Bulk approval lists proposal summaries.
 In both cases, each approval recomputes that manifest from
-the live Vault under the writer lock and refuses `stale` if anything differs.
+the live Vault under the writer lock and refuses `stale` if anything differs. A proposal that
+could not be applied any more says so before the decision, with the paths that moved. Control
+characters and characters that do not show (bidirectional overrides, zero-width characters, Unicode
+tags) are displayed as escapes, in the diff and in the reason and sources beside it.
+
+Naming a configured Vault with `--vault` keeps its configuration, `gate_all_writes` included.
 
 ## Filesystem and subprocess hardening
 

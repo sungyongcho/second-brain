@@ -7,7 +7,8 @@ use std::fmt::Write as _;
 use std::io::{BufRead, Write};
 
 pub(super) fn approve_all(core: &Core, json: bool) -> Result<Printed, Failure> {
-    let pending = proposals::list_proposals(core, true)?;
+    let mut pending = proposals::list_proposals(core, true)?;
+    proposals::mark_outdated(core, &mut pending)?;
     if !pending.is_empty() {
         let count = pending.len();
         let mut stderr = std::io::stderr().lock();

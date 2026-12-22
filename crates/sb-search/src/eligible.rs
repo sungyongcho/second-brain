@@ -15,6 +15,9 @@ use std::collections::BTreeSet;
 
 use rusqlite::Connection;
 use rusqlite::types::Value;
+use sb_core::documents::Role;
+
+use crate::fuse::file_date;
 
 /// The area left out of a search unless named.
 pub const SYSTEM: &str = "System";
@@ -90,6 +93,33 @@ fn names_system(filters: &Filters) -> bool {
         .as_deref()
         .is_some_and(|s| s == SYSTEM || s.starts_with("System/"))
         || filters.area.as_deref().map(str::trim) == Some(SYSTEM)
+}
+
+/// Whether the request asks for records of a day: logs by role, a `logs` folder, or a scope whose
+/// own name is dated.
+pub fn asks_for_records(filters: &Filters) -> bool {
+    filters.role.as_deref().map(str::trim) == Some(Role::Log.as_str())
+        || clean_scope(filters.scope.as_deref()).is_some_and(|scope| {
+            scope
+                .split('/')
+                .any(|part| part == "logs" || file_date(part).is_some())
+        })
+}
+
+/// Whether the filters would let a document at `path` into a search, as far as its path tells: a
+/// document the index could not read has no tag and no standing.
+pub fn admits(filters: &Filters, path: &str) -> bool {
+    let Ok(place) = sb_core::documents::place(path) else {
+        return false;
+    };
+    let area = place.area().map_or("root", |area| area.as_str());
+    clean_scope(filters.scope.as_deref()).is_none_or(|scope| sb_core::view::within(path, &scope))
+        && filters.area.as_deref().is_none_or(|a| a.trim() == area)
+        && filters
+            .role
+            .as_deref()
+            .is_none_or(|r| place.role.is_some_and(|role| role.as_str() == r.trim()))
+        && (area != SYSTEM || names_system(filters))
 }
 
 fn select(conn: &Connection, filters: &Filters, system: Option<bool>) -> rusqlite::Result<IdSet> {

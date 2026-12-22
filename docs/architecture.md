@@ -314,6 +314,11 @@ tokens to property keys and gives an extra vote to sources asserting a value on 
 It treats both sides of a conflict alike. Query wording, note summaries and link direction
 never set the date or decide whether a claim still holds.
 
+The fused order then gives way in one respect. A record of a day (a day in its file name, such as a
+log) often repeats the words of a question more often than the document that owns the answer now,
+so at most two of the first five results are such records unless the request asks for them. It is a
+rule on places, not on scores: no lane weight tells a record from a present document.
+
 The Markdown reader owns the fence boundaries used by validation, approval and indexing.
 One [timeline](evidence.md) classifies the selected sources for one calendar day (UTC today
 by default). Search includes eligible peers of a candidate's claims even if they did not
@@ -328,9 +333,11 @@ not a claim. Logs and finished sources cannot supply current claims.
 Ranking is checked as an outcome, not only lane by lane. `crates/sb-search/tests/accuracy.rs`
 holds natural questions with the note that answers each: 30 must rank that note first, two
 questions with no answer must return nothing, and one paraphrase that the lexical lanes rank
-fourth stays in the file with that rank. Fused scores are rank-based, so they do not say how
-strong a match is, and there is no relevance floor: words shared with an unrelated note are
-enough for it to be returned.
+fourth stays in the file with that rank. A second set puts six dated logs about each topic beside
+the note that owns its present state and counts how many owners are among the first five. Fused
+scores are rank-based, so they do not say how strong a match is, and there is no relevance floor:
+words shared with an unrelated note are enough for it to be returned. What an answer does say is
+whether any searched document holds every word of the query (`partial`).
 
 A live `health` or `context` may refresh `search.sqlite` under the rule in "What the split
 costs". It never writes `state.sqlite`.

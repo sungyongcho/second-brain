@@ -2,6 +2,7 @@
 
 mod support;
 
+use std::fs;
 use std::time::{Duration, Instant};
 
 use sb_core::documents::time::Date;
@@ -536,7 +537,7 @@ fn change_histories_take_at_most_one_slot() {
     let found = paths(&resp);
     let histories = found
         .iter()
-        .filter(|p| p.ends_with("-change-history.md"))
+        .filter(|p| p.contains("-change-history"))
         .count();
     assert_eq!(histories, 1, "{found:?}");
     assert!(
@@ -601,6 +602,122 @@ fn limits_are_bounded() {
         assert_eq!(err.code(), "invalid_request");
     }
     assert_eq!(fx.search(&req("acme", 12)).results.len(), 12);
+}
+
+/// An answer says when it is weak: the words no document holds, or that no single one holds them
+/// all, wherever in it they stand.
+#[test]
+fn a_search_says_when_no_document_holds_every_word() {
+    let fx = Fx::new(&[(
+        "Notes/tides.md",
+        "# Tides\n\nWhen the harbour is deep enough.\n\n## Morning\n\nHigh water at the quay.\n\n\
+         ## Evening\n\nThe lantern is lit at dusk.\n"
+            .to_owned(),
+    )]);
+    let partial = |query: &str| fx.search(&req(query, 5)).partial;
+    assert_eq!(partial("harbour"), None);
+    // One word in the lead, one in each section, and an inflected form.
+    assert_eq!(partial("harbour quay lanterns"), None);
+    let weak = partial("harbour submarine periscope").unwrap();
+    assert_eq!(weak.absent, ["submarine", "periscope"]);
+    // Every word is somewhere, and nowhere together.
+    let apart = partial("harbour tokenizer").unwrap();
+    assert!(apart.absent.is_empty(), "{apart:?}");
+    assert!(
+        apart
+            .detail
+            .contains("No searched document holds every word")
+    );
+    // The words are looked for where the search looked.
+    let mut narrow = req("harbour", 5);
+    narrow.filters.area = Some("Life".to_owned());
+    let nothing = fx.search(&narrow);
+    assert!(nothing.results.is_empty());
+    assert_eq!(nothing.partial.unwrap().absent, ["harbour"]);
+    // A strong answer carries no sign at all.
+    let json = serde_json::to_value(fx.search(&req("harbour", 5))).unwrap();
+    assert!(json.get("partial").is_none() && json.get("unindexed").is_none());
+}
+
+/// A note that left the index because a hand edit broke it is named by the searches that would
+/// have looked at it.
+#[test]
+fn a_search_names_the_notes_the_index_cannot_hold() {
+    let fx = Fx::search_fixture();
+    let path = "Notes/job-scheduling.md";
+    let good = fs::read_to_string(fx.root().join(path)).unwrap();
+    assert!(paths(&fx.search(&req("nightly batch scheduler", 5))).contains(&path.to_owned()));
+    fx.edit(path, &format!("---\nverified: [\n---\n{good}"));
+    let found = fx.search(&req("nightly batch scheduler", 5));
+    assert!(!paths(&found).contains(&path.to_owned()));
+    assert_eq!(found.unindexed, [path]);
+    let elsewhere = |scope: Option<&str>, area: Option<&str>, role: Option<&str>| {
+        let mut request = req("nightly batch scheduler", 5);
+        request.filters.scope = scope.map(str::to_owned);
+        request.filters.area = area.map(str::to_owned);
+        request.filters.role = role.map(str::to_owned);
+        fx.search(&request).unindexed
+    };
+    assert_eq!(elsewhere(Some("Notes"), None, Some("note")), [path]);
+    assert!(elsewhere(None, Some("Projects"), None).is_empty());
+    assert!(elsewhere(Some("Projects/acme-api"), None, None).is_empty());
+    assert!(elsewhere(None, None, Some("log")).is_empty());
+    fx.edit(path, &good);
+    assert!(
+        fx.search(&req("nightly batch scheduler", 5))
+            .unindexed
+            .is_empty()
+    );
+}
+
+/// A request for records gets them as they rank: by role, by a `logs` folder, or by a dated scope.
+#[test]
+fn a_request_for_records_is_not_held_to_two() {
+    let logs: Vec<(String, String)> = (1..=6)
+        .map(|n| {
+            (
+                format!("Projects/acme-api/logs/2026-03-0{n}-pelican.md"),
+                format!("# Pelican {n}\n\nThe pelican came back.\n\n## Outcome\n\nIt stayed.\n"),
+            )
+        })
+        .chain((1..=4).map(|n| {
+            (
+                format!("Notes/bird-{n}.md"),
+                format!("# Bird {n}\n\nA long note on birds.\n\n## Kinds\n\nOne is a pelican.\n"),
+            )
+        }))
+        .collect();
+    let docs: Vec<(&str, String)> = logs.iter().map(|(p, t)| (p.as_str(), t.clone())).collect();
+    let fx = Fx::new(&docs);
+    let dated = |scope: Option<&str>, role: Option<&str>, limit: usize| {
+        let mut request = req("pelican", limit);
+        request.filters.scope = scope.map(str::to_owned);
+        request.filters.role = role.map(str::to_owned);
+        let found = fx.search(&request);
+        found
+            .results
+            .iter()
+            .take(5)
+            .filter(|h| {
+                h.dated
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with("2026-03-0"))
+            })
+            .count()
+    };
+    assert_eq!(dated(None, None, 5), 2);
+    assert_eq!(dated(None, None, 12), 2);
+    assert_eq!(dated(Some("Projects/acme-api"), None, 5), 2);
+    assert_eq!(dated(None, Some("log"), 5), 5);
+    assert_eq!(dated(Some("Projects/acme-api/logs"), None, 5), 5);
+    assert_eq!(
+        dated(
+            Some("Projects/acme-api/logs/2026-03-04-pelican.md"),
+            None,
+            5
+        ),
+        1
+    );
 }
 
 #[test]

@@ -81,9 +81,11 @@ pub const TOOLS: &[Tool] = &[
                       unsearched.System counts its matches. If positive, repeat the query there \
                       before reporting that nothing is recorded. include_finished separately adds \
                       finished records, which are history. as_of sets the day for dated hints, \
-                      never a file date filter. Use evidence for dated keys. \
-                      Follow up with pull_note: a preview \
-                      is not evidence.",
+                      never a file date filter. Use evidence for dated keys. A result with \
+                      `dated` records that day; at most two of the first five are such records \
+                      unless role is log or scope names a logs folder. `partial` says that no \
+                      document holds every word, `unindexed` names notes that search cannot \
+                      read. Follow up with pull_note: a preview is not evidence.",
         profiles: READS,
         schema: search_schema,
         call: call_search,

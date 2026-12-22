@@ -302,6 +302,55 @@ pub fn lanes(conn: &Connection, q: &Query, ids: &IdSet, limit: usize) -> rusqlit
     })
 }
 
+/// What the words of a query find on their own.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Coverage {
+    /// Whether one note holds every word, wherever in it.
+    pub complete: bool,
+    /// The words no note holds, as typed.
+    pub absent: Vec<String>,
+}
+
+/// Looks each word up on its own over the notes of `ids`, as a stem or as the start of a word:
+/// the AND form of a lane sees one chunk at a time, and a note may hold the words apart.
+pub fn coverage(conn: &Connection, q: &Query, ids: &IdSet) -> rusqlite::Result<Coverage> {
+    let mut common: Option<BTreeSet<i64>> = None;
+    let mut absent = Vec::new();
+    for token in &q.tokens {
+        let word = Query {
+            tokens: vec![token.clone()],
+        };
+        let mut found: BTreeSet<i64> = BTreeSet::new();
+        for expr in [word.exact(Combine::And), word.prefix(Combine::And)]
+            .into_iter()
+            .flatten()
+        {
+            for table in [
+                "SELECT n.id FROM notes_fts JOIN notes n ON n.id = notes_fts.rowid \
+                 WHERE notes_fts MATCH ?1 AND n.id IN (SELECT value FROM json_each(?2))",
+                "SELECT DISTINCT c.note_id FROM chunks_fts JOIN chunks c ON c.id = chunks_fts.rowid \
+                 WHERE chunks_fts MATCH ?1 AND c.note_id IN (SELECT value FROM json_each(?2))",
+            ] {
+                let mut stmt = conn.prepare(table)?;
+                for id in stmt.query_map(params![expr, ids.json], |r| r.get(0))? {
+                    found.insert(id?);
+                }
+            }
+        }
+        if found.is_empty() {
+            absent.push(token.clone());
+        }
+        common = Some(match common {
+            None => found,
+            Some(so_far) => so_far.intersection(&found).copied().collect(),
+        });
+    }
+    Ok(Coverage {
+        complete: common.is_some_and(|notes| !notes.is_empty()),
+        absent,
+    })
+}
+
 /// How many notes of `ids` the query matches lexically (lanes 1A and 1B, OR form).
 pub fn match_count(conn: &Connection, q: &Query, ids: &IdSet) -> rusqlite::Result<usize> {
     if q.is_empty() || ids.is_empty() {

@@ -578,7 +578,18 @@ with up to three key, state and line hints, a bounded `excerpt`
 from the winning chunk on the top five hits, `score`, `route`, `outbound_links`, plus
 `unsearched`, `vectors_used` and `index_stale`). The top-level `as_of` gives the effective
 day even when no document matches. A query keeps at most 32 distinct normalized
-tokens; later ones are dropped. `pull` (alias `read`) returns a whole document, one section or a
+tokens; later ones are dropped.
+
+A document with a day in its file name, such as a log, is a record of that day: its result carries
+that day in `dated`. At most two such records stand among the first five results, so that the
+document that owns the present state is not buried under the records about it; the others follow.
+A search with `--role log`, or with a `--scope` that names a `logs` folder or a dated path, gets the
+records as they rank. A device's change history and one dated part of a change history take at most
+one place each. When no searched document holds every word of the query, `partial` says so and
+names the words found nowhere (`absent`). `unindexed` names documents the search could not look at,
+such as a note whose frontmatter broke; `health` says what is wrong with them.
+
+`pull` (alias `read`) returns a whole document, one section or a
 line span from disk, and refuses with `stale`, `ambiguous_section`, `section_not_found` or
 `source_not_found` (with up to three candidate paths) instead of guessing. A whole document
 longer than 64 KiB is cut after its last whole line within the bound (`truncated: true`) and

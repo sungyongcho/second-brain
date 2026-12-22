@@ -22,7 +22,7 @@
 
 Profiles: `read-only`, `full`, `audit`
 
-Stage-1 hybrid search (BM25 lanes, structural graph PPR, optional vectors). Returns compact previews with revision, best_section, route and outbound_links; the top five hits carry bounded winning-chunk excerpts of up to 320 Unicode scalar values plus an optional ellipsis. System is searched only when area is System or scope names System; otherwise unsearched.System counts its matches. If positive, repeat the query there before reporting that nothing is recorded. include_finished separately adds finished records, which are history. as_of sets the day for dated hints, never a file date filter. Use evidence for dated keys. Follow up with pull_note: a preview is not evidence.
+Stage-1 hybrid search (BM25 lanes, structural graph PPR, optional vectors). Returns compact previews with revision, best_section, route and outbound_links; the top five hits carry bounded winning-chunk excerpts of up to 320 Unicode scalar values plus an optional ellipsis. System is searched only when area is System or scope names System; otherwise unsearched.System counts its matches. If positive, repeat the query there before reporting that nothing is recorded. include_finished separately adds finished records, which are history. as_of sets the day for dated hints, never a file date filter. Use evidence for dated keys. A result with `dated` records that day; at most two of the first five are such records unless role is log or scope names a logs folder. `partial` says that no document holds every word, `unindexed` names notes that search cannot read. Follow up with pull_note: a preview is not evidence.
 
 Input schema:
 

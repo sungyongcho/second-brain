@@ -32,6 +32,8 @@ pub const MAX_LIMIT: usize = 12;
 pub const OUTBOUND_LINKS: usize = 3;
 /// The number of top hits that carry an excerpt.
 pub const EXCERPT_HITS: usize = 5;
+/// The most documents a search names that the index cannot hold.
+pub const UNINDEXED_SHOWN: usize = 5;
 /// The most Unicode scalar values in an excerpt before its ellipsis.
 pub const MAX_EXCERPT_CHARS: usize = 320;
 
@@ -123,6 +125,9 @@ pub struct Hit {
     pub area: String,
     pub scope: String,
     pub standing: String,
+    /// The day in the document's file name: it is a record of that day, not of the present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dated: Option<String>,
     pub verified_at: Option<String>,
     pub summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -163,8 +168,25 @@ pub struct SearchResponse {
     /// vector. A stored vector of another dimension is not one.
     pub vectors_used: bool,
     pub index_stale: bool,
+    /// Set when no searched document holds every word of the query.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partial: Option<Partial>,
+    /// Documents in the searched scope that the index cannot hold, such as a note whose
+    /// frontmatter broke: no search finds them, and `health` says what is wrong. At most
+    /// [`UNINDEXED_SHOWN`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unindexed: Vec<String>,
     #[serde(skip)]
     pub stats: Stats,
+}
+
+/// The sign of a weak answer: the results hold some of the query's words only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Partial {
+    pub detail: &'static str,
+    /// The words no searched document holds.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub absent: Vec<String>,
 }
 
 /// What a ranking may use beyond `search.sqlite`.
@@ -246,6 +268,7 @@ pub fn rank(
         ..Stats::default()
     };
     let unsearched = unsearched(conn, &q, &eligible)?;
+    let unindexed = unindexed(conn, &req.filters)?;
     if q.is_empty() {
         return Ok(SearchResponse {
             as_of: day.to_string(),
@@ -253,10 +276,18 @@ pub fn rank(
             unsearched,
             vectors_used: false,
             index_stale: false,
+            partial: None,
+            unindexed,
             stats,
         });
     }
     let lanes = lexical::lanes(conn, &q, &eligible.notes, req.limit)?;
+    let covered = lexical::coverage(conn, &q, &eligible.notes)?;
+    let partial = (!covered.complete).then_some(Partial {
+        detail: "No searched document holds every word of the query, so these results match it in \
+                 part: read them before relying on one, and take a gap for possible.",
+        absent: covered.absent,
+    });
     let mut chunk_of: HashMap<(Lane, i64), i64> = HashMap::new();
     let mut lists: Vec<(Lane, Vec<(i64, String)>)> = Vec::new();
     for (lane, hits) in [
@@ -341,7 +372,12 @@ pub fn rank(
         lists.push((Lane::Current, signals.current));
         fused = fuse::fuse(&lists);
     }
-    let fused = fuse::diversify(fused, req.limit);
+    let dated = if eligible::asks_for_records(&req.filters) {
+        usize::MAX
+    } else {
+        fuse::DATED_SLOTS
+    };
+    let fused = fuse::diversify(fused, req.limit, dated);
     let mut results = Vec::with_capacity(fused.len());
     for (rank, f) in fused.iter().enumerate() {
         let mut hit = preview(
@@ -361,8 +397,30 @@ pub fn rank(
         unsearched,
         vectors_used,
         index_stale: false,
+        partial,
+        unindexed,
         stats,
     })
+}
+
+/// The documents the last walk found and the judge kept out of the index, as far as the request's
+/// filters would have searched them.
+fn unindexed(conn: &Connection, filters: &Filters) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT r.key FROM meta m, json_each(m.value, '$.rejected') r \
+         WHERE m.key = 'survey_json' ORDER BY r.key",
+    )?;
+    let mut out = Vec::new();
+    for path in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        let path = path?;
+        if eligible::admits(filters, &path) {
+            out.push(path);
+            if out.len() == UNINDEXED_SHOWN {
+                break;
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn unsearched(
@@ -524,6 +582,7 @@ fn preview(
                 area: r.get(4)?,
                 scope: r.get(5)?,
                 standing: r.get(6)?,
+                dated: fuse::file_date(&f.path).map(str::to_owned),
                 verified_at: r.get(7)?,
                 summary: r.get(8)?,
                 evidence: None,

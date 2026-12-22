@@ -100,7 +100,9 @@ file system that ignores case: a write or move onto such a name refuses `judged`
 (`path_case_collision`), a rename that changes only the case goes through another name in two
 writes, and a read finds a document only under its exact spelling.
 [filesystem-support.md](filesystem-support.md#names-that-differ-only-by-case) says what happens
-when a person renames by case outside Core, and what heals it. `write`
+when a person renames by case outside Core, and what heals it. A path under a file, or a document
+over a folder, refuses `judged` (`not_writable`), and so does a name longer than the file system
+holds (`path_syntax`); a folder Core may not change refuses `unreadable`. `write`
 and `propose` share one request-id namespace, and `propose` takes the writer lock like a write,
 so it too can refuse `busy`. Resending a `request_id` with the same change set replays its
 receipt (`"replayed": true`) while its commit is in the Vault history; a different change set, or
@@ -108,9 +110,22 @@ an id a proposal holds in any state, refuses `request_conflict`. A Core commit i
 and `Input-Digest` trailers, not only its SHA: after a person's rebase or amend, recovery binds
 the request to the rewritten commit and writes continue; after a reset discards the commit,
 recovery drops the ledger row, and a resend applies the change set again as a new write.
-`recover` exits 1 with `"status": "incomplete"` while `unfinished` names work it could not finish
-(writes refuse `busy` until it does); an explicit `recover` also drops ledger rows a deleted
+`recover` exits 1 with `"status": "incomplete"` while `unfinished` names work it could not finish.
+Writes and `index` refuse `busy` until it does, with the cause and the way out: sending the
+request again does not help. Only what concerns the whole Vault is left unfinished, such as a full
+disk or a lock on the Git index. An explicit `recover` also drops ledger rows a deleted
 branch left behind, and a resend of such a request applies again as a new write.
+
+A **held save** is text Core wrote that its path does not hold. The receipt (also a replay's) lists
+it in `held_saves`, `health` reports it as an error, and the bytes stand under
+`.git/second-brain-held/`. There are three causes:
+
+- A person saved the file while Core published it. Their save stays.
+- A commit put the old text back into Git: one made while Core published, or one made after a crash
+  from the files the crash left behind.
+- The path could not be published after its commit, for example in a folder that lost its write
+  permission. It stops no other path and no other write. Remove the cause and run
+  `second-brain recover`, which puts the file in place and drops the record.
 
 With a configured `[governance] on_proposal` program, a new proposal receipt includes
 `on_proposal` with `started` or `not started: <error>`.
@@ -127,6 +142,9 @@ or a `path_syntax` name (such as one that is not NFC) under its own code.
 release that derives other rows from the same documents needs no `--rebuild`: the index records
 the version of its projection, and the first `index`, write or live read of the new binary
 rebuilds an index that an earlier release projected. Until then `index_stale` is true.
+
+`search.sqlite` is a cache. When SQLite finds it damaged, the next write or `index` moves it to
+`search.sqlite.damaged` and builds a new one; `index --rebuild` checks every page first.
 
 ## Status
 

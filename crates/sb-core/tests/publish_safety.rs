@@ -10,8 +10,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use sb_core::documents::ApprovalKind;
-use sb_core::git::{PUBLISHED_REF, SETTLED_REF};
-use sb_core::turn::publish::{JOURNAL_FILE, Placed, Publisher, journal_entries};
+use sb_core::git::SETTLED_REF;
+use sb_core::turn::publish::{FileMode, JOURNAL_FILE, Placed, Publisher, journal_entries};
 use sb_core::turn::{
     Approval, ApprovedVia, Change, CoreError, Faults, Outcome, RefusalCode, held_saves,
 };
@@ -186,16 +186,21 @@ fn publication_refuses_a_symlinked_parent_without_touching_the_outside() {
     std::os::unix::fs::symlink(&outside_notes, root.join("Notes")).unwrap();
 
     let p = publisher(&fx, &root, "0000000");
-    let err = p
-        .place(PATH, Some(&before), Some(core_text().as_bytes()), false)
-        .unwrap_err();
-    assert!(sb_core::fs_exchange::is_escape(&err), "{err}");
-    let err = p.place(PATH, Some(&before), None, false).unwrap_err();
-    assert!(sb_core::fs_exchange::is_escape(&err), "{err}");
-    let err = p
-        .place("Notes/brand-new.md", None, Some(b"new\n"), false)
-        .unwrap_err();
-    assert!(sb_core::fs_exchange::is_escape(&err), "{err}");
+    let mode = FileMode::default();
+    let text = core_text();
+    for (path, was, now) in [
+        (PATH, Some(before.as_slice()), Some(text.as_bytes())),
+        (PATH, Some(before.as_slice()), None),
+        ("Notes/brand-new.md", None, Some(b"new\n".as_slice())),
+    ] {
+        match p.place(path, was, now, mode).unwrap() {
+            Placed::Held(save) => {
+                assert!(save.unpublished, "{save:?}");
+                assert!(save.detail.contains("refused: "), "{save:?}");
+            }
+            other => panic!("expected a held path: {other:?}"),
+        }
+    }
     fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(
         fs::read(&target).unwrap(),
@@ -223,7 +228,12 @@ fn publication_never_follows_a_symlinked_target() {
     // The symlink is an entry Core did not write: it stays, Core's bytes are held, and the
     // outside file is neither read into the held save nor replaced.
     match p
-        .place(PATH, Some(&before), Some(core_text().as_bytes()), false)
+        .place(
+            PATH,
+            Some(&before),
+            Some(core_text().as_bytes()),
+            FileMode::default(),
+        )
         .unwrap()
     {
         Placed::Held(_) => {}
@@ -260,16 +270,34 @@ fn recovery_refuses_a_symlinked_parent_after_a_crash() {
     std::os::unix::fs::symlink(&outside_notes, root.join("Notes")).unwrap();
 
     let report = fx.core().recover(&Faults::default()).unwrap().unwrap();
+    assert!(report.unfinished.is_empty(), "{:?}", report.unfinished);
+    let [save] = report.held_saves.as_slice() else {
+        panic!("one held path: {:?}", report.held_saves);
+    };
     assert!(
-        report.unfinished.iter().any(|u| u.contains("refused")),
-        "{:?}",
-        report.unfinished
+        save.unpublished && save.detail.contains("refused"),
+        "{save:?}"
     );
     assert!(report.published.is_empty());
     fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(fs::read(&target).unwrap(), before);
     assert_eq!(fs::read_dir(&outside_notes).unwrap().count(), 1);
-    assert_ne!(fx.git_ref(PUBLISHED_REF), Some(fx.head()));
+
+    // Once the folder is back, the explicit command puts the file in place and drops the record.
+    fs::remove_file(root.join("Notes")).unwrap();
+    fs::rename(root.join("Notes-moved"), root.join("Notes")).unwrap();
+    let report = fx.core().recover(&Faults::default()).unwrap().unwrap();
+    assert_eq!(report.published, [PATH]);
+    assert_eq!(fx.read(PATH), core_text());
+    assert!(held_saves(&fx.core().held_dir()).is_empty());
+    assert_eq!(fx.git(&["status", "--porcelain"]), "");
+    assert!(
+        fx.core()
+            .recover(&Faults::default())
+            .unwrap()
+            .unwrap()
+            .fast_path
+    );
 }
 
 #[test]

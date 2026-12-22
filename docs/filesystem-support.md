@@ -6,9 +6,11 @@ the bytes it expected. A mismatch means a person saved the file in the meantime 
 an editor such as Obsidian); Core swaps the person's bytes back and keeps its own bytes as a held
 save instead of losing either.
 
-The primitives live in `crates/sb-core/src/fs_exchange.rs`; the tests in
-`crates/sb-core/tests/fs_exchange_roots.rs` run against every local filesystem root the test
-process can reach (the Cargo target directory, the system temp directory and `/dev/shm`).
+The primitives live in `crates/sb-core/src/fs_exchange.rs` and what a write does with them in
+`crates/sb-core/src/turn/publish.rs`; the tests in
+`crates/sb-core/tests/fs_exchange_roots.rs` run that publication against every local filesystem
+root the test process can reach (the Cargo target directory, the system temp directory and
+`/dev/shm`).
 
 ## Primitives
 
@@ -17,7 +19,7 @@ process can reach (the Cargo target directory, the system temp directory and `/d
 | Replace | `renameat2(RENAME_EXCHANGE)` | `renamex_np(RENAME_SWAP)` | unsupported |
 | Create | `renameat2(RENAME_NOREPLACE)` | `renamex_np(RENAME_EXCL)` | unsupported |
 | Delete | no-replace move-aside, compare, unlink | same | unsupported |
-| Move | no-replace rename, compare, undo on mismatch | same | unsupported |
+| Move | create at the new path, then delete at the old one | same | unsupported |
 | Durability | `fsync` of the temp file, then of the parent directory | same | n/a |
 
 Linux calls go through the raw `renameat2` syscall, so they do not depend on the glibc wrapper.
@@ -29,18 +31,24 @@ Verified on Linux 7.0 (x86_64) on ext4 and tmpfs:
 | Check | ext4 | tmpfs |
 |---|---|---|
 | Probe: exchange swaps contents, no-replace refuses an existing target | pass | pass |
-| Create with no-replace; a second create fails `AlreadyExists` and leaves the file intact | pass | pass |
+| Create with no-replace; a file that is there already, or appears meanwhile, stays and Core's bytes are held | pass | pass |
 | Replace: displaced bytes equal the expected bytes, displaced file removed, no temp left | pass | pass |
-| Concurrent save by rename before the exchange: detected, person's bytes restored, Core bytes held | pass | pass |
-| Concurrent in-place save (truncate and write on the same inode): detected and restored | pass | pass |
+| Concurrent in-place save (truncate and write on the same inode) before the exchange: detected, person's bytes restored, Core bytes held | pass | pass |
 | Editor holding an open descriptor: still reads the displaced inode; late writes never reach the published file | pass | pass |
 | Delete: move-aside and unlink; a concurrent save is restored to the path | pass | pass |
-| Move: never replaces an existing destination; a mismatch undoes the move | pass | pass |
+| A replaced or moved file keeps its permission bits (a private note stays private) | pass | pass |
 | Parent directory `fsync` | pass | pass |
 | Exchange with a missing entry fails `NotFound` without side effects | pass | pass |
 | Rename across mounts (ext4 to tmpfs) fails `EXDEV` for both exchange and no-replace, nothing moves | pass | pass |
 
 The same tests pass on macOS 27.2 (Apple silicon) on APFS, through `renamex_np`.
+
+## Paths That Cannot Be Published
+
+A write is refused before its commit when a path cannot stand where it is named: under a file, over
+a folder, with a name of more bytes than the file system holds, or in a folder Core may not change.
+When a path stops being publishable only after the commit, Core holds its bytes, publishes the rest
+and goes on; `second-brain recover` puts the file in place once the cause is gone.
 
 ## Names That Differ Only by Case
 

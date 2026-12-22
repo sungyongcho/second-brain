@@ -105,8 +105,10 @@ applies per file.
   `crates/sb-core/src/sqlite.rs` states the same split: durable on every commit for state,
   durable at checkpoints for the other three.
 - `index --rebuild` rewrites `search.sqlite` in place (`DELETE FROM notes`, a new `index_epoch`)
-  and does not update proposal rows. `index` does run `recover` first, and recovery may finish
-  an interrupted turn in `state.sqlite`. The rebuild itself leaves proposals alone.
+  and does not update proposal rows. A file SQLite finds damaged is set aside as
+  `search.sqlite.damaged` instead, and a new one is filled. `index` does run `recover` first, and
+  recovery may finish an interrupted turn in `state.sqlite`; one it cannot finish refuses `busy`.
+  The rebuild itself leaves proposals alone.
 - Reads write too. Every CLI, MCP and viewer call adds to a counter, and a `pull` adds to a
   per-path read count (`crates/sb-core/src/metrics.rs`). In one file, every read would be a
   writer of the durable database: it would queue behind the write turn and pay its `fsync`. In
@@ -160,12 +162,16 @@ can reach, which is the same history check as `backup --verify-restore`.
 Nothing wraps a Git commit and two database files in one transaction. The steps in
 `crates/sb-core/src/turn/mod.rs` are the consistency protocol.
 
-The commit point is step 8. `commit-tree` writes the commit, then `update-ref` moves the branch
+The commit point is step 8. `commit-tree` writes the commit, its tree is compared with the change
+set (Git's index drops an entry that stands in the way of a new one without a word), then
+`update-ref` moves the branch
 from the expected old OID. After that succeeds the turn returns `committed`, including when a
 later step fails. The `pending` list on the receipt names what is left for recovery. Order after
 the commit:
 
-1. Step 9 publishes the working tree by atomic exchange and advances `refs/second-brain/published`.
+1. Step 9 aligns the person's Git index, publishes the working tree by atomic exchange and advances
+   `refs/second-brain/published`. A path that cannot be published is held and stops nothing else. A
+   person's commit that took the write out of `HEAD` meanwhile is reported on the receipt.
 2. Step 10 updates `search.sqlite` and sets `indexed_commit` to the new commit.
 3. Step 11 settles `state.sqlite` in one transaction (ledger row, proposal state, followups,
    `settled_commit`) and advances `refs/second-brain/settled`.
@@ -176,9 +182,12 @@ manifest). Those writes happen before step 8 and are not the commit point of a s
 The ledger row for a committed request is inserted at step 11, after the Git commit.
 
 `recover` (turn step 2, and `second-brain recover`) finishes a crash. Under the writer lock it
-settles a publish journal left mid-swap, publishes Core commits that are not yet published,
-aligns the Git index, removes stray staging files whose bytes Git already has, brings
-`search.sqlite` to `HEAD`, then runs step 11 from the commit trailers. If `unfinished` is not
+settles a publish journal left mid-swap, aligns the Git index, publishes Core commits that are not
+yet published, removes stray staging files whose bytes Git already has, brings
+`search.sqlite` to `HEAD`, then runs step 11 from the commit trailers. When a commit made after the
+crash took an unfinished write out of `HEAD` again, its text becomes a held save, and the replay of
+the request and `health` say so. The explicit command also tries the held paths again that could
+not be published. If `unfinished` is not
 empty, `recover` exits 1 with `"status": "incomplete"` and writes refuse `busy` until a later
 `recover` finishes.
 
@@ -273,7 +282,8 @@ A write, an approval, `index` and `recover` take an exclusive `flock` on
 that the command refuses `busy`.
 
 Under the lock the turn checks the SQLite floor and the Vault id, runs `recover`, replays a
-known `request_id` or refuses `request_conflict`, then refuses a dirty or unreadable target.
+known `request_id` or refuses `request_conflict`, then refuses a dirty or unreadable target and a
+path where no document can stand or be published.
 It judges the change set (schema, wikilinks and their heading or block anchors, size limits,
 the plan gate) and refuses
 `approval_required` for a gated change. The publication steps, the atomic exchange and the

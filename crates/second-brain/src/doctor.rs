@@ -345,6 +345,15 @@ fn state_checks(config: &Config, id: Option<&str>) -> Vec<Check> {
                     format!("{} opens with the expected schema", db.file_name())
                 },
             ),
+            Err(e) if db == Db::Search && e.is_damaged() => check(
+                &name,
+                Level::Fail,
+                format!(
+                    "{}: {e}; it is a cache: `second-brain index --rebuild` sets the file aside \
+                     and builds a new one",
+                    db.file_name()
+                ),
+            ),
             Err(e) => check(&name, Level::Fail, format!("{}: {e}", db.file_name())),
         });
     }

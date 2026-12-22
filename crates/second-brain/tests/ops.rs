@@ -1120,25 +1120,30 @@ fn unpublished_core_commit(sb: &Sandbox, path: &str, body: &str, request_id: &st
 /// a non-success status; once the cause is gone it finishes and exits 0.
 #[test]
 fn recover_that_cannot_finish_exits_non_zero() {
-    use std::os::unix::fs::PermissionsExt;
-    // Directory permissions do not stop root, the only way this test makes publication fail.
-    if unsafe { libc::geteuid() } == 0 {
-        return;
-    }
     let sb = Sandbox::new();
     sb.init();
     ok(&sb.run(&["index"]));
     let body = "# Crash Note\n\nA short lead for the crash note.\n";
     unpublished_core_commit(&sb, "Devices/workstation/crash-note.md", body, "req-crash");
-    let notes = sb.vault().join("Devices/workstation");
-    fs::set_permissions(&notes, fs::Permissions::from_mode(0o555)).unwrap();
+    // A Git process killed in the Vault left its lock on the index.
+    let lock = sb.vault().join(".git/index.lock");
+    fs::write(&lock, "").unwrap();
     let out = sb.run(&["recover"]);
     let write = sb.run_stdin(&["write", "-"], &note_request("req-after", "after"));
-    fs::set_permissions(&notes, fs::Permissions::from_mode(0o755)).unwrap();
+    let index = sb.run(&["index"]);
+    fs::remove_file(&lock).unwrap();
     let report = refused(&out);
     assert_eq!(report["status"], "incomplete", "{report}");
-    assert!(!report["unfinished"].as_array().unwrap().is_empty());
-    assert_eq!(refused(&write)["code"], "busy");
+    let unfinished = report["unfinished"].to_string();
+    assert!(unfinished.contains("index.lock"), "{unfinished}");
+    // A write and an index both name the cause and the way out, and neither calls the Vault
+    // clean.
+    for answer in [refused(&write), refused(&index)] {
+        assert_eq!(answer["code"], "busy", "{answer}");
+        assert!(answer["detail"].to_string().contains("index.lock"));
+        assert!(answer["next_step"].to_string().contains("recover"));
+        assert!(answer.get("clean").is_none(), "{answer}");
+    }
 
     let report = ok(&sb.run(&["recover"]));
     assert_eq!(report["status"], "recovered", "{report}");

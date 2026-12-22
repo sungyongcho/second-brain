@@ -10,6 +10,11 @@
 //!   with a no-replace rename. The displaced bytes are compared with `before`; when a person saved
 //!   in the window, their bytes are swapped straight back and Core's bytes are held.
 //!
+//! [`obstacle`] finds a path that cannot be published before the turn commits. When one turns up
+//! only afterwards (a folder that lost its write permission, a parent that became a file), the
+//! path alone is held as `unpublished` and every other path and write goes on; `second-brain
+//! recover` publishes it once the cause is gone ([`retry_unpublished`]).
+//!
 //! Every filesystem operation is anchored to directory descriptors opened from the Vault root one
 //! component at a time with `O_NOFOLLOW` and an `st_dev` check ([`AnchoredDir`]): a symlinked
 //! parent or target, or a mount boundary, is refused, and nothing outside the Vault is read or
@@ -37,7 +42,9 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::request::HeldSave;
-use crate::fs_exchange::{AnchoredDir, Held, fsync_dir, is_cross_device, is_unsupported};
+use crate::fs_exchange::{
+    AnchoredDir, Held, fsync_dir, is_cross_device, is_escape, is_unsupported,
+};
 
 /// The held-save directory under the Git common directory.
 pub const HELD_DIR: &str = "second-brain-held";
@@ -67,6 +74,69 @@ pub fn current(root: &Path, dev: u64, path: &str) -> io::Result<Current> {
         Some(d) => d.read(name),
         None => Ok(Held::Absent),
     }
+}
+
+/// What keeps a path from being published.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Obstacle {
+    /// The name itself: the writer can choose another one.
+    Name(String),
+    /// The state of the file system around it, which only its owner can change.
+    State(String),
+}
+
+/// Why `path` cannot be written or removed as the work tree stands: a name or a path longer than
+/// the file system holds, a parent that is no directory of the Vault, or a folder this process
+/// may not change. `None` when nothing stands in the way.
+pub fn obstacle(root: &Path, dev: u64, path: &str) -> io::Result<Option<Obstacle>> {
+    let Some(mut dir) = AnchoredDir::open(root, dev, "", false)? else {
+        return Ok(None);
+    };
+    let limit = dir.name_max();
+    if let Some(long) = path.split('/').find(|name| name.len() > limit) {
+        return Ok(Some(Obstacle::Name(format!(
+            "a name of {} bytes, over the {limit} bytes the file system holds",
+            long.len()
+        ))));
+    }
+    if root.as_os_str().len() + 1 + path.len() >= libc::PATH_MAX as usize {
+        return Ok(Some(Obstacle::Name(format!(
+            "a path of {} bytes, longer than the system can open under {}",
+            path.len(),
+            root.display()
+        ))));
+    }
+    let (folders, _) = split(path);
+    for part in folders.split('/').filter(|p| !p.is_empty()) {
+        match dir.child(part, false) {
+            Ok(Some(next)) => dir = next,
+            // Core creates the missing folders in the last one there is.
+            Ok(None) => break,
+            Err(e) => return Ok(Some(Obstacle::State(format!("{path}: {e}")))),
+        }
+    }
+    Ok((!dir.writable()).then(|| {
+        let shown = if dir.shown.is_empty() {
+            "the Vault's root folder"
+        } else {
+            &dir.shown
+        };
+        Obstacle::State(format!(
+            "{path} cannot be published: {shown} does not let Core change what is in it"
+        ))
+    }))
+}
+
+/// Whether an error says that this path cannot be published as things stand, so that the next
+/// attempt fails like this one: a name the file system refuses, a parent that is no directory, a
+/// folder Core may not change. Every other error passes, or strikes every path alike (a full
+/// disk), and leaves the commit to recovery.
+fn lasting(e: &io::Error) -> bool {
+    is_escape(e)
+        || matches!(
+            e.raw_os_error(),
+            Some(libc::ENAMETOOLONG | libc::ENOTDIR | libc::ELOOP | libc::EACCES | libc::EPERM)
+        )
 }
 
 /// What publishing one path did.
@@ -244,10 +314,12 @@ fn hold_into(
     path: &str,
     data: HoldData<'_>,
     detail: &str,
+    unpublished: bool,
 ) -> io::Result<HeldSave> {
     let held = crate::fs_exchange::open_plain_dir(held_dir)?;
     let sequence = HOLD_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let name = format!("{commit}-{}-{}-{sequence:06}", path_digest(path), now_ns());
+    let record_only = matches!(data, HoldData::None);
     match data {
         HoldData::None => {}
         HoldData::Bytes(bytes) => held.write_new(&name, bytes, PRIVATE_MODE)?,
@@ -269,7 +341,10 @@ fn hold_into(
             Err(e) => return Err(e),
         },
     }
-    let record = json!({"path": path, "commit": commit, "detail": detail});
+    let mut record = json!({"path": path, "commit": commit, "detail": detail});
+    if unpublished {
+        record["unpublished"] = json!(true);
+    }
     write_synced(
         &held_dir.join(format!("{name}.json")),
         record.to_string().as_bytes(),
@@ -279,9 +354,32 @@ fn hold_into(
     Ok(HeldSave {
         path: path.to_owned(),
         commit: commit.to_owned(),
-        held: format!("{HELD_DIR}/{name}"),
+        held: held_name(&name, record_only),
         detail: detail.to_owned(),
+        unpublished,
     })
+}
+
+/// Where a held save stands: its bytes, or its record when Core wanted the path gone and there
+/// are no bytes to keep.
+fn held_name(name: &str, record_only: bool) -> String {
+    format!(
+        "{HELD_DIR}/{name}{}",
+        if record_only { ".json" } else { "" }
+    )
+}
+
+/// Records that a later commit took the text of `commit` at `path` out of Git's `HEAD`, with
+/// Core's bytes beside the record (`None` when Core had removed the document).
+pub(crate) fn hold_undone(
+    held_dir: &Path,
+    commit: &str,
+    path: &str,
+    bytes: Option<&[u8]>,
+    detail: &str,
+) -> io::Result<HeldSave> {
+    let data = bytes.map_or(HoldData::None, HoldData::Bytes);
+    hold_into(held_dir, commit, path, data, detail, false)
 }
 
 /// Removes the directories a removed file leaves empty, up to the area directory, through
@@ -303,7 +401,7 @@ pub fn prune(root: &Path, dev: u64, path: &str) {
 
 impl Publisher<'_> {
     fn hold(&self, path: &str, data: HoldData<'_>, detail: &str) -> io::Result<HeldSave> {
-        hold_into(&self.held_dir, self.commit, path, data, detail)
+        hold_into(&self.held_dir, self.commit, path, data, detail, false)
     }
 
     fn race(&self, path: &str) -> io::Result<()> {
@@ -322,13 +420,44 @@ impl Publisher<'_> {
         Ok(())
     }
 
-    /// Moves one path from `before` to `after`.
+    /// Moves one path from `before` to `after`. A path that cannot be published as things stand
+    /// is held, so that it stops neither the other paths of the commit nor the next write.
     pub fn place(
         &self,
         path: &str,
         before: Option<&[u8]>,
         after: Option<&[u8]>,
-        executable: bool,
+        mode: FileMode<'_>,
+    ) -> io::Result<Placed> {
+        match self.try_place(path, before, after, mode) {
+            Err(e) if lasting(&e) => {
+                let data = after.map_or(HoldData::None, HoldData::Bytes);
+                let what = if after.is_some() {
+                    "published"
+                } else {
+                    "removed"
+                };
+                hold_into(
+                    &self.held_dir,
+                    self.commit,
+                    path,
+                    data,
+                    &format!("the file could not be {what}: {e}"),
+                    true,
+                )
+                .map(Placed::Held)
+            }
+            other => other,
+        }
+    }
+
+    /// [`Publisher::place`] that leaves every error to its caller.
+    fn try_place(
+        &self,
+        path: &str,
+        before: Option<&[u8]>,
+        after: Option<&[u8]>,
+        mode: FileMode<'_>,
     ) -> io::Result<Placed> {
         let (dir_rel, name) = split(path);
         let dir = AnchoredDir::open(self.root, self.dev, dir_rel, false)?;
@@ -350,11 +479,11 @@ impl Publisher<'_> {
                 .map(Placed::Held);
         }
         match (after, dir) {
-            (Some(after), Some(dir)) => self.put(&dir, name, path, before, after, executable),
+            (Some(after), Some(dir)) => self.put(&dir, name, path, before, after, mode),
             (Some(after), None) => {
                 let dir = AnchoredDir::open(self.root, self.dev, dir_rel, true)?
                     .ok_or_else(|| io::Error::other(format!("{dir_rel} cannot be created")))?;
-                self.put(&dir, name, path, before, after, executable)
+                self.put(&dir, name, path, before, after, mode)
             }
             (None, Some(dir)) => self.remove(&dir, name, path, before.unwrap_or_default()),
             (None, None) => Ok(Placed::AlreadyThere),
@@ -368,10 +497,38 @@ impl Publisher<'_> {
         path: &str,
         before: Option<&[u8]>,
         after: &[u8],
-        executable: bool,
+        mode: FileMode<'_>,
     ) -> io::Result<Placed> {
         let temp = AnchoredDir::temp_name("publish");
-        dir.write_new(&temp, after, if executable { 0o755 } else { 0o644 })?;
+        // A file its owner made private stays private: the new bytes take the permission bits of
+        // the file they replace, or of the one a move takes them from. Git's mode decides only
+        // whether the file is executable.
+        let kept = match (before, mode.like) {
+            (Some(_), _) => dir.permissions(name)?,
+            (None, Some(source)) => {
+                let (dir_rel, name) = split(source);
+                match AnchoredDir::open(self.root, self.dev, dir_rel, false)? {
+                    Some(d) => d.permissions(name)?,
+                    None => None,
+                }
+            }
+            (None, None) => None,
+        };
+        match kept {
+            None => dir.write_new(&temp, after, if mode.executable { 0o755 } else { 0o644 })?,
+            Some(kept) => {
+                let bits = if mode.executable {
+                    kept | (kept & 0o444) >> 2
+                } else {
+                    kept & !0o111
+                };
+                dir.write_new(&temp, after, bits)?;
+                // The process's umask may have cut bits the owner's file has.
+                if dir.permissions(&temp)? != Some(bits) {
+                    dir.restrict(&temp, bits)?;
+                }
+            }
+        }
         self.race(path)?;
         let Some(before) = before else {
             return match dir.rename_noreplace(&temp, dir, name) {
@@ -410,7 +567,7 @@ impl Publisher<'_> {
                 }
             };
         };
-        journal_add(
+        if let Err(e) = journal_add(
             &self.held_dir,
             JournalEntry {
                 commit: self.commit.to_owned(),
@@ -421,7 +578,10 @@ impl Publisher<'_> {
                 before_sha256: Some(sha_hex(before)),
                 after_sha256: Some(sha_hex(after)),
             },
-        )?;
+        ) {
+            let _ = dir.unlink(&temp);
+            return Err(e);
+        }
         let placed = match dir.exchange(&temp, name) {
             Ok(()) => {
                 self.crash()?;
@@ -555,6 +715,93 @@ impl Publisher<'_> {
     }
 }
 
+/// Which mode a published file takes.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FileMode<'a> {
+    /// Whether Git records the file as executable.
+    pub executable: bool,
+    /// The path whose permission bits a new file takes: the source of a move.
+    pub like: Option<&'a str>,
+}
+
+/// Tries every `unpublished` held save again: each path whose cause is gone moves from the state
+/// before its commit to `HEAD`'s, and its record goes. `states` gives the two states, `Some(None)`
+/// for a record whose text `HEAD` no longer holds at the path (it goes too: Git's history has the
+/// text) and `None` for one to leave alone. Returns the paths published.
+pub(crate) fn retry_unpublished(
+    root: &Path,
+    dev: u64,
+    held_dir: &Path,
+    allow_rename: bool,
+    states: &mut dyn FnMut(&HeldSave) -> Option<Option<Unpublished>>,
+) -> io::Result<Vec<String>> {
+    let mut published = Vec::new();
+    for save in held_saves(held_dir) {
+        if !save.unpublished {
+            continue;
+        }
+        let state = match states(&save) {
+            None => continue,
+            Some(None) => {
+                discard(held_dir, &save)?;
+                continue;
+            }
+            Some(Some(state)) => state,
+        };
+        let publisher = Publisher {
+            root,
+            dev,
+            held_dir: held_dir.to_owned(),
+            commit: &save.commit,
+            allow_rename,
+            race: None,
+            crash_after_swap: false,
+        };
+        let mode = FileMode {
+            executable: state.executable,
+            like: None,
+        };
+        match publisher.try_place(
+            &save.path,
+            state.before.as_deref(),
+            state.after.as_deref(),
+            mode,
+        ) {
+            Ok(placed) => {
+                if placed == Placed::Published {
+                    published.push(save.path.clone());
+                }
+                // When a person wrote the path meanwhile, `placed` is a record of its own.
+                discard(held_dir, &save)?;
+            }
+            Err(e) if lasting(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(published)
+}
+
+/// The states an unpublished path moves between.
+pub(crate) struct Unpublished {
+    pub before: Option<Vec<u8>>,
+    pub after: Option<Vec<u8>>,
+    pub executable: bool,
+}
+
+/// Removes a held save whose bytes are no longer needed: the bytes first, then the record.
+fn discard(held_dir: &Path, save: &HeldSave) -> io::Result<()> {
+    let name = save.held.rsplit('/').next().unwrap_or(&save.held);
+    let stem = name.strip_suffix(".json").unwrap_or(name);
+    for file in [stem.to_owned(), format!("{stem}.json")] {
+        match fs::remove_file(held_dir.join(file)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    fsync_dir(held_dir)
+}
+
 /// What [`recover_journal`] did.
 #[derive(Debug, Default)]
 pub struct JournalRecovery {
@@ -622,6 +869,7 @@ pub fn recover_journal(root: &Path, dev: u64, held_dir: &Path) -> io::Result<Jou
                             &e.path,
                             HoldData::File(&dir, &e.temp),
                             "recovery found unexpected bytes in Core's temporary file; they are held",
+                            false,
                         )?);
                     }
                 } else {
@@ -632,6 +880,7 @@ pub fn recover_journal(root: &Path, dev: u64, held_dir: &Path) -> io::Result<Jou
                         HoldData::File(&dir, &e.temp),
                         "a person's save was displaced when Core crashed mid-publication and the \
                          path changed again since; the displaced save is held",
+                        false,
                     )?);
                 }
             }
@@ -648,6 +897,7 @@ pub fn recover_journal(root: &Path, dev: u64, held_dir: &Path) -> io::Result<Jou
                         HoldData::File(&dir, &e.temp),
                         "a person's save was moved aside when Core crashed mid-removal and the \
                          path was created again since; the displaced save is held",
+                        false,
                     )?);
                 }
                 Err(err) => return Err(err),
@@ -685,6 +935,7 @@ pub fn settle_stray_temp(
             path,
             HoldData::File(&dir, name),
             "recovery found a Core temporary file holding bytes Git does not know; they are held",
+            false,
         )
         .map(|h| Some(Err(h))),
     }
@@ -706,11 +957,13 @@ pub fn held_saves(held_dir: &Path) -> Vec<HeldSave> {
         .filter_map(|name| {
             let text = fs::read_to_string(held_dir.join(&name)).ok()?;
             let record: serde_json::Value = serde_json::from_str(&text).ok()?;
+            let stem = name.trim_end_matches(".json");
             Some(HeldSave {
                 path: record["path"].as_str()?.to_owned(),
                 commit: record["commit"].as_str()?.to_owned(),
-                held: format!("{HELD_DIR}/{}", name.trim_end_matches(".json")),
+                held: held_name(stem, !held_dir.join(stem).exists()),
                 detail: record["detail"].as_str().unwrap_or_default().to_owned(),
+                unpublished: record["unpublished"].as_bool().unwrap_or(false),
             })
         })
         .collect()

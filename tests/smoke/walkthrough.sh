@@ -109,7 +109,7 @@ code=0
 (cd "$HOME/src/smoke-app" && "$SB" --session smoke hook stop --format text) \
     < /dev/null > out.txt 2> err.txt || code=$?
 [ "$code" -eq 2 ] || { cat err.txt >&2; fail "hook stop exited $code, not 2"; }
-expect err.txt "1 commit is unrecorded"
+expect err.txt "holds 1 commit that no record and no reason acknowledges"
 (cd "$HOME/src/smoke-app" && "$SB" --session smoke hook stop --format text) \
     < /dev/null > out.txt 2> err.txt || fail "hook stop refused the same state twice"
 

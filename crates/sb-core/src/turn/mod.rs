@@ -6,14 +6,16 @@
 //! 2. recover unless `refs/second-brain/settled == HEAD` ([`recover`]);
 //! 3. replay a known `request_id` (same `input_digest`) or refuse `request_conflict`;
 //! 4. refresh dirty paths, refuse `unreadable`, `manual_edit` (working tree or Git index differs
-//!    from `HEAD`, even when the caller read the dirty bytes) and `stale`;
+//!    from `HEAD`, even when the caller read the dirty bytes) and `stale`, and a path that cannot
+//!    stand where it is named: under a file, over a folder, or where nothing can be published;
 //! 5. compose inbound wikilink rewrites for moves and retirements (`link_unrewritable`);
 //! 6. judge the change set against the corpus, baseline-aware, with the Plan Gate (`judged`);
 //! 7. gate rule changes, written-log changes, evidence loss and deletions (`approval_required`);
-//! 8. commit atomically (`commit-tree` + expected-old-OID `update-ref`): from here on the caller
-//!    always receives `committed`;
-//! 9. publish by atomic exchange, keeping a concurrent save, and advance
-//!    `refs/second-brain/published`;
+//! 8. commit atomically (`commit-tree`, a comparison of its tree with the change set, then an
+//!    expected-old-OID `update-ref`): from here on the caller always receives `committed`;
+//! 9. align the person's Git index, publish by atomic exchange, keeping a concurrent save, and
+//!    advance `refs/second-brain/published`; a commit that took the write out of `HEAD`
+//!    meanwhile is reported;
 //! 10. update `search.sqlite` (`indexed_commit = <new>`);
 //! 11. settle `state.sqlite` in one transaction and advance `refs/second-brain/settled`;
 //! 12. count the write in `metrics.sqlite`, best effort.
@@ -38,8 +40,8 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension};
 
+use self::publish::{FileMode, Obstacle, Placed, Publisher, hold_undone, obstacle};
 pub use self::publish::{HELD_DIR, held_saves};
-use self::publish::{Placed, Publisher};
 pub use self::recover::RecoveryReport;
 use self::recover::{Settling, align_index, settle};
 pub use self::request::{
@@ -161,6 +163,8 @@ pub struct Faults {
     pub crash_in_recovery: bool,
     /// Write these bytes at this path between staging and the exchange (a concurrent save).
     pub concurrent_save: Option<(String, Vec<u8>)>,
+    /// Commit this path as a person, with whatever their Git index holds, right after step 8.
+    pub person_commits: Option<String>,
     /// Return [`CoreError::InjectedCrash`]`(9)` right after the first exchange or move-aside of
     /// step 9, before the displaced bytes are inspected.
     pub crash_after_swap: bool,
@@ -392,11 +396,20 @@ impl Core {
         }
     }
 
+    /// Opens `state.sqlite` and `search.sqlite` under the writer lock. A damaged `search.sqlite`
+    /// is set aside and created anew: it is a cache, and the next refresh fills it.
     pub(crate) fn open_dbs(&self) -> Result<Result<(Connection, Connection), Refusal>, CoreError> {
         let storage = self.storage()?;
         let mut opened = Vec::new();
         for db in [Db::State, Db::Search] {
-            match storage.open(db) {
+            let conn = match storage.open(db) {
+                Err(e) if db == Db::Search && e.is_damaged() => {
+                    storage.set_aside(db)?;
+                    storage.open(db)
+                }
+                other => other,
+            };
+            match conn {
                 Ok(conn) => opened.push(conn),
                 Err(e @ StorageError::VaultMismatch { .. }) => {
                     return Ok(Err(Refusal::new(RefusalCode::VaultMismatch, e.to_string())));
@@ -407,6 +420,32 @@ impl Core {
         let search = opened.pop().expect("two connections");
         let state = opened.pop().expect("two connections");
         Ok(Ok((state, search)))
+    }
+
+    /// Replaces the file of an open `search.sqlite` with an empty one.
+    fn renew_index(&self, search: &mut Connection) -> Result<(), CoreError> {
+        let storage = self.storage()?;
+        // Closed before its file moves, or this connection would go on with the old file.
+        *search = Connection::open_in_memory().map_err(StorageError::from)?;
+        storage.set_aside(Db::Search)?;
+        *search = storage.open(Db::Search)?;
+        Ok(())
+    }
+
+    /// [`index::refresh`]; when the file turns out to be damaged, over a new one.
+    pub(crate) fn refresh_index(
+        &self,
+        search: &mut Connection,
+        snap: &Snapshot,
+        also: &BTreeSet<String>,
+    ) -> Result<Option<IndexReport>, CoreError> {
+        match index::refresh(search, snap, &self.repo, also) {
+            Err(IndexError::Storage(e)) if e.is_damaged() => {
+                self.renew_index(search)?;
+                Ok(index::refresh(search, snap, &self.repo, also)?)
+            }
+            done => Ok(done?),
+        }
     }
 
     /// Runs crash recovery under the writer lock.
@@ -422,8 +461,10 @@ impl Core {
         recover::run(self, &mut state, &mut search, faults, true).map(Ok)
     }
 
-    /// Brings `search.sqlite` up to the working tree (`rebuild` = in place, from scratch) under
-    /// the writer lock. Recovery runs first.
+    /// Brings `search.sqlite` up to the working tree (`rebuild` = from scratch, in place, or in a
+    /// new file when SQLite finds the old one damaged) under the writer lock. Recovery runs first;
+    /// an earlier commit it cannot finish refuses `busy`, as it refuses a write: an index of a
+    /// `HEAD` whose files are not on disk would call itself current.
     pub fn index(&self, rebuild: bool) -> Result<Result<Option<IndexReport>, Refusal>, CoreError> {
         let _lock = match self.lock(self.opts.lock_wait)? {
             Ok(lock) => lock,
@@ -433,15 +474,20 @@ impl Core {
             Ok(dbs) => dbs,
             Err(refusal) => return Ok(Err(refusal)),
         };
-        recover::run(self, &mut state, &mut search, &Faults::default(), false)?;
+        if rebuild && !crate::storage::Storage::is_sound(&search) {
+            self.renew_index(&mut search)?;
+        }
+        let recovered = recover::run(self, &mut state, &mut search, &Faults::default(), false)?;
+        if !recovered.unfinished.is_empty() {
+            return Ok(Err(Refusal::unfinished(&recovered)));
+        }
         let snap = self.snapshot()?;
         if rebuild {
             return Ok(Ok(Some(index::rebuild(&mut search, &snap, &self.repo)?)));
         }
-        Ok(Ok(index::refresh(
+        Ok(Ok(self.refresh_index(
             &mut search,
             &snap,
-            &self.repo,
             &BTreeSet::new(),
         )?))
     }
@@ -833,6 +879,85 @@ impl Core {
         self.vault.read(path).ok().map(|read| revision(&read.data))
     }
 
+    /// Why a composed path cannot stand where it is named. A path under a file, or a document
+    /// over a folder, would make Git's index drop what is there without a word; a name the file
+    /// system cannot hold, or a folder Core may not change, would leave a commit whose file never
+    /// reaches the disk. The writer mends the first three with another path, the owner the last.
+    fn misplaced(
+        &self,
+        composed: &Composed,
+        snap: &Snapshot,
+    ) -> Result<Option<Refusal>, CoreError> {
+        let written: BTreeSet<&str> = composed
+            .changes
+            .iter()
+            .filter(|(_, data)| data.is_some())
+            .map(|(path, _)| path.as_str())
+            .collect();
+        let is_file = |path: &str| {
+            snap.head_tree.contains_key(path)
+                || snap.survey.files.contains_key(path)
+                || written.contains(path)
+        };
+        let is_folder = |path: &str| {
+            let inside = format!("{path}/");
+            snap.survey.directories.contains(path)
+                || snap
+                    .head_tree
+                    .range(inside.clone()..)
+                    .next()
+                    .is_some_and(|(p, _)| p.starts_with(&inside))
+        };
+        let mut problems = Vec::new();
+        let mut states = Vec::new();
+        for (path, data) in &composed.changes {
+            if data.is_some() {
+                let above = path
+                    .match_indices('/')
+                    .map(|(at, _)| &path[..at])
+                    .find(|folder| is_file(folder));
+                let detail = match above {
+                    Some(file) => Some(format!(
+                        "{file} is a file, so no document can stand under it"
+                    )),
+                    None if is_folder(path) => {
+                        Some("a folder has this name, so no document can take it".to_owned())
+                    }
+                    None => None,
+                };
+                if let Some(detail) = detail {
+                    problems.push(Problem::new(Code::NotWritable, path, detail));
+                    continue;
+                }
+            }
+            match obstacle(self.repo.root(), self.vault.device(), path)? {
+                Some(Obstacle::Name(detail)) => {
+                    problems.push(Problem::new(Code::PathSyntax, path, detail));
+                }
+                Some(Obstacle::State(detail)) => states.push((path.clone(), detail)),
+                None => {}
+            }
+        }
+        if !problems.is_empty() {
+            let mut refusal = Refusal::new(
+                RefusalCode::Judged,
+                "the change set names paths where no document can stand",
+            )
+            .paths(problems.iter().map(|p| p.path.clone()));
+            refusal.problems = problems;
+            return Ok(Some(refusal));
+        }
+        if states.is_empty() {
+            return Ok(None);
+        }
+        let detail: Vec<&str> = states.iter().map(|(_, d)| d.as_str()).collect();
+        let mut refusal = Refusal::new(RefusalCode::Unreadable, detail.join("; "));
+        refusal.next_step = "Ask the principal to give Core back the right to change the folder \
+                             the detail names, then send the same request again."
+            .to_owned();
+        Ok(Some(refusal.paths(states.into_iter().map(|(p, _)| p))))
+    }
+
     /// Steps 4–7 over a snapshot, without writing anything: unreadable targets, manual edits,
     /// stale revisions, inbound-link rewrites, the judge and the Plan Gate, and the approvals
     /// local governance gates on. Shared by the write turn and `propose`.
@@ -915,6 +1040,10 @@ impl Core {
                 "the rewrite of inbound links reaches paths the person changed and has not committed",
             )
             .paths(dirty_sources)));
+        }
+
+        if let Some(refusal) = self.misplaced(&composed, &snap)? {
+            return Ok(Err(refusal));
         }
 
         // No commit may hold a file the Vault reader refuses: the byte cap is hard, unlike the
@@ -1156,13 +1285,7 @@ impl Core {
         // Step 2: recovery (O(1) when settled == HEAD).
         let recovered = recover::run(self, &mut state, &mut search, &ctx.faults, false)?;
         if !recovered.unfinished.is_empty() {
-            return Ok(refused(Refusal::new(
-                RefusalCode::Busy,
-                format!(
-                    "an earlier Core commit is not finished: {}",
-                    recovered.unfinished.join("; ")
-                ),
-            )));
+            return Ok(refused(Refusal::unfinished(&recovered)));
         }
 
         // Step 3: idempotent replay, before any revision check. A row naming a commit outside
@@ -1175,13 +1298,7 @@ impl Core {
         {
             let reconciled = recover::run(self, &mut state, &mut search, &ctx.faults, true)?;
             if !reconciled.unfinished.is_empty() {
-                return Ok(refused(Refusal::new(
-                    RefusalCode::Busy,
-                    format!(
-                        "an earlier Core commit is not finished: {}",
-                        reconciled.unfinished.join("; ")
-                    ),
-                )));
+                return Ok(refused(Refusal::unfinished(&reconciled)));
             }
             row = ledger_row(&state, &request.request_id)?;
         }
@@ -1219,7 +1336,7 @@ impl Core {
         // Steps 4–7: refresh, then evaluate. A reason changes nothing: there is nothing to
         // judge and nothing to gate.
         let snap = self.snapshot()?;
-        index::refresh(&mut search, &snap, &self.repo, &BTreeSet::new())?;
+        self.refresh_index(&mut search, &snap, &BTreeSet::new())?;
         let ev = match skip {
             None => match self.evaluate_with(
                 request,
@@ -1402,6 +1519,23 @@ impl Core {
         let commit = self
             .repo
             .commit_tree(&snap.head, &entries, &message, &self.held_dir())?;
+        // No branch names the commit yet: one that changes a path the change set does not name
+        // is left behind.
+        let unnamed = self
+            .repo
+            .unnamed_changes(&commit, &snap.head_tree, &entries)?;
+        if !unnamed.is_empty() {
+            let refusal = Refusal::new(
+                RefusalCode::Judged,
+                format!(
+                    "the commit would not hold exactly this change set, so nothing was written; \
+                     it differs at {}",
+                    unnamed.iter().cloned().collect::<Vec<_>>().join(", ")
+                ),
+            )
+            .paths(unnamed);
+            return self.refuse(&mut state, request, ctx, refusal);
+        }
         if self.repo.current_branch().ok().as_deref() != Some(branch.as_str()) {
             let refusal = Refusal::new(
                 RefusalCode::Stale,
@@ -1425,12 +1559,28 @@ impl Core {
         if ctx.faults.crash_after == Some(8) {
             return Err(CoreError::InjectedCrash(8));
         }
+        if let Some(path) = &ctx.faults.person_commits {
+            self.repo.run(&["add", "--", path])?;
+            self.repo
+                .run(&["commit", "-q", "-m", "a person's commit"])?;
+        }
 
         // From here the write has landed: failures only leave work for recovery.
         let mut pending: Vec<String> = Vec::new();
         let mut held = Vec::new();
 
-        // Step 9: publication.
+        // Step 9: the person's Git index first, so that a commit of theirs in this window takes
+        // the new entries from it and not the ones this commit replaced.
+        let mut written: BTreeMap<String, Vec<Option<Entry>>> = BTreeMap::new();
+        for (path, entry) in &entries {
+            written
+                .entry(path.clone())
+                .or_default()
+                .extend([snap.head_tree.get(path).cloned(), entry.clone()]);
+        }
+        let aligned = align_index(&self.repo, &commit, &written);
+
+        // Publication.
         let publisher = Publisher {
             root: self.repo.root(),
             dev: self.vault.device(),
@@ -1466,8 +1616,11 @@ impl Core {
                     break;
                 }
             };
-            let executable = composed.modes.get(path).is_some_and(|m| m == "100755");
-            match publisher.place(path, before.as_deref(), after.as_deref(), executable) {
+            let mode = FileMode {
+                executable: composed.modes.get(path).is_some_and(|m| m == "100755"),
+                like: targets.get(path.as_str()).copied(),
+            };
+            match publisher.place(path, before.as_deref(), after.as_deref(), mode) {
                 Ok(Placed::Held(save)) => {
                     if let Some(source) = targets.get(path.as_str()) {
                         skip_removal.insert((*source).to_owned());
@@ -1487,16 +1640,13 @@ impl Core {
             pending.push(format!("{PUBLISHED_REF}: {e}"));
         }
         if pending.is_empty() {
-            let mut written: BTreeMap<String, Vec<Option<Entry>>> = BTreeMap::new();
-            for (path, entry) in &entries {
-                written
-                    .entry(path.clone())
-                    .or_default()
-                    .extend([snap.head_tree.get(path).cloned(), entry.clone()]);
+            match self.replaced_meanwhile(&branch, &commit, &entries) {
+                Ok(saves) => held.extend(saves),
+                Err(e) => pending.push(format!("a check of HEAD after publication: {e}")),
             }
-            if let Err(e) = align_index(&self.repo, &commit, &written) {
-                pending.push(format!("git index: {e}"));
-            }
+        }
+        if let Err(e) = aligned {
+            pending.push(format!("the Git index of the Vault: {e}"));
         }
         if ctx.faults.crash_after == Some(9) || (ctx.faults.crash_after_swap && !pending.is_empty())
         {
@@ -1508,7 +1658,7 @@ impl Core {
             let changed: BTreeSet<String> = entries.iter().map(|(p, _)| p.clone()).collect();
             let synced = self
                 .snapshot()
-                .and_then(|after| Ok(index::refresh(&mut search, &after, &self.repo, &changed)?));
+                .and_then(|after| self.refresh_index(&mut search, &after, &changed));
             if let Err(e) = synced {
                 pending.push(format!("search index: {e}"));
             }
@@ -1538,11 +1688,7 @@ impl Core {
                     detail: p.detail.clone(),
                 }),
         );
-        advisories.extend(held.iter().map(|h| Advisory {
-            code: "held_save".into(),
-            path: h.path.clone(),
-            detail: h.detail.clone(),
-        }));
+        advisories.extend(held.iter().map(HeldSave::advisory));
         advisories.extend(unread);
         // Step 11: state.sqlite settlement.
         if pending.is_empty() && ctx.faults.fail_settlement {
@@ -1614,6 +1760,44 @@ impl Core {
             pending,
             acknowledged,
         })))
+    }
+
+    /// The written paths another commit took out of `HEAD` while the turn published them: a
+    /// person's commit from the files as they stood before. The disk holds the write, so the
+    /// document reads as uncommitted until someone commits it.
+    fn replaced_meanwhile(
+        &self,
+        branch: &str,
+        commit: &str,
+        entries: &[(String, Option<Entry>)],
+    ) -> Result<Vec<HeldSave>, CoreError> {
+        let head = self.repo.head()?;
+        if head == commit || self.repo.current_branch()? != branch {
+            return Ok(Vec::new());
+        }
+        let tree = self.repo.tree(&head)?;
+        let mut saves = Vec::new();
+        for (path, entry) in entries {
+            if tree.get(path) == entry.as_ref() {
+                continue;
+            }
+            let by = recover::changed_by(&self.repo, &head, path)?;
+            let bytes = match entry {
+                Some(e) => Some(self.repo.blob(&e.oid)?),
+                None => None,
+            };
+            saves.push(hold_undone(
+                &self.held_dir(),
+                commit,
+                path,
+                bytes.as_deref(),
+                &format!(
+                    "{by} was made while Core published this write and replaced it in Git's \
+                     HEAD; the work tree holds the write, uncommitted"
+                ),
+            )?);
+        }
+        Ok(saves)
     }
 
     /// Step 12: `note_stats` in `metrics.sqlite`, best effort within [`METRICS_DEADLINE`]: a

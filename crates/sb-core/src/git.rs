@@ -17,6 +17,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
@@ -32,6 +33,9 @@ pub const CORE_EMAIL: &str = "core@second-brain.invalid";
 pub const PUBLISHED_REF: &str = "refs/second-brain/published";
 /// The last commit whose `state.sqlite` settlement completed.
 pub const SETTLED_REF: &str = "refs/second-brain/settled";
+
+/// How long an update of the person's Git index waits for its lock.
+pub const INDEX_LOCK_WAIT: Duration = Duration::from_secs(1);
 
 /// Variables that would point Git at another repository, index or object store.
 pub const LOCATING_VARIABLES: [&str; 8] = [
@@ -296,6 +300,9 @@ pub fn core_log_args(bound: Option<&str>, head: &str) -> Vec<String> {
         "-z".to_owned(),
         "--first-parent".to_owned(),
         "--reverse".to_owned(),
+        // Whatever `grep.patternType` the owner set: a pattern that matched no Core commit would
+        // make recovery settle a crashed write as if there were none.
+        "--basic-regexp".to_owned(),
         format!("--author=<{}>", CORE_EMAIL.replace('.', "\\.")),
         "--format=%H%x00%P%x00%ct%x00%B".to_owned(),
         range,
@@ -788,6 +795,37 @@ impl Repo {
         self.parse_raw_diff(&out)
     }
 
+    /// The paths where `commit` differs from its parent otherwise than `entries` say: the ones
+    /// it changes that no entry names, and the entries it does not hold. Git's index drops an
+    /// entry that stands in the way of a new one without a word, so a commit is compared with
+    /// what it was built from before a branch names it. `parent` is the parent's tree.
+    pub fn unnamed_changes(
+        &self,
+        commit: &str,
+        parent: &Tree,
+        entries: &[(String, Option<Entry>)],
+    ) -> Result<BTreeSet<String>, GitError> {
+        let wanted: BTreeMap<&str, Option<&Entry>> = entries
+            .iter()
+            .map(|(path, entry)| (path.as_str(), entry.as_ref()))
+            .collect();
+        let changes = self.changes(commit)?;
+        let mut unnamed: BTreeSet<String> = changes
+            .iter()
+            .filter(|(path, (_, after))| wanted.get(path.as_str()) != Some(&after.as_ref()))
+            .map(|(path, _)| path.clone())
+            .collect();
+        unnamed.extend(
+            wanted
+                .iter()
+                .filter(|(path, entry)| {
+                    parent.get(**path) != **entry && !changes.contains_key(**path)
+                })
+                .map(|(path, _)| (*path).to_owned()),
+        );
+        Ok(unnamed)
+    }
+
     fn parse_raw_diff(&self, out: &[u8]) -> Result<Changed, GitError> {
         let text = String::from_utf8_lossy(out).into_owned();
         let fields: Vec<&str> = text.split('\0').collect();
@@ -876,11 +914,26 @@ impl Repo {
             .collect())
     }
 
-    /// Sets real-index entries (`None` removes the path from the index).
+    /// Sets real-index entries (`None` removes the path from the index). A Git command of the
+    /// person holds the index lock for a moment: it is waited for, up to [`INDEX_LOCK_WAIT`].
     pub fn set_index_entries(&self, entries: &[(String, Option<Entry>)]) -> Result<(), GitError> {
         if entries.is_empty() {
             return Ok(());
         }
+        let deadline = Instant::now() + INDEX_LOCK_WAIT;
+        loop {
+            match self.set_index_entries_once(entries) {
+                Err(GitError::Failed { stderr, .. })
+                    if stderr.contains("index.lock") && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                done => return done,
+            }
+        }
+    }
+
+    fn set_index_entries_once(&self, entries: &[(String, Option<Entry>)]) -> Result<(), GitError> {
         let zero = self.zero_oid();
         let info: String = entries
             .iter()

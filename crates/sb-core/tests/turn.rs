@@ -1132,3 +1132,227 @@ fn an_inbound_rewrite_over_one_mib_is_refused_before_commit() {
     assert!(!fx.exists(to));
     assert_eq!(fx.read(linker), link_note);
 }
+
+/// Git's index drops an entry that stands in the way of a new one. A path under a document, or a
+/// document over a folder, is refused before the commit, so a write never removes a document its
+/// change set does not name.
+#[test]
+fn a_path_under_a_file_or_over_a_folder_is_refused() {
+    let fx = Fixture::corpus(&[
+        ("Notes/dir.md/inside.md", &note("Inside", "One.")),
+        ("Notes/dir.md/second.md", &note("Second", "Two.")),
+    ]);
+    fs_write(&fx, "Notes/ideas", "a stray file without an ending\n");
+    let head = fx.head();
+    let text = note("New", "Text.");
+    let folded = [
+        vec![put("System/RULES.md/x.md", None, &text)],
+        vec![put("Notes/dir.md", None, &text)],
+        vec![put("Notes/ideas/plan.md", None, &text)],
+        // Within one change set, in either order.
+        vec![
+            put("Notes/n.md", None, &text),
+            put("Notes/n.md/m.md", None, &text),
+        ],
+        vec![
+            put("Notes/n.md/m.md", None, &text),
+            put("Notes/n.md", None, &text),
+        ],
+        vec![Change::Move {
+            path: "Notes/search-glossary.md".into(),
+            to: "Notes/search-glossary.md/part.md".into(),
+            revision: fx.rev("Notes/search-glossary.md"),
+        }],
+    ];
+    for (n, changes) in folded.into_iter().enumerate() {
+        let out = fx.write(&request(&format!("req-fold-{n}"), changes.clone()));
+        let r = refusal(&out);
+        assert_eq!(r.code, RefusalCode::Judged, "{changes:?}");
+        assert!(
+            r.problems.iter().any(|p| p.code.as_str() == "not_writable"),
+            "{changes:?}: {:?}",
+            r.problems
+        );
+    }
+    assert_eq!(fx.head(), head, "nothing was committed");
+    assert!(fx.exists("System/RULES.md") && fx.exists("Notes/dir.md/inside.md"));
+}
+
+/// The comparison behind that refusal: a commit that changes a path no entry names is found
+/// before a branch names it.
+#[test]
+fn a_commit_is_compared_with_its_change_set() {
+    let fx = Fixture::corpus(&[]);
+    let core = fx.core();
+    let repo = core.repo();
+    let head = fx.head();
+    let tree = repo.tree(&head).unwrap();
+    let entry = |text: &str| sb_core::git::Entry {
+        mode: "100644".into(),
+        oid: repo.write_blob(text.as_bytes()).unwrap(),
+    };
+    let unnamed = |entries: Vec<(String, Option<sb_core::git::Entry>)>| {
+        let commit = repo
+            .commit_tree(&head, &entries, "test\n", &core.held_dir())
+            .unwrap();
+        repo.unnamed_changes(&commit, &tree, &entries).unwrap()
+    };
+    let dropped = unnamed(vec![("System/RULES.md/x.md".into(), Some(entry("x\n")))]);
+    assert_eq!(dropped.into_iter().collect::<Vec<_>>(), ["System/RULES.md"]);
+    // An ordinary change set, a removal and an entry that changes nothing are exact.
+    let same = "Notes/search-glossary.md".to_owned();
+    assert!(
+        unnamed(vec![
+            ("Notes/brand-new.md".into(), Some(entry("new\n"))),
+            ("Notes/foo-bar-identifier.md".into(), None),
+            (same.clone(), tree.get(&same).cloned()),
+        ])
+        .is_empty()
+    );
+}
+
+/// A name the file system cannot hold never reaches a commit, whose file could not be published.
+#[test]
+fn a_name_longer_than_the_file_system_holds_is_refused() {
+    let fx = Fixture::corpus(&[]);
+    let head = fx.head();
+    let text = note("Long", "Text.");
+    let long = format!("Notes/{}.md", "n".repeat(297));
+    let folder = format!("Notes/{}/a.md", "\u{ac00}".repeat(90));
+    let deep = format!("Notes/{}a.md", "folder/".repeat(700));
+    for (n, path) in [&long, &folder, &deep].into_iter().enumerate() {
+        let out = fx.write(&request(
+            &format!("req-long-{n}"),
+            vec![put(path, None, &text)],
+        ));
+        let r = refusal(&out);
+        assert_eq!(r.code, RefusalCode::Judged);
+        assert!(r.problems.iter().any(|p| p.code.as_str() == "path_syntax"));
+    }
+    assert_eq!(fx.head(), head);
+    committed(&fx.write(&request(
+        "req-after-long",
+        vec![put("Notes/after.md", None, &text)],
+    )));
+}
+
+/// A folder Core may not change refuses the write before its commit, and stops no other one.
+#[test]
+fn a_folder_core_may_not_change_is_refused_and_blocks_nothing() {
+    if std::fs::metadata("/proc/self").is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == 0) {
+        return;
+    }
+    let deep = "Devices/workstation/fan-curve.md";
+    let fx = Fixture::corpus(&[(deep, &note("Fan Curve", "Quiet below 60 degrees."))]);
+    let folder = fx.path("Devices/workstation");
+    let head = fx.head();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let text = note("Fan Curve", "Quiet below 70 degrees.");
+    let shut: Vec<_> = [
+        vec![put(deep, Some(fx.rev(deep)), &text)],
+        vec![put("Devices/workstation/sub/new.md", None, &text)],
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(n, changes)| fx.write(&request(&format!("req-shut-{n}"), changes)))
+    .collect();
+    let refused_at = fx.head();
+    let other = fx.write(&request(
+        "req-open",
+        vec![put("Notes/open.md", None, &note("Open", "Goes through."))],
+    ));
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for out in &shut {
+        let r = refusal(out);
+        assert_eq!(r.code, RefusalCode::Unreadable);
+        assert!(r.detail.contains("Devices/workstation"), "{}", r.detail);
+        assert!(r.next_step.contains("principal"), "{}", r.next_step);
+    }
+    assert_eq!(refused_at, head, "nothing was committed");
+    committed(&other);
+}
+
+/// A person's commit that lands right after Core's takes the old entry from their index. The
+/// receipt says that `HEAD` no longer holds the write, instead of plain success.
+#[test]
+fn a_commit_in_the_window_of_publication_is_reported() {
+    let fx = Fixture::corpus(&[]);
+    let path = "Notes/foo-and-bar.md";
+    let text = note("Foo and Bar Placeholders", "Written by Core.");
+    fx.edit("Notes/human.md", &note("Human", "Written by a person."));
+    let req = request("req-window", vec![put(path, Some(fx.rev(path)), &text)]);
+    let mut ctx = fx.ctx();
+    ctx.faults.person_commits = Some("Notes/human.md".into());
+    let out = fx.core().write(&req, &ctx).unwrap();
+    let receipt = committed(&out);
+    assert_ne!(
+        fx.head(),
+        receipt.commit_sha,
+        "the person's commit is on top"
+    );
+    let [save] = receipt.held_saves.as_slice() else {
+        panic!("one replaced write: {receipt:?}");
+    };
+    assert_eq!(save.path, path);
+    assert!(save.detail.contains(&fx.head()[..7]), "{}", save.detail);
+    assert_eq!(fx.read(path), text, "the disk holds the write");
+    // The index holds it too: an ordinary commit of the person keeps it.
+    let staged = fx.git(&["diff", "--cached", "--name-only"]);
+    assert_eq!(staged.trim(), path);
+}
+
+/// `search.sqlite` is a cache: a damaged one is set aside and built anew by `index --rebuild`
+/// and by the next write.
+#[test]
+fn a_damaged_search_index_is_built_anew() {
+    use std::io::{Seek, SeekFrom, Write};
+    let damage = |fx: &Fixture| {
+        let file = fx.state.path().join("state/search.sqlite");
+        fx.db(Db::Search)
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+        let len = std::fs::metadata(&file).unwrap().len();
+        let mut f = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+        f.seek(SeekFrom::Start(3 * 4096)).unwrap();
+        f.write_all(&vec![0xA5; (len as usize) / 2]).unwrap();
+        file
+    };
+    let dump = |fx: &Fixture| sb_core::index::logical_dump(&fx.db(Db::Search)).unwrap();
+    let fx = Fixture::corpus(&[]);
+    fx.core().index(false).unwrap().unwrap();
+    let sound = dump(&fx);
+
+    let file = damage(&fx);
+    let report = fx.core().index(true).unwrap().unwrap().unwrap();
+    assert!(report.rebuilt);
+    assert_eq!(dump(&fx), sound);
+    assert!(file.with_extension("sqlite.damaged").exists());
+
+    damage(&fx);
+    let out = fx.write(&request(
+        "req-damaged",
+        vec![put("Notes/healed.md", None, &note("Healed", "Text."))],
+    ));
+    assert!(committed(&out).pending.is_empty(), "{out:?}");
+    assert_eq!(fx.indexed_commit(), fx.head());
+
+    // Not a database at all.
+    std::fs::write(
+        &file,
+        "not a database, but long enough to be read as one\n".repeat(200),
+    )
+    .unwrap();
+    committed(&fx.write(&request(
+        "req-no-database",
+        vec![put(
+            "Notes/healed-again.md",
+            None,
+            &note("Healed Again", "Text."),
+        )],
+    )));
+    assert_eq!(fx.indexed_commit(), fx.head());
+}
+
+fn fs_write(fx: &Fixture, path: &str, text: &str) {
+    std::fs::write(fx.path(path), text).unwrap();
+}

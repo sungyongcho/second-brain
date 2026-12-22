@@ -65,6 +65,15 @@ pub enum StorageError {
 }
 
 impl StorageError {
+    /// Whether SQLite found the file damaged, or no database at all.
+    pub fn is_damaged(&self) -> bool {
+        matches!(
+            self,
+            StorageError::Sqlite(rusqlite::Error::SqliteFailure(f, _))
+                if matches!(f.code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+        )
+    }
+
     /// The stable code of the error.
     pub fn code(&self) -> &'static str {
         match self {
@@ -422,6 +431,35 @@ impl Storage {
 
     pub fn open_read_only(&self, db: Db) -> Result<Connection, StorageError> {
         open_read_only(&self.state_path, db, &self.vault_id)
+    }
+
+    /// Whether SQLite reads every page of an open database (`PRAGMA quick_check`).
+    pub fn is_sound(conn: &Connection) -> bool {
+        conn.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))
+            .is_ok_and(|answer| answer == "ok")
+    }
+
+    /// Moves a damaged database out of the way as `<file>.damaged`, over an earlier one, so that
+    /// the next open creates it anew. Only for a cache: nothing else holds what `state.sqlite`
+    /// does. No connection of this process may still have the file open.
+    pub fn set_aside(&self, db: Db) -> Result<PathBuf, StorageError> {
+        let path = self.state_path.join(db.file_name());
+        let aside = self.state_path.join(format!("{}.damaged", db.file_name()));
+        match fs::rename(&path, &aside) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(&path, e)),
+        }
+        // A write-ahead log belongs to the file it was written for.
+        for suffix in ["-wal", "-shm"] {
+            let side = self.state_path.join(format!("{}{suffix}", db.file_name()));
+            match fs::remove_file(&side) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io(&side, e)),
+            }
+        }
+        Ok(aside)
     }
 
     /// [`Storage::open`] bounded by `deadline` (see [`open_within`]).

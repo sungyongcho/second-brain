@@ -3,7 +3,8 @@
 //! Core publishes a file by staging the new bytes in a sibling temporary file and swapping it with
 //! the target in one atomic step, then inspecting the displaced bytes. If they are not the bytes
 //! Core expected, a person saved the file concurrently (for example from Obsidian) and Core puts
-//! that save back instead of destroying it.
+//! that save back instead of destroying it ([`crate::turn::publish`]). This module holds the
+//! renames and the anchored directories that publication is built from.
 //!
 //! - Linux: `renameat2(RENAME_EXCHANGE)` and `renameat2(RENAME_NOREPLACE)` (raw syscall, so the
 //!   binary does not depend on the glibc wrapper).
@@ -232,12 +233,6 @@ pub fn is_unsupported(err: &io::Error) -> bool {
     ) || err.kind() == io::ErrorKind::Unsupported
 }
 
-/// Whether two existing paths live on the same filesystem (`st_dev`).
-pub fn same_filesystem(a: &Path, b: &Path) -> io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-    Ok(fs::metadata(a)?.dev() == fs::metadata(b)?.dev())
-}
-
 /// Result of probing a directory for atomic-exchange support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Support {
@@ -265,9 +260,9 @@ fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub fn probe(dir: &Path) -> io::Result<Support> {
     let a = sibling_temp(dir, "probe-a");
     let b = sibling_temp(dir, "probe-b");
-    write_synced(&a, b"a")?;
-    write_synced(&b, b"b")?;
     let outcome = (|| {
+        write_synced(&a, b"a")?;
+        write_synced(&b, b"b")?;
         match rename_exchange(&a, &b) {
             Ok(()) => {}
             Err(e) if is_unsupported(&e) => return Ok(Support::Unsupported),
@@ -286,156 +281,6 @@ pub fn probe(dir: &Path) -> io::Result<Support> {
     let _ = fs::remove_file(&a);
     let _ = fs::remove_file(&b);
     outcome
-}
-
-/// What a publication did with the target.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Published {
-    /// Core's bytes are in place; the displaced bytes matched `before` and were removed.
-    Done,
-    /// A concurrent save was found in the displaced bytes; it is back at the target and Core's
-    /// bytes (or the bytes found on putting it back) are kept at `held`.
-    HumanEditPreserved { held: PathBuf },
-}
-
-/// Creates `target` with `after`, refusing (`AlreadyExists`) if anything appeared at the path.
-pub fn publish_create(target: &Path, after: &[u8]) -> io::Result<()> {
-    let dir = parent(target)?;
-    let temp = sibling_temp(dir, "create");
-    write_synced(&temp, after)?;
-    match rename_noreplace(&temp, target) {
-        Ok(()) => fsync_dir(dir),
-        Err(e) => {
-            let _ = fs::remove_file(&temp);
-            Err(e)
-        }
-    }
-}
-
-/// Replaces `target` (expected to hold `before`) with `after` by atomic exchange.
-pub fn publish_replace(
-    target: &Path,
-    before: &[u8],
-    after: &[u8],
-    held_dir: &Path,
-) -> io::Result<Published> {
-    publish_replace_with(target, before, after, held_dir, |_| {})
-}
-
-/// [`publish_replace`] with a hook run after staging and before the exchange, to inject a
-/// concurrent save in tests.
-pub fn publish_replace_with(
-    target: &Path,
-    before: &[u8],
-    after: &[u8],
-    held_dir: &Path,
-    race: impl FnOnce(&Path),
-) -> io::Result<Published> {
-    let dir = parent(target)?;
-    let temp = sibling_temp(dir, "replace");
-    write_synced(&temp, after)?;
-    race(target);
-    if let Err(e) = rename_exchange(&temp, target) {
-        let _ = fs::remove_file(&temp);
-        return Err(e);
-    }
-    // `temp` now names the displaced inode.
-    let displaced = fs::read(&temp)?;
-    if displaced == before {
-        fs::remove_file(&temp)?;
-        fsync_dir(dir)?;
-        return Ok(Published::Done);
-    }
-    // A person saved in the window: swap their bytes back and hold whatever comes out.
-    rename_exchange(&temp, target)?;
-    let held = hold(&temp, held_dir)?;
-    fsync_dir(dir)?;
-    Ok(Published::HumanEditPreserved { held })
-}
-
-/// Deletes `target` (expected to hold `before`) by moving it aside atomically and checking it.
-pub fn publish_delete(target: &Path, before: &[u8], held_dir: &Path) -> io::Result<Published> {
-    publish_delete_with(target, before, held_dir, |_| {})
-}
-
-/// [`publish_delete`] with a hook run before the move-aside.
-pub fn publish_delete_with(
-    target: &Path,
-    before: &[u8],
-    held_dir: &Path,
-    race: impl FnOnce(&Path),
-) -> io::Result<Published> {
-    let dir = parent(target)?;
-    let aside = sibling_temp(dir, "delete");
-    race(target);
-    rename_noreplace(target, &aside)?;
-    let displaced = fs::read(&aside)?;
-    if displaced == before {
-        fs::remove_file(&aside)?;
-        fsync_dir(dir)?;
-        return Ok(Published::Done);
-    }
-    match rename_noreplace(&aside, target) {
-        Ok(()) => {
-            fsync_dir(dir)?;
-            Ok(Published::HumanEditPreserved {
-                held: target.to_path_buf(),
-            })
-        }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            let held = hold(&aside, held_dir)?;
-            fsync_dir(dir)?;
-            Ok(Published::HumanEditPreserved { held })
-        }
-        Err(e) => Err(e),
-    }
-}
-
-/// Moves `from` (expected to hold `before`) to `to`, never replacing an existing `to`.
-pub fn publish_move(from: &Path, to: &Path, before: &[u8]) -> io::Result<Published> {
-    rename_noreplace(from, to)?;
-    let moved = fs::read(to)?;
-    let from_dir = parent(from)?;
-    let to_dir = parent(to)?;
-    if moved != before {
-        // A concurrent save landed on the source: move it back untouched.
-        rename_noreplace(to, from)?;
-        fsync_dir(from_dir)?;
-        fsync_dir(to_dir)?;
-        return Ok(Published::HumanEditPreserved {
-            held: from.to_path_buf(),
-        });
-    }
-    fsync_dir(to_dir)?;
-    if from_dir != to_dir {
-        fsync_dir(from_dir)?;
-    }
-    Ok(Published::Done)
-}
-
-fn hold(path: &Path, held_dir: &Path) -> io::Result<PathBuf> {
-    fs::create_dir_all(held_dir)?;
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
-    let dest = held_dir.join(name);
-    match rename_noreplace(path, &dest) {
-        Ok(()) => {}
-        Err(e) if is_cross_device(&e) => {
-            fs::copy(path, &dest)?;
-            File::open(&dest)?.sync_all()?;
-            fs::remove_file(path)?;
-        }
-        Err(e) => return Err(e),
-    }
-    fsync_dir(held_dir)?;
-    Ok(dest)
-}
-
-fn parent(path: &Path) -> io::Result<&Path> {
-    path.parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory"))
 }
 
 /// What an entry of an anchored directory holds.
@@ -550,7 +395,7 @@ impl AnchoredDir {
         Ok(Some(current))
     }
 
-    fn child(&self, part: &str, create: bool) -> io::Result<Option<AnchoredDir>> {
+    pub(crate) fn child(&self, part: &str, create: bool) -> io::Result<Option<AnchoredDir>> {
         use std::os::unix::fs::MetadataExt;
         let name = c_name(part)?;
         let shown = if self.shown.is_empty() {
@@ -574,6 +419,8 @@ impl AnchoredDir {
                 return self.child(part, false);
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            // A name the file system cannot hold names nothing there.
+            Err(e) if e.raw_os_error() == Some(libc::ENAMETOOLONG) && !create => return Ok(None),
             Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR)) => {
                 return Err(escape(format!("{shown} is a symlink or not a directory")));
             }
@@ -637,6 +484,9 @@ impl AnchoredDir {
         ) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Err(Held::Absent)),
+            Err(e) if e.raw_os_error() == Some(libc::ENAMETOOLONG) => {
+                return Ok(Err(Held::Absent));
+            }
             Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Ok(Err(Held::Entry)),
             Err(e) if e.raw_os_error() == Some(libc::ENXIO) => return Ok(Err(Held::Entry)),
             Err(e) => return Err(e),
@@ -713,7 +563,8 @@ impl AnchoredDir {
         Ok(true)
     }
 
-    /// Creates `name` (never replacing anything) with `data`, synced.
+    /// Creates `name` (never replacing anything) with `data`, synced. A file that was not
+    /// written whole is removed again.
     pub fn write_new(&self, name: &str, data: &[u8], mode: u32) -> io::Result<()> {
         let c = c_name(name)?;
         let mut file = raw_open(
@@ -722,8 +573,43 @@ impl AnchoredDir {
             libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW,
             mode as libc::mode_t,
         )?;
-        file.write_all(data)?;
-        file.sync_all()
+        if let Err(e) = file.write_all(data).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = self.unlink(name);
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// The permission bits of the regular file `name`, `None` when it is absent or no regular
+    /// file.
+    pub fn permissions(&self, name: &str) -> io::Result<Option<u32>> {
+        use std::os::unix::fs::PermissionsExt;
+        Ok(match self.open_regular(name)? {
+            Ok((file, _)) => Some(file.metadata()?.permissions().mode() & 0o777),
+            Err(_) => None,
+        })
+    }
+
+    /// Whether this process may create, rename and remove entries of the directory.
+    pub fn writable(&self) -> bool {
+        // SAFETY: the descriptor is open and "." is NUL-terminated; "." names the directory
+        // itself, never a link.
+        unsafe {
+            libc::faccessat(
+                self.fd(),
+                c".".as_ptr(),
+                libc::W_OK | libc::X_OK,
+                libc::AT_EACCESS,
+            ) == 0
+        }
+    }
+
+    /// The most bytes a name in the directory may have.
+    pub fn name_max(&self) -> usize {
+        // SAFETY: the descriptor is open for the call.
+        let limit = unsafe { libc::fpathconf(self.fd(), libc::_PC_NAME_MAX) };
+        usize::try_from(limit).unwrap_or(255)
     }
 
     /// Atomically swaps two entries of this directory.

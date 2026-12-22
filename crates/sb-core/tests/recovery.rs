@@ -495,3 +495,195 @@ fn a_resend_never_replays_a_commit_a_deleted_branch_took_away() {
         Some(again.commit_sha.clone())
     );
 }
+
+/// A crash leaves the old bytes and the old Git index in place; a person who then commits
+/// something else takes the old entries from that index and undoes the write without knowing.
+/// The replay of the request and `health` both say so, once.
+#[test]
+fn a_commit_that_undid_a_crashed_write_is_reported() {
+    for all in [false, true] {
+        let fx = Fixture::corpus(&[]);
+        let first = note("First", "An earlier write settles the refs.");
+        committed(&fx.write(&request(
+            "req-first",
+            vec![put("Notes/first.md", None, &first)],
+        )));
+        let old = fx.read(PATH);
+        let req = request(
+            "req-undone",
+            vec![put(PATH, Some(fx.rev(PATH)), &core_text())],
+        );
+        let mut ctx = fx.ctx();
+        ctx.faults.crash_after = Some(8);
+        assert!(fx.core().write(&req, &ctx).is_err());
+        let lost = fx.head();
+        fx.edit("Notes/human.md", &note("Human", "Written by a person."));
+        fx.git(&["add", if all { "-A" } else { "Notes/human.md" }]);
+        fx.git(&["commit", "-q", "--no-gpg-sign", "-m", "person"]);
+        let person = fx.head();
+        assert_eq!(
+            fx.git(&["show", &format!("HEAD:{PATH}")]),
+            old,
+            "the write is gone"
+        );
+
+        let out = fx.write(&req);
+        let replay = committed(&out);
+        assert!(replay.replayed);
+        assert_eq!(replay.commit_sha, lost);
+        let [save] = replay.held_saves.as_slice() else {
+            panic!("one undone write: {:?}", replay.held_saves);
+        };
+        assert_eq!((save.path.as_str(), save.commit.as_str()), (PATH, &*lost));
+        assert!(save.detail.contains(&person[..7]), "{}", save.detail);
+        assert!(replay.advisories.iter().any(|a| a.code == "held_save"));
+        let held = fx.core().held_dir();
+        assert_eq!(
+            std::fs::read_to_string(held.parent().unwrap().join(&save.held)).unwrap(),
+            core_text()
+        );
+        let health = sb_core::health::health_with(
+            &fx.options(),
+            &sb_core::view::Settings::default(),
+            None,
+            0.0,
+        )
+        .unwrap();
+        assert!(
+            health
+                .errors
+                .iter()
+                .any(|f| f.kind == "held_save" && f.paths == [PATH]),
+            "{:?}",
+            health.errors
+        );
+        // Nothing is recorded twice.
+        recover(&fx);
+        assert_eq!(held_saves(&held).len(), 1);
+    }
+}
+
+/// An edit a person makes and commits after a write was on disk is theirs: recovery of a crash
+/// in a later step reports nothing.
+#[test]
+fn a_later_edit_of_a_published_write_is_no_lost_write() {
+    let fx = Fixture::corpus(&[]);
+    let first = note("First", "An earlier write settles the refs.");
+    committed(&fx.write(&request(
+        "req-first",
+        vec![put("Notes/first.md", None, &first)],
+    )));
+    crash_after(&fx, "req-edited", 9);
+    fx.edit(PATH, &note("Foo and Bar Placeholders", "Edited on top."));
+    fx.human_commit("person");
+    let report = recover(&fx);
+    assert!(report.held_saves.is_empty(), "{:?}", report.held_saves);
+}
+
+/// A fresh clone has no `refs/second-brain`: a walk of the whole history takes no old edit for a
+/// lost write.
+#[test]
+fn a_vault_without_refs_reports_no_undone_write() {
+    let fx = Fixture::corpus(&[]);
+    committed(&fx.write(&request(
+        "req-old",
+        vec![put(PATH, Some(fx.rev(PATH)), &core_text())],
+    )));
+    fx.edit(PATH, &note("Foo and Bar Placeholders", "Edited later."));
+    fx.human_commit("person");
+    for name in [PUBLISHED_REF, SETTLED_REF] {
+        fx.git(&["update-ref", "-d", name]);
+    }
+    let report = recover(&fx);
+    assert_eq!(report.core_commits.len(), 1);
+    assert!(report.held_saves.is_empty(), "{:?}", report.held_saves);
+}
+
+/// A person takes the destination of a move while the process is dead: the document stays at its
+/// source, as it does when the turn itself meets the save.
+#[test]
+fn a_recovered_move_keeps_the_source_when_the_destination_is_taken() {
+    let from = "Notes/travels.md";
+    let fx = Fixture::corpus(&[(from, &note("Travels", "Moved while the process died."))]);
+    let text = fx.read(from);
+    let to = "Notes/moved.md";
+    let req = request(
+        "req-move",
+        vec![sb_core::turn::Change::Move {
+            path: from.into(),
+            to: to.into(),
+            revision: fx.rev(from),
+        }],
+    );
+    let mut ctx = fx.ctx();
+    ctx.faults.crash_after = Some(8);
+    match fx.core().write(&req, &ctx) {
+        Err(CoreError::InjectedCrash(8)) => {}
+        other => panic!("expected a crash: {other:?}"),
+    }
+    fx.edit(to, "a person's note\n");
+    let report = recover(&fx);
+    assert_eq!(fx.read(to), "a person's note\n");
+    assert_eq!(fx.read(from), text, "the document is still somewhere");
+    assert_eq!(report.kept, [to, from]);
+}
+
+/// `grep.patternType` of the owner decides how `git log --author` reads its pattern: recovery
+/// finds the Core commits whatever it says.
+#[test]
+fn recovery_finds_its_commits_under_any_pattern_type() {
+    for kind in ["fixed", "perl", "extended"] {
+        let fx = Fixture::corpus(&[]);
+        fx.git(&["config", "grep.patternType", kind]);
+        let head = crash_after(&fx, "req-pattern", 8);
+        let report = recover(&fx);
+        assert_eq!(report.core_commits, [head], "{kind}");
+        assert_eq!(fx.read(PATH), core_text(), "{kind}");
+    }
+}
+
+/// A path that stopped being publishable after its commit is held alone: other writes go on, and
+/// the explicit command publishes it once the cause is gone.
+#[test]
+fn a_path_that_cannot_be_published_stops_only_itself() {
+    use std::os::unix::fs::PermissionsExt;
+    // Directory permissions do not stop root.
+    if std::fs::metadata("/proc/self").is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == 0) {
+        return;
+    }
+    let deep = "Devices/workstation/fan-curve.md";
+    let fx = Fixture::corpus(&[(deep, &note("Fan Curve", "Quiet below 60 degrees."))]);
+    let text = note("Fan Curve", "Quiet below 70 degrees.");
+    let req = request("req-shut", vec![put(deep, Some(fx.rev(deep)), &text)]);
+    let mut ctx = fx.ctx();
+    ctx.faults.crash_after = Some(8);
+    assert!(fx.core().write(&req, &ctx).is_err());
+    let folder = fx.path("Devices/workstation");
+    let shut = |mode| {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    shut(0o555);
+    let other = fx.write(&new_note("req-other", "Notes/other.md", "Other"));
+    let again = fx.write(&request(
+        "req-again",
+        vec![put(deep, Some(fx.rev(deep)), &text)],
+    ));
+    let stuck = recover(&fx);
+    shut(0o755);
+    assert!(committed(&other).pending.is_empty());
+    assert_eq!(fx.read("Notes/other.md").lines().next(), Some("# Other"));
+    // The path itself takes no write: its bytes on disk are not the ones in Git.
+    assert_eq!(refusal(&again).code.as_str(), "manual_edit");
+    assert!(stuck.published.is_empty() && stuck.unfinished.is_empty());
+    let [save] = held_saves(&fx.core().held_dir())
+        .try_into()
+        .expect("one held path");
+    assert!(save.unpublished && save.path == deep, "{save:?}");
+
+    let report = recover(&fx);
+    assert_eq!(report.published, [deep]);
+    assert!(report.reindexed);
+    assert_eq!(fx.read(deep), text);
+    assert!(held_saves(&fx.core().held_dir()).is_empty());
+    assert_settled(&fx, "req-other", &fx.head());
+}

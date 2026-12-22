@@ -4,7 +4,9 @@
 //! and blocking findings, a verbatim paragraph shared by two non-log documents when at least 40
 //! characters of it stand outside its wikilinks (`note_paragraphs` hash join; a paragraph that
 //! only links elsewhere is no copy), unresolved document links, the person's uncommitted edits
-//! (`revision != head_revision`, and deletions), held saves, missing leads, and the walk's
+//! (`revision != head_revision`, and deletions), held saves (what Core wrote and a path does not
+//! hold: a person saved it meanwhile, a later commit undid it, or it could not be published),
+//! missing leads, and the walk's
 //! unreadable, symlinked, unclean hidden and out-of-layout entries (`meta.survey_json`).
 //!
 //! Advisories are anti-rot hints: `stale_verified` (`verified` older than `verified_days`),
@@ -236,15 +238,21 @@ pub(crate) fn report_with_followups(
     }
     if let Some(dir) = &view.held_dir {
         for save in held_saves(dir) {
-            errors.push(finding(
+            let mut found = finding(
                 "held_save",
                 vec![save.path.clone()],
                 format!(
-                    "Core kept a concurrent save of {} during commit {} and holds its own bytes \
-                     at {}: {}",
+                    "What Core wrote to {} in commit {} is not at the path; it is held at {}: {}.",
                     save.path, save.commit, save.held, save.detail
                 ),
-            ));
+            );
+            if save.unpublished {
+                found.next_step = "Remove the cause the detail names (ask the principal when it \
+                                   is not yours to change), then run `second-brain recover`, \
+                                   which puts the file in place and ends the finding."
+                    .to_owned();
+            }
+            errors.push(found);
         }
     }
     let loaded;

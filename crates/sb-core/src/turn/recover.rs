@@ -9,14 +9,17 @@
 //! lost them (restored, replaced or pointed elsewhere) never hides behind the Git ref: its
 //! `request_ledger` is rebuilt from the Core commits' trailers. Otherwise:
 //!
-//! 1. Every Core commit in `settled..HEAD` (first-parent chain) not yet reachable from
+//! 1. The real Git index is aligned: an entry still holding what a Core commit replaced is set
+//!    to `HEAD`'s; an entry a person staged is kept.
+//! 2. Every Core commit in `settled..HEAD` (first-parent chain) not yet reachable from
 //!    `refs/second-brain/published` is published again: for each path its working-tree bytes
 //!    are compared with the state before the commit and with `HEAD`; bytes equal to `before`
 //!    are replaced by atomic exchange, bytes equal to `HEAD` are kept, and bytes equal to
 //!    neither are a person's edit, kept untouched with Core's bytes recorded as a held save.
-//!    `published` then advances to `HEAD`.
-//! 2. The real Git index is aligned: an entry still holding what a Core commit replaced is set
-//!    to `HEAD`'s; an entry a person staged is kept.
+//!    So is a path that cannot be published as things stand; it stops nothing else.
+//!    A commit a person made after the crash, from the bytes and the Git index the crash left,
+//!    takes Core's text out of `HEAD` again: that text is recorded as a held save too
+//!    ([`undone`]). `published` then advances to `HEAD`.
 //! 3. Stray staging files in the working tree are removed when Git holds their bytes (any other
 //!    bytes are kept as a held save) and `search.sqlite` is brought to `HEAD` (changed paths plus
 //!    dirty ones; a rebuild when the indexed commit is unknown).
@@ -27,6 +30,10 @@
 //! An intervening human commit or `git pull` is the same walk: its Core ancestors are settled,
 //! its own changes are reconciled into the index, and both refs advance to `HEAD`. Running
 //! recovery twice in a row is a no-op the second time.
+//!
+//! What stays `unfinished` keeps every later write `busy`, so only what concerns the whole Vault
+//! does: a full disk, a Git index another process has locked. The explicit `second-brain
+//! recover` also tries again the paths that are held because they could not be published.
 //!
 //! A Core commit is its `Request-Id` and `Input-Digest` trailers, not only its SHA. When the
 //! settled commit is no longer in `HEAD`'s history (a rebase, an amend, a reset or a branch
@@ -50,12 +57,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use super::publish::{
-    Placed, Publisher, held_saves, recover_journal, settle_stray_temp, sweep_staging,
+    FileMode, Placed, Publisher, Unpublished, held_saves, hold_undone, recover_journal,
+    retry_unpublished, settle_stray_temp, sweep_staging,
 };
-use super::request::HeldSave;
+use super::request::{Advisory, HeldSave};
 use super::{Core, CoreError, Faults};
-use crate::git::{CoreCommit, Entry, PUBLISHED_REF, Repo, SETTLED_REF};
-use crate::index;
+use crate::git::{CORE_EMAIL, CoreCommit, Entry, GitError, PUBLISHED_REF, Repo, SETTLED_REF, Tree};
 use crate::record::marks;
 use crate::session::{self, ProcSource};
 use crate::storage::with_immediate_tx;
@@ -92,6 +99,9 @@ pub struct RecoveryReport {
     pub acknowledgements_added: usize,
     /// What could not be finished; the next turn tries again.
     pub unfinished: Vec<String>,
+    /// The Vault paths `unfinished` is about.
+    #[serde(skip)]
+    pub unfinished_paths: Vec<String>,
 }
 
 /// A commit to settle and the paths whose followups it closes.
@@ -326,8 +336,129 @@ pub(crate) fn align_index(
     Ok(kept)
 }
 
+/// The last Core commit of a walk that changed a path, and what it did there.
+struct Last {
+    commit: String,
+    before: Option<Entry>,
+    after: Option<Entry>,
+    /// Whether the commit's files had been published when the walk began.
+    done: bool,
+}
+
+/// The first seven digits of a commit id, as Git shows it.
+fn short(commit: &str) -> &str {
+    commit.get(..7).unwrap_or(commit)
+}
+
+/// The commit, not Core's, that last changed `path`, for a message.
+pub(crate) fn changed_by(repo: &Repo, head: &str, path: &str) -> Result<String, GitError> {
+    Ok(repo
+        .path_log(head, path)?
+        .into_iter()
+        .find(|(_, _, email, _)| email != CORE_EMAIL)
+        .map_or_else(
+            || "a later commit".to_owned(),
+            |(commit, ..)| format!("commit {}", short(&commit)),
+        ))
+}
+
+/// Holds the text of every Core write a later commit took out of `HEAD`. A commit made from the
+/// bytes and the Git index a crash left behind puts the old text back without its author
+/// knowing; nothing in the work tree shows it afterwards.
+fn undone(
+    core: &Core,
+    head: &str,
+    tree: &Tree,
+    last: &BTreeMap<String, Last>,
+    already: &BTreeSet<(String, String)>,
+) -> Result<Vec<HeldSave>, CoreError> {
+    let mut held = Vec::new();
+    for (path, wrote) in last {
+        let now = tree.get(path);
+        if now == wrote.after.as_ref()
+            || (wrote.done && now != wrote.before.as_ref())
+            || already.contains(&(wrote.commit.clone(), path.clone()))
+        {
+            continue;
+        }
+        let by = changed_by(&core.repo, head, path)?;
+        let detail = if now == wrote.before.as_ref() {
+            format!(
+                "{by} put back what the document held before this write, which a crash had kept \
+                 from the disk; neither Git's HEAD nor the disk holds the write"
+            )
+        } else {
+            format!(
+                "{by} replaced this write, which a crash had kept from the disk; its text may be \
+                 missing from the document"
+            )
+        };
+        let bytes = match &wrote.after {
+            Some(entry) => Some(core.repo.blob(&entry.oid)?),
+            None => None,
+        };
+        held.push(hold_undone(
+            &core.held_dir(),
+            &wrote.commit,
+            path,
+            bytes.as_deref(),
+            &detail,
+        )?);
+    }
+    Ok(held)
+}
+
+/// Tries the held paths that could not be published again; the paths published now.
+fn retry_held(core: &Core, head: &str) -> Result<Vec<String>, CoreError> {
+    let repo = &core.repo;
+    let held_dir = core.held_dir();
+    if !held_saves(&held_dir).iter().any(|s| s.unpublished) {
+        return Ok(Vec::new());
+    }
+    let tree = repo.tree(head)?;
+    let mut failed = None;
+    let mut states = |save: &HeldSave| {
+        // A commit outside the history leaves the record alone: nothing else may hold its text.
+        if !repo.is_commit(&save.commit) || !repo.is_ancestor(&save.commit, head) {
+            return None;
+        }
+        let read = || -> Result<Option<Unpublished>, GitError> {
+            let changes = repo.changes(&save.commit)?;
+            let (before, after) = changes.get(&save.path).cloned().unwrap_or_default();
+            if tree.get(&save.path) != after.as_ref() {
+                return Ok(None);
+            }
+            let bytes = |entry: &Option<Entry>| entry.as_ref().map(|e| repo.blob(&e.oid));
+            Ok(Some(Unpublished {
+                before: bytes(&before).transpose()?,
+                after: bytes(&after).transpose()?,
+                executable: after.is_some_and(|e| e.mode == "100755"),
+            }))
+        };
+        match read() {
+            Ok(state) => Some(state),
+            Err(e) => {
+                failed = Some(e);
+                None
+            }
+        }
+    };
+    let published = retry_unpublished(
+        repo.root(),
+        core.vault.device(),
+        &held_dir,
+        core.opts.allow_non_exchange_rename,
+        &mut states,
+    )?;
+    match failed {
+        Some(e) => Err(e.into()),
+        None => Ok(published),
+    }
+}
+
 /// Recovery. `thorough` (the explicit `second-brain recover`) also checks every ledger row
-/// against the Vault history, even on the fast path; a turn's step 2 stays O(1).
+/// against the Vault history and tries the held unpublished paths again, even on the fast path;
+/// a turn's step 2 stays O(1).
 pub(crate) fn run(
     core: &Core,
     state: &mut Connection,
@@ -364,6 +495,9 @@ pub(crate) fn run(
     let synced = marks::sync(repo, state, &head, thorough)?;
     report.acknowledgements_rebuilt = synced.rebuilt;
     report.acknowledgements_added = synced.added;
+    if thorough {
+        report.published = retry_held(core, &head)?;
+    }
     let settled = repo.resolve_ref(SETTLED_REF)?;
     let checkpoint = checkpoint(state)?;
     report.head = head.clone();
@@ -379,7 +513,13 @@ pub(crate) fn run(
         && settled.as_deref() == Some(head.as_str())
         && checkpoint.as_deref() == Some(head.as_str())
     {
-        report.fast_path = true;
+        report.fast_path = report.published.is_empty();
+        if !report.fast_path {
+            let snap = core.snapshot()?;
+            report.reindexed = core
+                .refresh_index(search, &snap, &BTreeSet::new())?
+                .is_some();
+        }
         return Ok(report);
     }
     let bound = settled.filter(|s| repo.is_commit(s));
@@ -402,8 +542,10 @@ pub(crate) fn run(
     let published = repo.resolve_ref(PUBLISHED_REF)?;
     let tree = repo.tree(&head)?;
 
-    // 1. Publish what the unpublished Core commits wrote.
     let mut latest: BTreeMap<String, (String, Option<Entry>)> = BTreeMap::new();
+    let mut last: BTreeMap<String, Last> = BTreeMap::new();
+    // The source of each unpublished move, and where it went.
+    let mut moved: BTreeMap<String, String> = BTreeMap::new();
     let mut written: BTreeMap<String, Vec<Option<Entry>>> = BTreeMap::new();
     let mut changed_paths: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for c in &commits {
@@ -421,9 +563,37 @@ pub(crate) fn run(
                     .and_modify(|(commit, _)| *commit = c.commit.clone())
                     .or_insert_with(|| (c.commit.clone(), before.clone()));
             }
+            last.insert(
+                path.clone(),
+                Last {
+                    commit: c.commit.clone(),
+                    before: before.clone(),
+                    after: after.clone(),
+                    done,
+                },
+            );
+        }
+        if !done {
+            moved.extend(c.moves());
         }
         changed_paths.insert(c.commit.clone(), changes.keys().cloned().collect());
     }
+
+    // 1. The real index, before any file: a person's commit made meanwhile takes `HEAD`'s
+    // entries from it, not the ones the Core commits replaced.
+    match align_index(repo, &head, &written) {
+        Ok(kept) => report.index_kept = kept,
+        Err(e) => report
+            .unfinished
+            .push(format!("the Git index of the Vault: {e}")),
+    }
+
+    // 2. Publish what the unpublished Core commits wrote. A path an earlier attempt held stays
+    // as it is.
+    let already: BTreeSet<(String, String)> = held_saves(&held_dir)
+        .into_iter()
+        .map(|s| (s.commit, s.path))
+        .collect();
     let mut order: Vec<&String> = latest.keys().collect();
     order.sort_by_key(|p| (!tree.contains_key(*p), (*p).clone()));
     let mut specs = Vec::new();
@@ -442,9 +612,19 @@ pub(crate) fn run(
         .zip(repo.cat_objects(&specs)?)
         .filter_map(|(k, v)| v.map(|v| (k, v)))
         .collect();
+    let mut failed = false;
     for path in order {
         let (commit, before) = &latest[path];
         let wanted = tree.get(path);
+        if already.contains(&(commit.clone(), path.clone())) {
+            report.kept.push(path.clone());
+            continue;
+        }
+        // The destination of a move that was not published: the document stays at its source.
+        if wanted.is_none() && moved.get(path).is_some_and(|to| report.kept.contains(to)) {
+            report.kept.push(path.clone());
+            continue;
+        }
         let publisher = Publisher {
             root: repo.root(),
             dev,
@@ -459,21 +639,39 @@ pub(crate) fn run(
             .and_then(|e| blobs.get(&e.oid))
             .map(Vec::as_slice);
         let after_bytes = wanted.and_then(|e| blobs.get(&e.oid)).map(Vec::as_slice);
-        let executable = wanted.is_some_and(|e| e.mode == "100755");
-        match publisher.place(path, before_bytes, after_bytes, executable) {
+        let mode = FileMode {
+            executable: wanted.is_some_and(|e| e.mode == "100755"),
+            like: moved
+                .iter()
+                .find(|(_, to)| *to == path)
+                .map(|(from, _)| from.as_str()),
+        };
+        match publisher.place(path, before_bytes, after_bytes, mode) {
             Ok(Placed::Published) => report.published.push(path.clone()),
             Ok(Placed::AlreadyThere) => {}
             Ok(Placed::Held(save)) => {
                 report.kept.push(path.clone());
                 report.held_saves.push(save);
             }
-            Err(e) => report
-                .unfinished
-                .push(format!("commit {commit} at {path}: {e}")),
+            Err(e) => {
+                failed = true;
+                report
+                    .unfinished
+                    .push(format!("commit {} at {path}: {e}", short(commit)));
+                report.unfinished_paths.push(path.clone());
+            }
         }
     }
-    if !report.unfinished.is_empty() {
+    if failed {
         return Ok(report);
+    }
+    // Only a walk from a known settled state can tell a commit that undid an unfinished write
+    // from an ordinary edit of an old one.
+    let known = |at: &Option<String>| at.as_ref().is_some_and(|c| repo.is_ancestor(c, &head));
+    if known(&bound) && known(&published) {
+        report
+            .held_saves
+            .extend(undone(core, &head, &tree, &last, &already)?);
     }
     if published.as_deref() != Some(head.as_str()) {
         repo.update_ref(PUBLISHED_REF, &head, None)?;
@@ -481,9 +679,6 @@ pub(crate) fn run(
     if faults.crash_in_recovery {
         return Err(CoreError::InjectedCrash(2));
     }
-
-    // 2. The real index.
-    report.index_kept = align_index(repo, &head, &written)?;
 
     // 3. Stray staging files and the index.
     let snap = core.snapshot()?;
@@ -498,7 +693,9 @@ pub(crate) fn run(
     }
     // The paths the commits changed come from `indexed_commit..HEAD`, dirty ones from the stat
     // signatures: an index already at `HEAD` is left alone.
-    report.reindexed = index::refresh(search, &snap, repo, &BTreeSet::new())?.is_some();
+    report.reindexed = core
+        .refresh_index(search, &snap, &BTreeSet::new())?
+        .is_some();
 
     // 4. Settlement.
     for c in &settle_commits {
@@ -512,11 +709,12 @@ pub(crate) fn run(
         .iter()
         .map(|c| {
             let saves: Vec<&HeldSave> = held.iter().filter(|h| h.commit == c.commit).collect();
+            let advisories: Vec<Advisory> = saves.iter().map(|h| h.advisory()).collect();
             Settling {
                 paths: changed_paths.get(&c.commit).cloned().unwrap_or_default(),
                 commit: c.clone(),
                 receipt: Some(
-                    serde_json::json!({"advisories": [], "held_saves": saves}).to_string(),
+                    serde_json::json!({"advisories": advisories, "held_saves": saves}).to_string(),
                 ),
             }
         })

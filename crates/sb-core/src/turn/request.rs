@@ -324,6 +324,11 @@ impl RefusalCode {
     }
 }
 
+/// The next step of a write refused `busy` because recovery cannot finish an earlier commit.
+pub const UNFINISHED_NEXT_STEP: &str = "Nothing was written. Sending the request again does not help \
+     while the cause in `detail` stands: have it removed (ask the principal when it is not yours to \
+     change), run `second-brain recover`, then send the same request again.";
+
 /// A refusal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Refusal {
@@ -354,6 +359,21 @@ impl Refusal {
             approvals: BTreeMap::new(),
             candidates: Vec::new(),
         }
+    }
+
+    /// `busy` over an earlier commit that recovery cannot finish. The next step of a held lock,
+    /// to send the request again in a moment, would have the caller loop.
+    pub fn unfinished(report: &crate::turn::RecoveryReport) -> Refusal {
+        let mut refusal = Refusal::new(
+            RefusalCode::Busy,
+            format!(
+                "an earlier Core commit is not finished: {}",
+                report.unfinished.join("; ")
+            ),
+        )
+        .paths(report.unfinished_paths.iter().cloned());
+        refusal.next_step = UNFINISHED_NEXT_STEP.to_owned();
+        refusal
     }
 
     pub fn paths(mut self, paths: impl IntoIterator<Item = String>) -> Refusal {
@@ -411,9 +431,25 @@ pub struct Rewritten {
 pub struct HeldSave {
     pub path: String,
     pub commit: String,
-    /// Where the held bytes are, under `<git-common-dir>/second-brain-held/`.
+    /// Where the held bytes are, under `<git-common-dir>/second-brain-held/`: the record of the
+    /// save when Core wanted the path gone, and so holds no bytes.
     pub held: String,
     pub detail: String,
+    /// Whether the path could not be published: `second-brain recover` publishes it once the
+    /// cause is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpublished: bool,
+}
+
+impl HeldSave {
+    /// The save as a note on the receipt of its write.
+    pub fn advisory(&self) -> Advisory {
+        Advisory {
+            code: "held_save".into(),
+            path: self.path.clone(),
+            detail: self.detail.clone(),
+        }
+    }
 }
 
 /// The receipt of a committed write.

@@ -5,7 +5,7 @@
 #
 # Everything happens under a fresh temporary directory with its own HOME and no inherited Git
 # configuration: init-vault, index, project add, write, search, pull, hook session-start, the
-# record check (record status, hook stop, record skip), status, doctor, backup
+# record check (record status, hook stop, record skip, hook install), status, doctor, backup
 # --verify-restore, recover and health. It needs only a POSIX shell, git
 # and the binary (no jq), so it also runs inside the minimal container image.
 set -eu
@@ -119,6 +119,18 @@ expect out.txt '"status": "committed"'
 (cd "$HOME/src/smoke-app" && "$SB" record status) > out.txt
 expect out.txt '"recorded": true'
 expect out.txt '"by": "reason"'
+
+step "hook install (the commit hooks note whose commit it is)"
+"$SB" hook install --repo "$HOME/src/smoke-app" > out.txt
+expect out.txt '"name": "post-commit"'
+SECOND_BRAIN_SESSION=smoke git -C "$HOME/src/smoke-app" commit -q --allow-empty -m "Add the queue"
+(cd "$HOME/src/smoke-app" && "$SB" --session smoke record status) > out.txt
+expect out.txt '"by": "author"'
+expect out.txt '"count": 1'
+(cd "$HOME/src/smoke-app" && "$SB" --session smoke record skip --reason "Another empty commit of the smoke test") > out.txt
+expect out.txt '"status": "committed"'
+(cd "$HOME/src/smoke-app" && "$SB" --session smoke hook stop --format text) \
+    < /dev/null > out.txt 2> err.txt || fail "hook stop asked for a commit with a reason"
 
 step "status"
 "$SB" status > out.txt

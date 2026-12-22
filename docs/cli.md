@@ -24,7 +24,7 @@ second-brain record skip --reason "<one line>" [--repo <path>]
 second-brain hook session-start [--format json|text|antigravity]
 second-brain hook stop [--format json|text|antigravity]   # a client's stop hook
 second-brain hook pre-push [<remote> <url>]               # Git's pre-push hook
-second-brain hook install [--repo <path>]                 # writes the pre-push hook
+second-brain hook install [--repo <path>]                 # writes the check's four Git hooks
 second-brain doctor [--t3] [--t3-root <dir>]
 second-brain check-config
 second-brain backup [--dest <dir>] [--verify-restore] [--retain N]

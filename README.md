@@ -23,12 +23,13 @@ rule changes and deletions wait for a human to approve the exact diff.
   <img src="assets/ui-proposal-light.png" alt="Proposal 1 of 3: what changes, why the rule needs review, the exact diff and the Approve and Reject buttons.">
 </picture>
 
-> [Release 11](docs/releases/r11.md) adds dated evidence, navigation maps, a Health page and
-> scheduled repairs. Existing notes need no conversion.
+> [Release 12](docs/releases/r12.md) keeps a write from dropping or blocking another document, lets
+> a scheduled audit correct a line without cutting the note, and shows the document that owns the
+> present before the dated records about it. Existing notes need no conversion.
 >
-> **Already running a timer?** `--trigger timer` can now commit routine fixes without a
-> proposal and revisit outstanding repairs even without new commits. Read the
-> [upgrade notes](docs/install.md#scheduled-audits) before replacing the binary.
+> **Upgrading?** Run `second-brain hook install` again in every registered repository, and approve
+> from your own terminal: the shells of coding agents are recognised now. Read the
+> [upgrade notes](docs/install.md#upgrading) before replacing the binary.
 
 ## Why agent memory rots
 

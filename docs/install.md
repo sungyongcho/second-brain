@@ -3,25 +3,29 @@
 The [quick start](../README.md#quick-start) has the install command for each platform. This page
 holds what does not fit there.
 
-## Scheduled audits
+## Upgrading
 
-An existing `audit run --trigger timer` job picks up [Release 11](releases/r11.md#moving-from-release-10)
-on its next run. It can commit verified routine fixes and use provider quota for
+The notes of each release say what changes for a Vault in use; the newest are those of
+[Release 12](releases/r12.md#moving-from-release-11).
+
+1. Pause a scheduled audit and let a running one finish. Keep a private copy of
+   `<state_path>/audit/state.json` if present. An older build does not understand what a newer one
+   writes there: do not alternate builds on one state directory.
+2. Replace the binary. Restart viewers and reconnect MCP clients before writing: a server that was
+   already running keeps the old program.
+3. Run `second-brain hook install` again in every registered repository. The hooks call the binary
+   by its path, and a release can add one: Release 12 adds the three that note which session made a
+   commit.
+4. Run `second-brain index` to refresh the [search projection](../SECURITY.md#schema-changes) from
+   Markdown. Check `second-brain doctor`, `second-brain health` and `second-brain audit status`
+   before resuming the schedule. `second-brain audit run --trigger timer --dry-run` reports the skip
+   decision and current counts without starting a provider or printing the prompt.
+
+A scheduled audit, `audit run --trigger timer`, commits verified routine fixes since
+[Release 11](releases/r11.md#moving-from-release-10) and can use provider quota for
 [outstanding repairs](cli.md#scheduled-repairs) even without new commits. Omit `--trigger timer`
 for review of every audit fix, or set `gate_all_writes = true` under `[governance]` to require
 approval for all writes.
-
-1. Pause the schedule, let any running audit finish and settle outstanding proposals. Keep a
-   private copy of `<state_path>/audit/state.json` if present. Release 11 reads the previous
-   watermark, but older builds do not understand the new timer day and page fields. Do not
-   alternate builds on one state directory.
-2. Replace the binary. Restart viewers and reconnect MCP clients before writing. This also
-   applies to pre-release builds that already reported `release 11`: `second-brain evidence
-   --help` and the `evidence` tool on a fresh connection distinguish the new interface.
-3. Run `second-brain index` to refresh the [search projection](../SECURITY.md#schema-changes)
-   from Markdown. Check `second-brain health` and `second-brain audit status` before resuming
-   the schedule. `second-brain audit run --trigger timer --dry-run` reports the skip decision
-   and current counts without starting a provider or printing the prompt.
 
 ## Release binaries
 
@@ -83,7 +87,7 @@ Rust 1.89 or newer builds it:
 cargo install --git https://github.com/sungyongcho/second-brain --locked second-brain
 ```
 
-Add `--tag r11` to build a release instead of the newest commit. The attached binaries are the
+Add `--tag r12` to build a release instead of the newest commit. The attached binaries are the
 default build; the optional vector lane needs a build with `--features embed` (see
 [Requirements](../README.md#requirements)). From a checkout,
 `cargo install --path crates/second-brain --locked` installs the same binary.
